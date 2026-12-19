@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import select
+import shutil
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +24,9 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
-from ..domain.tools import NoiseLevel, ToolClass, ToolCost, ToolManifest
+from ..domain.tools import NoiseLevel, RateLimit, ToolClass, ToolCost, ToolManifest
+
+_ENV_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
 class ToolGatewayError(RuntimeError):
@@ -29,9 +37,16 @@ class ToolNotFoundError(KeyError):
     """Raised when a requested tool is not registered."""
 
 
+class SandboxMode(StrEnum):
+    DIRECT = "direct"
+    BUBBLEWRAP = "bubblewrap"
+    DOCKER = "docker"
+
+
 class ToolOverride(ScoutModel):
     tool_class: ToolClass | None = None
     noise_level: NoiseLevel | None = None
+    rate_limit: RateLimit | None = None
     auth_requirements: list[NonEmptyStr] = Field(default_factory=list)
     retention_notes: str | None = None
     description: str | None = None
@@ -43,6 +58,37 @@ class MCPServerConfig(ScoutModel):
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
     tool_overrides: dict[str, ToolOverride] = Field(default_factory=dict)
+    timeout_seconds: float = Field(default=20.0, gt=0.0)
+    sandbox: SandboxMode = SandboxMode.DIRECT
+    allow_network: bool = True
+    sandbox_image: str = "python:3.12-slim"
+    memory_limit_mb: int | None = Field(default=None, ge=16)
+    cpu_limit: float | None = Field(default=None, gt=0.0)
+    pids_limit: int | None = Field(default=None, ge=1)
+    max_failures: int = Field(default=3, ge=1)
+    cooldown_seconds: float = Field(default=30.0, ge=0.0)
+
+
+@dataclass
+class ToolHealthState:
+    failures: int = 0
+    successes: int = 0
+    last_error: str | None = None
+    last_failure_at: float | None = None
+    circuit_open_until: float | None = None
+
+    def as_dict(self, tool_id: str) -> dict[str, Any]:
+        now = time.time()
+        open_until = self.circuit_open_until
+        return {
+            "tool_id": tool_id,
+            "failures": self.failures,
+            "successes": self.successes,
+            "last_error": self.last_error,
+            "last_failure_at": self.last_failure_at,
+            "circuit_open": bool(open_until is not None and open_until > now),
+            "circuit_open_until": open_until if open_until and open_until > now else None,
+        }
 
 
 @dataclass(frozen=True)
@@ -54,6 +100,111 @@ class ToolCallResult:
     content_type: str
     parsed_json: Any | None
     duration_ms: float
+    cached: bool = False
+
+
+def resolve_placeholders(
+    value: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    context: str = "MCP config",
+) -> str:
+    """Resolve ${ENV_VAR} / ${ENV_VAR:-default} references without logging values."""
+
+    env = os.environ if environ is None else environ
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        default = match.group(2)
+        env_value = env.get(name)
+        if env_value is not None and env_value != "":
+            return env_value
+        if default is not None:
+            return default
+        raise ValueError(f"missing environment variable {name} for {context}")
+
+    return _ENV_PLACEHOLDER.sub(replace, value)
+
+
+def resolve_server_config(
+    config: MCPServerConfig, environ: Mapping[str, str] | None = None
+) -> MCPServerConfig:
+    """Return a copy of config with environment placeholders resolved in argv/env."""
+
+    data = config.model_dump(mode="json")
+    context = f"MCP server '{config.id}'"
+    data["command"] = resolve_placeholders(
+        str(data["command"]), environ=environ, context=f"{context} command"
+    )
+    data["args"] = [
+        resolve_placeholders(str(arg), environ=environ, context=f"{context} args")
+        for arg in data["args"]
+    ]
+    env: dict[str, str] = {}
+    for key, value in dict(data["env"]).items():
+        env[str(key)] = resolve_placeholders(
+            str(value), environ=environ, context=f"{context} env.{key}"
+        )
+    data["env"] = env
+    return MCPServerConfig.model_validate(data)
+
+
+def build_launch_command(config: MCPServerConfig) -> list[str]:
+    """Build the subprocess argv for direct, bubblewrap, or Docker execution."""
+
+    if config.sandbox is SandboxMode.DIRECT:
+        return [config.command, *config.args]
+    if config.sandbox is SandboxMode.BUBBLEWRAP:
+        if shutil.which("bwrap") is None:
+            raise ToolGatewayError("sandbox='bubblewrap' requested but 'bwrap' is not installed")
+        argv = [
+            "bwrap",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--unshare-uts",
+        ]
+        if not config.allow_network:
+            argv.append("--unshare-net")
+        argv.extend(["--", config.command, *config.args])
+        return argv
+    if config.sandbox is SandboxMode.DOCKER:
+        if shutil.which("docker") is None:
+            raise ToolGatewayError("sandbox='docker' requested but 'docker' is not installed")
+        argv = [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "--read-only",
+            "--tmpfs",
+            "/tmp",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--network",
+            "bridge" if config.allow_network else "none",
+        ]
+        if config.memory_limit_mb is not None:
+            argv.extend(["--memory", f"{config.memory_limit_mb}m"])
+        if config.cpu_limit is not None:
+            argv.extend(["--cpus", str(config.cpu_limit)])
+        if config.pids_limit is not None:
+            argv.extend(["--pids-limit", str(config.pids_limit)])
+        for key in sorted(config.env):
+            argv.extend(["-e", key])
+        argv.extend([config.sandbox_image, config.command, *config.args])
+        return argv
+    raise ToolGatewayError(f"unsupported sandbox mode: {config.sandbox}")
 
 
 def default_mcp_configs() -> list[MCPServerConfig]:
@@ -84,8 +235,9 @@ def load_mcp_configs(path: Path | None) -> list[MCPServerConfig]:
 
 class _MCPServerProcess:
     def __init__(self, config: MCPServerConfig, timeout: float = 20.0) -> None:
-        self.config = config
-        self.timeout = timeout
+        resolved = resolve_server_config(config)
+        self.config = resolved
+        self.timeout = resolved.timeout_seconds or timeout
         self._next_id = 1
         env: dict[str, str] = {}
         for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV"):
@@ -94,10 +246,11 @@ class _MCPServerProcess:
                 env[key] = value
         env.setdefault("LANG", "C.UTF-8")
         env.setdefault("LC_ALL", "C.UTF-8")
-        env.update(config.env)
+        env.update(resolved.env)
+        launch_command = build_launch_command(resolved)
         try:
             self.proc = subprocess.Popen(
-                [config.command, *config.args],
+                launch_command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -190,12 +343,16 @@ class MCPGateway:
         self._processes: dict[str, _MCPServerProcess] = {}
         self._manifests: dict[str, ToolManifest] = {}
         self._tool_routes: dict[str, tuple[str, str]] = {}
+        self._server_configs: dict[str, MCPServerConfig] = {}
+        self._health: dict[str, ToolHealthState] = {}
+        self._health_lock = threading.Lock()
         self._connected = False
 
     def connect(self) -> None:
         if self._connected:
             return
         for config in self.configs:
+            self._server_configs[config.id] = config
             process = _MCPServerProcess(config, timeout=self.timeout)
             self._processes[config.id] = process
             process.request(
@@ -217,6 +374,8 @@ class MCPGateway:
                 manifest = self._manifest_from_tool(config, raw_tool)
                 self._manifests[manifest.id] = manifest
                 self._tool_routes[manifest.id] = (config.id, manifest.name)
+                with self._health_lock:
+                    self._health.setdefault(manifest.id, ToolHealthState())
         self._connected = True
 
     def _manifest_from_tool(
@@ -265,6 +424,7 @@ class MCPGateway:
             tool_class=tool_class,
             noise_level=noise,
             cost_model=ToolCost(),
+            rate_limit=override.rate_limit if override else None,
             auth_requirements=override.auth_requirements if override else [],
             retention_notes=override.retention_notes if override else None,
             parser_version=f"{config.id}.{name}@0.1.0",
@@ -283,29 +443,88 @@ class MCPGateway:
             raise ToolNotFoundError(f"unknown tool: {tool_id}")
         return self._manifests[tool_id]
 
+    def _check_circuit(self, tool_id: str) -> None:
+        with self._health_lock:
+            state = self._health.setdefault(tool_id, ToolHealthState())
+            now = time.time()
+            if state.circuit_open_until is not None and state.circuit_open_until > now:
+                remaining = math.ceil(state.circuit_open_until - now)
+                raise ToolGatewayError(
+                    f"tool circuit open for {tool_id}; retry in {remaining}s "
+                    f"(last error: {state.last_error or 'unknown'})"
+                )
+            if state.circuit_open_until is not None:
+                state.circuit_open_until = None
+                state.failures = 0
+
+    def _record_success(self, tool_id: str) -> None:
+        with self._health_lock:
+            state = self._health.setdefault(tool_id, ToolHealthState())
+            state.failures = 0
+            state.successes += 1
+            state.last_error = None
+            state.circuit_open_until = None
+
+    def _record_failure(self, tool_id: str, error: Exception) -> None:
+        manifest = self._manifests.get(tool_id)
+        config = self._server_configs.get(manifest.server_id) if manifest is not None else None
+        max_failures = config.max_failures if config is not None else 3
+        cooldown = config.cooldown_seconds if config is not None else 30.0
+        now = time.time()
+        with self._health_lock:
+            state = self._health.setdefault(tool_id, ToolHealthState())
+            state.failures += 1
+            state.last_error = str(error)[:500]
+            state.last_failure_at = now
+            if state.failures >= max_failures:
+                state.circuit_open_until = now + max(cooldown, 0.001)
+
+    def health_snapshot(self) -> list[dict[str, Any]]:
+        if not self._connected:
+            try:
+                self.connect()
+            except ToolGatewayError:
+                pass
+        with self._health_lock:
+            return [
+                {
+                    **state.as_dict(tool_id),
+                    "server_id": (
+                        self._manifests[tool_id].server_id if tool_id in self._manifests else None
+                    ),
+                }
+                for tool_id, state in sorted(self._health.items())
+            ]
+
     def call_tool(self, tool_id: str, arguments: dict[str, Any]) -> ToolCallResult:
         self.connect()
         if tool_id not in self._manifests:
             raise ToolNotFoundError(f"unknown tool: {tool_id}")
+        self._check_circuit(tool_id)
         server_id, tool_name = self._tool_routes[tool_id]
         process = self._processes[server_id]
         started = time.monotonic()
-        result = process.request(
-            "tools/call",
-            {"name": tool_name, "arguments": arguments},
-        )
-        duration_ms = (time.monotonic() - started) * 1000.0
-        if result.get("isError") is True:
-            raise ToolGatewayError(_extract_text(result) or f"tool {tool_id} returned an error")
-        raw_text = _extract_text(result)
-        parsed: Any | None = None
-        content_type = "text/plain"
         try:
-            parsed = json.loads(raw_text)
-            content_type = "application/json"
-        except (json.JSONDecodeError, TypeError):
-            parsed = None
-        validate_tool_output(self._manifests[tool_id], parsed)
+            result = process.request(
+                "tools/call",
+                {"name": tool_name, "arguments": arguments},
+            )
+            duration_ms = (time.monotonic() - started) * 1000.0
+            if result.get("isError") is True:
+                raise ToolGatewayError(_extract_text(result) or f"tool {tool_id} returned an error")
+            raw_text = _extract_text(result)
+            parsed: Any | None = None
+            content_type = "text/plain"
+            try:
+                parsed = json.loads(raw_text)
+                content_type = "application/json"
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+            validate_tool_output(self._manifests[tool_id], parsed)
+        except ToolGatewayError as exc:
+            self._record_failure(tool_id, exc)
+            raise
+        self._record_success(tool_id)
         return ToolCallResult(
             tool_id=tool_id,
             tool_name=tool_name,
@@ -322,6 +541,7 @@ class MCPGateway:
         self._processes.clear()
         self._manifests.clear()
         self._tool_routes.clear()
+        self._server_configs.clear()
         self._connected = False
 
     def __enter__(self) -> MCPGateway:
