@@ -87,6 +87,21 @@ class DemoProvider(LLMProvider):
                 "summary": f"Investigation for {selector} stopped with a recorded gap.",
             }
 
+        web_tool_names = {
+            "web_search",
+            "fetch_public_page",
+            "wikipedia_search",
+            "wikipedia_summary",
+            "wikidata_search",
+            "wikidata_entity",
+            "github_user_search",
+            "github_user_profile",
+        }
+        if web_tool_names & set(tools_by_name):
+            from .web_local import decide_web
+
+            return decide_web(state)
+
         if playbook_name == "company_registry":
             return self._decide_company(selector, tools_by_name, observations)
         if playbook_name == "domain_infrastructure":

@@ -73,7 +73,6 @@ class ScoutService:
         self.data_dir = Path(resolved).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.manager = StoreManager(self.data_dir)
-        self.provider: LLMProvider = provider or provider_from_env()
         mcp_path: Path | None
         if mcp_config_path is not None:
             mcp_path = Path(mcp_config_path)
@@ -83,9 +82,19 @@ class ScoutService:
             mcp_path = None
         self._gateway_lock = threading.RLock()
         self.mcp_config_store = MCPConfigStore(self.data_dir, env_config_path=mcp_path)
-        self.gateway: Any = (
-            gateway if gateway is not None else MCPGateway(self.mcp_config_store.load())
-        )
+        configs = self.mcp_config_store.load()
+        if provider is not None:
+            self.provider: LLMProvider = provider
+        else:
+            selected_provider = provider_from_env()
+            if isinstance(selected_provider, DemoProvider) and any(
+                config.id == "web" for config in configs
+            ):
+                from ..providers.web_local import WebLocalProvider
+
+                selected_provider = WebLocalProvider()
+            self.provider = selected_provider
+        self.gateway: Any = gateway if gateway is not None else MCPGateway(configs)
         self.policy = PolicyEngine()
         self.redactor = Redactor.from_env()
         self.retention_policy = (
