@@ -682,6 +682,17 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             return {"available": False}
         return {"available": True, **result}
 
+    @app.post("/api/benchmarks/live/run", dependencies=[Depends(require_analyst)])
+    def run_live_benchmark(request: Request) -> dict[str, Any]:
+        return current_service(request).run_live_benchmark()
+
+    @app.get("/api/benchmarks/live/latest", dependencies=[Depends(require_token)])
+    def latest_live_benchmark(request: Request) -> dict[str, Any]:
+        result = current_service(request).latest_live_benchmark_results()
+        if result is None:
+            return {"available": False}
+        return {"available": True, **result}
+
     app.state.token = svc.token
     return app
 

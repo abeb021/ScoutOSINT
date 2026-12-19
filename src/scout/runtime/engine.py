@@ -571,6 +571,7 @@ class RunEngine:
                 "evidence_id": evidence_id,
                 "content_type": result.content_type,
                 "size_bytes": size_bytes,
+                "cached": result.cached,
             },
             run_id=run.id,
         )

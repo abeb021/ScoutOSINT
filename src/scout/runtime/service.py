@@ -93,6 +93,7 @@ class ScoutService:
         self.token = token or self._load_or_create_token()
         self.team = TeamManager(self.data_dir, self.token)
         self.benchmark_results_path = self.data_dir / "benchmark_results.json"
+        self.live_benchmark_results_path = self.data_dir / "benchmark_live_results.json"
 
     def _load_or_create_token(self) -> str:
         token_path = self.data_dir / "api_token"
@@ -1171,6 +1172,35 @@ class ScoutService:
         if not self.benchmark_results_path.exists():
             return None
         data = json.loads(self.benchmark_results_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+
+    def run_live_benchmark(self) -> dict[str, Any]:
+        from ..benchmarks.live import run_live_benchmark
+
+        configs = self.mcp_config_store.load()
+        result = run_live_benchmark(
+            data_dir=self.data_dir,
+            provider=self.provider,
+            configs=configs,
+            cache_dir=self.data_dir / "benchmarks" / "live_cache",
+            use_cache=True,
+        )
+        self.live_benchmark_results_path.write_text(
+            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        self.diagnostics.log(
+            "info",
+            "live_benchmark_completed",
+            task_count=len(result.get("tasks", [])),
+            metrics=result.get("metrics", {}),
+            tools_source=result.get("tools_source"),
+        )
+        return result
+
+    def latest_live_benchmark_results(self) -> dict[str, Any] | None:
+        if not self.live_benchmark_results_path.exists():
+            return None
+        data = json.loads(self.live_benchmark_results_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
 
     # --------------------------------------------------------------- diagnostics

@@ -100,9 +100,11 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> int:
+    from .benchmarks.live import run_live_benchmark
     from .benchmarks.runner import run_benchmark
 
-    result: dict[str, Any] = run_benchmark()
+    suite = getattr(args, "suite", "hermetic")
+    result: dict[str, Any] = run_live_benchmark() if suite == "live" else run_benchmark()
     _print_json(result)
     return 0
 
@@ -407,7 +409,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     demo.set_defaults(func=_cmd_demo)
 
-    benchmark = sub.add_parser("benchmark", help="Run the starter benchmark")
+    benchmark = sub.add_parser("benchmark", help="Run the benchmark suite")
+    benchmark.add_argument(
+        "--suite",
+        choices=["hermetic", "live"],
+        default="hermetic",
+        help="Hermetic fixture suite (default) or live-web-style configured-tools suite",
+    )
     benchmark.set_defaults(func=_cmd_benchmark)
 
     schemas = sub.add_parser("export-schemas", help="Export domain JSON Schemas")

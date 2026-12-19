@@ -456,3 +456,9 @@ class ScoutClient:
 
     def latest_benchmark(self) -> dict[str, Any]:
         return cast(dict[str, Any], self._request("GET", "/api/benchmarks/latest"))
+
+    def run_live_benchmark(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("POST", "/api/benchmarks/live/run"))
+
+    def latest_live_benchmark(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/benchmarks/live/latest"))
