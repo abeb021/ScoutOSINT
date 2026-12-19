@@ -38,6 +38,8 @@ def is_retryable_http_status(status_code: int) -> bool:
 class ProviderCapabilities(ScoutModel):
     tool_calling: bool = False
     json_schema: bool = False
+    native_tool_calling: bool = False
+    structured_outputs: bool = False
     streaming: bool = False
     usage_reporting: bool = True
     context_limit: int | None = None
@@ -75,5 +77,6 @@ class LLMProvider(ABC):
         messages: list[dict[str, str]],
         *,
         metadata: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         """Return the next planner message for the supplied conversation."""

@@ -33,6 +33,7 @@ class DemoProvider(LLMProvider):
         messages: list[dict[str, str]],
         *,
         metadata: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         started = time.monotonic()
         if not messages or messages[-1].get("role") != "user":

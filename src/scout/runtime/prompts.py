@@ -6,7 +6,51 @@ import json
 import re
 from typing import Any
 
+from jsonschema import Draft202012Validator
+
 from .playbooks import PlaybookDefinition
+
+PLANNER_ACTIONS = (
+    "call_tool",
+    "propose_finding",
+    "add_hypothesis",
+    "record_gap",
+    "record_contradiction",
+    "add_entity",
+    "propose_same_as",
+    "finish",
+)
+
+_PERMISSIVE_FIELD: dict[str, Any] = {
+    "type": ["string", "number", "integer", "boolean", "array", "object", "null"]
+}
+
+PLANNER_ACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["action"],
+    "properties": {
+        "action": {"type": "string", "enum": list(PLANNER_ACTIONS)},
+        "tool_id": _PERMISSIVE_FIELD,
+        "arguments": _PERMISSIVE_FIELD,
+        "rationale": _PERMISSIVE_FIELD,
+        "claim": _PERMISSIVE_FIELD,
+        "evidence_ids": _PERMISSIVE_FIELD,
+        "statement": _PERMISSIVE_FIELD,
+        "entity_type": _PERMISSIVE_FIELD,
+        "name": _PERMISSIVE_FIELD,
+        "identifiers": _PERMISSIVE_FIELD,
+        "attributes": _PERMISSIVE_FIELD,
+        "notes": _PERMISSIVE_FIELD,
+        "source_id": _PERMISSIVE_FIELD,
+        "target_id": _PERMISSIVE_FIELD,
+        "question": _PERMISSIVE_FIELD,
+        "reason": _PERMISSIVE_FIELD,
+        "description": _PERMISSIVE_FIELD,
+        "finding_ids": _PERMISSIVE_FIELD,
+        "summary": _PERMISSIVE_FIELD,
+    },
+    "additionalProperties": True,
+}
 
 SYSTEM_PROMPT = """You are Scout, an evidence-first OSINT investigation planner.
 You maintain a typed research map of questions, hypotheses, leads, entities, evidence,
@@ -74,3 +118,17 @@ def parse_action(content: str) -> dict[str, Any]:
     if not isinstance(action, str) or not action:
         raise ValueError("planner response is missing action")
     return parsed
+
+
+def validate_action(
+    action: dict[str, Any],
+    schema: dict[str, Any] | None = None,
+) -> None:
+    """Validate a parsed planner action against the planner action JSON schema."""
+
+    validator = Draft202012Validator(schema if schema is not None else PLANNER_ACTION_SCHEMA)
+    error = next(iter(validator.iter_errors(action)), None)
+    if error is None:
+        return
+    location = ".".join(str(part) for part in error.path) or "<root>"
+    raise ValueError(f"planner action failed schema validation at {location}: {error.message}")

@@ -48,6 +48,7 @@ class CommandProvider(LLMProvider):
         messages: list[dict[str, str]],
         *,
         metadata: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         prompt = self._format_prompt(messages)
         args = [part.replace(self.placeholder, prompt) for part in self.command]

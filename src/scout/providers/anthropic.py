@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any
@@ -45,6 +46,8 @@ class AnthropicProvider(LLMProvider):
         self.capabilities = ProviderCapabilities(
             tool_calling=False,
             json_schema=False,
+            native_tool_calling=True,
+            structured_outputs=True,
             streaming=False,
             usage_reporting=True,
             context_limit=None,
@@ -79,6 +82,7 @@ class AnthropicProvider(LLMProvider):
         messages: list[dict[str, str]],
         *,
         metadata: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         system_parts = [str(m.get("content", "")) for m in messages if m.get("role") == "system"]
         conversation = [
@@ -97,6 +101,17 @@ class AnthropicProvider(LLMProvider):
         }
         if system_parts:
             payload["system"] = "\n\n".join(system_parts)
+        tool_fallback_available = False
+        if response_schema is not None:
+            payload["tools"] = [
+                {
+                    "name": "emit_planner_action",
+                    "description": "Emit one Scout planner action conforming to the schema.",
+                    "input_schema": response_schema,
+                }
+            ]
+            payload["tool_choice"] = {"type": "tool", "name": "emit_planner_action"}
+            tool_fallback_available = True
         endpoint = f"{self.base_url}/v1/messages"
         headers = {
             "Content-Type": "application/json",
@@ -112,6 +127,14 @@ class AnthropicProvider(LLMProvider):
             for attempt in range(max_retries + 1):
                 try:
                     response = client.post(endpoint, headers=headers, json=payload)
+                    if response.status_code == 400 and tool_fallback_available:
+                        tool_fallback_available = False
+                        payload = {
+                            key: value
+                            for key, value in payload.items()
+                            if key not in {"tools", "tool_choice"}
+                        }
+                        response = client.post(endpoint, headers=headers, json=payload)
                     if response.status_code >= 400:
                         message = (
                             f"anthropic provider returned HTTP {response.status_code}: "
@@ -142,13 +165,28 @@ class AnthropicProvider(LLMProvider):
             raise ProviderError("provider returned a non-object JSON response")
         blocks = data.get("content", [])
         texts: list[str] = []
+        tool_input: dict[str, Any] | None = None
         if isinstance(blocks, list):
             for block in blocks:
-                if isinstance(block, dict) and block.get("type") == "text":
+                if not isinstance(block, dict):
+                    continue
+                if (
+                    block.get("type") == "tool_use"
+                    and block.get("name") == "emit_planner_action"
+                    and isinstance(block.get("input"), dict)
+                    and tool_input is None
+                ):
+                    tool_input = block["input"]
+                    continue
+                if block.get("type") == "text":
                     text = block.get("text")
                     if isinstance(text, str):
                         texts.append(text)
-        content = "\n".join(texts).strip()
+        tool_use_used = tool_input is not None
+        if tool_input is not None:
+            content = json.dumps(tool_input, sort_keys=True)
+        else:
+            content = "\n".join(texts).strip()
         if not content:
             raise ProviderError("provider returned no text content")
         usage_raw = data.get("usage")
@@ -163,6 +201,7 @@ class AnthropicProvider(LLMProvider):
             "provider_response_id": data.get("id"),
             "reported_model": data.get("model"),
             "stop_reason": data.get("stop_reason"),
+            "tool_use": tool_use_used,
             "usage": {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,

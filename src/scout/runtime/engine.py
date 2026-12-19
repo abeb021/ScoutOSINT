@@ -34,7 +34,12 @@ from ..store.case_store import CaseStore
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
 from .playbooks import PlaybookDefinition, load_playbook
-from .prompts import build_planner_messages, parse_action
+from .prompts import (
+    PLANNER_ACTION_SCHEMA,
+    build_planner_messages,
+    parse_action,
+    validate_action,
+)
 from .redaction import Redactor
 from .report import ReportBuilder
 
@@ -165,8 +170,25 @@ class RunEngine:
                 repair_attempt = 0
                 action: dict[str, Any] | None = None
                 request_messages = list(messages)
+                schema = (
+                    PLANNER_ACTION_SCHEMA
+                    if (
+                        self.provider.capabilities.structured_outputs
+                        or self.provider.capabilities.native_tool_calling
+                    )
+                    else None
+                )
                 while True:
-                    response = self.provider.complete(request_messages, metadata={"run_id": run.id})
+                    if schema is not None:
+                        response = self.provider.complete(
+                            request_messages,
+                            metadata={"run_id": run.id},
+                            response_schema=schema,
+                        )
+                    else:
+                        response = self.provider.complete(
+                            request_messages, metadata={"run_id": run.id}
+                        )
                     turn_elapsed = (time.monotonic() - turn_started) * 1000.0
                     steps += 1
                     usage["input_tokens"] = (
@@ -185,6 +207,7 @@ class RunEngine:
                     )
                     try:
                         action = parse_action(response.content)
+                        validate_action(action)
                     except (ValueError, json.JSONDecodeError) as exc:
                         self.store.append_event(
                             EventType.MODEL_TURN,
@@ -195,6 +218,7 @@ class RunEngine:
                                 "model": response.model,
                                 "parse_error": str(exc),
                                 "repair_attempt": repair_attempt,
+                                "response_schema": schema is not None,
                                 "response_text": self.redactor.redact(response.content)[0][:4000],
                             },
                             run_id=run.id,
@@ -235,6 +259,7 @@ class RunEngine:
                         "model": response.model,
                         "action": action.get("action"),
                         "repair_attempts": repair_attempt,
+                        "response_schema": schema is not None,
                         "latency_ms": round(response.latency_ms, 2),
                         "usage": response.usage.model_dump(mode="json"),
                         "response_text": self.redactor.redact(response.content)[0][:4000],

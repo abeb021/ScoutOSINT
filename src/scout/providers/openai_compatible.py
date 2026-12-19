@@ -49,6 +49,8 @@ class OpenAICompatibleProvider(LLMProvider):
         self.capabilities = ProviderCapabilities(
             tool_calling=False,
             json_schema=json_mode,
+            native_tool_calling=False,
+            structured_outputs=json_mode,
             streaming=False,
             usage_reporting=True,
             context_limit=None,
@@ -79,6 +81,7 @@ class OpenAICompatibleProvider(LLMProvider):
         messages: list[dict[str, str]],
         *,
         metadata: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         endpoint = f"{self.base_url}/chat/completions"
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -89,15 +92,28 @@ class OpenAICompatibleProvider(LLMProvider):
             "messages": messages,
             "temperature": 0,
         }
+        response_formats: list[dict[str, Any] | None] = []
         if self.json_mode:
-            payload["response_format"] = {"type": "json_object"}
+            if response_schema is not None:
+                response_formats.append(
+                    {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "planner_action",
+                            "schema": response_schema,
+                            "strict": False,
+                        },
+                    }
+                )
+            response_formats.append({"type": "json_object"})
+        response_formats.append(None)
         started = time.monotonic()
         max_retries, backoff = retry_settings()
         data: dict[str, Any] | None = None
         last_error: Exception | None = None
         for attempt in range(max_retries + 1):
             try:
-                data = self._post(endpoint, headers, payload, retry_without_json_mode=True)
+                data = self._post(endpoint, headers, payload, response_formats=response_formats)
                 break
             except httpx.TimeoutException as exc:
                 last_error = exc
@@ -163,19 +179,24 @@ class OpenAICompatibleProvider(LLMProvider):
         headers: dict[str, str],
         payload: dict[str, Any],
         *,
-        retry_without_json_mode: bool,
+        response_formats: list[dict[str, Any] | None],
     ) -> dict[str, Any]:
         client = self._client or httpx.Client(timeout=self.timeout)
         owns_client = self._client is None
         try:
-            response = client.post(endpoint, headers=headers, json=payload)
-            if (
-                response.status_code == 400
-                and retry_without_json_mode
-                and "response_format" in payload
-            ):
-                retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
-                response = client.post(endpoint, headers=headers, json=retry_payload)
+            response: httpx.Response | None = None
+            for index, response_format in enumerate(response_formats):
+                request_payload: dict[str, Any] = dict(payload)
+                if response_format is None:
+                    request_payload.pop("response_format", None)
+                else:
+                    request_payload["response_format"] = response_format
+                response = client.post(endpoint, headers=headers, json=request_payload)
+                if response.status_code == 400 and index < len(response_formats) - 1:
+                    continue
+                break
+            if response is None:  # pragma: no cover - defensive
+                raise ProviderError("provider request was not attempted")
             if response.status_code >= 400:
                 snippet = response.text[:500]
                 message = f"provider returned HTTP {response.status_code}: {snippet}"
