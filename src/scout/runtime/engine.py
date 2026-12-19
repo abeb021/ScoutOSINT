@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any, cast
 
@@ -60,6 +61,7 @@ class RunEngine:
         self.policy = policy or PolicyEngine()
         self.redactor = redactor or Redactor()
         self.retention_policy = retention_policy
+        self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
         self.reporter = ReportBuilder(store)
         self.case = store.get_case()
 
@@ -157,41 +159,70 @@ class RunEngine:
                 )
                 messages = build_planner_messages(state, playbook)
                 turn_started = time.monotonic()
-                response = self.provider.complete(messages, metadata={"run_id": run.id})
-                turn_elapsed = (time.monotonic() - turn_started) * 1000.0
-                steps += 1
-                usage["input_tokens"] = (
-                    self._int(usage.get("input_tokens")) + response.usage.input_tokens
-                )
-                usage["output_tokens"] = (
-                    self._int(usage.get("output_tokens")) + response.usage.output_tokens
-                )
-                usage["cost_usd"] = round(
-                    float(usage.get("cost_usd", 0.0)) + response.usage.cost_usd, 8
-                )
-                usage["elapsed_seconds"] = round(
-                    float(usage.get("elapsed_seconds", 0.0))
-                    + max(response.latency_ms, turn_elapsed) / 1000.0,
-                    4,
-                )
-
-                try:
-                    action = parse_action(response.content)
-                except (ValueError, json.JSONDecodeError) as exc:
-                    self.store.append_event(
-                        EventType.MODEL_TURN,
-                        Actor.AGENT,
-                        {
-                            "step": steps,
-                            "provider": response.provider,
-                            "model": response.model,
-                            "parse_error": str(exc),
-                            "response_text": response.content[:4000],
-                        },
-                        run_id=run.id,
+                repair_attempt = 0
+                action: dict[str, Any] | None = None
+                request_messages = list(messages)
+                while True:
+                    response = self.provider.complete(request_messages, metadata={"run_id": run.id})
+                    turn_elapsed = (time.monotonic() - turn_started) * 1000.0
+                    steps += 1
+                    usage["input_tokens"] = (
+                        self._int(usage.get("input_tokens")) + response.usage.input_tokens
                     )
-                    return self._fail(run, f"planner returned invalid action: {exc}")
+                    usage["output_tokens"] = (
+                        self._int(usage.get("output_tokens")) + response.usage.output_tokens
+                    )
+                    usage["cost_usd"] = round(
+                        float(usage.get("cost_usd", 0.0)) + response.usage.cost_usd, 8
+                    )
+                    usage["elapsed_seconds"] = round(
+                        float(usage.get("elapsed_seconds", 0.0))
+                        + max(response.latency_ms, turn_elapsed) / 1000.0,
+                        4,
+                    )
+                    try:
+                        action = parse_action(response.content)
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        self.store.append_event(
+                            EventType.MODEL_TURN,
+                            Actor.AGENT,
+                            {
+                                "step": steps,
+                                "provider": response.provider,
+                                "model": response.model,
+                                "parse_error": str(exc),
+                                "repair_attempt": repair_attempt,
+                                "response_text": self.redactor.redact(response.content)[0][:4000],
+                            },
+                            run_id=run.id,
+                        )
+                        checkpoint["steps"] = steps
+                        checkpoint["usage"] = usage
+                        self._save_checkpoint(run, checkpoint)
+                        if repair_attempt < self.max_repair_attempts and steps < run.max_steps:
+                            repair_attempt += 1
+                            request_messages = [
+                                *request_messages,
+                                {"role": "assistant", "content": response.content},
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        f"Your previous response was invalid: {exc}. "
+                                        "Return ONLY a valid JSON action object matching the "
+                                        "allowed action schema. No prose or markdown."
+                                    ),
+                                },
+                            ]
+                            continue
+                        return self._fail(
+                            run,
+                            "planner returned invalid action after "
+                            f"{repair_attempt} repair attempt(s): {exc}",
+                        )
+                    break
 
+                if action is None:  # pragma: no cover - defensive
+                    return self._fail(run, "planner returned no action")
                 self.store.append_event(
                     EventType.MODEL_TURN,
                     Actor.AGENT,
@@ -200,6 +231,7 @@ class RunEngine:
                         "provider": response.provider,
                         "model": response.model,
                         "action": action.get("action"),
+                        "repair_attempts": repair_attempt,
                         "latency_ms": round(response.latency_ms, 2),
                         "usage": response.usage.model_dump(mode="json"),
                         "response_text": self.redactor.redact(response.content)[0][:4000],
@@ -308,16 +340,19 @@ class RunEngine:
             run_id=run.id,
         )
         budget_exceeded = self._budget_exceeded(usage, run.budget)
+        rate_limit_exceeded = self._rate_limit_exceeded(manifest, checkpoint)
         decision = self.policy.evaluate(
             manifest,
             run.mode,
             run.rules,
             budget_exceeded=budget_exceeded,
+            rate_limit_exceeded=rate_limit_exceeded,
             run_id=run.id,
         )
         if decision.decision in {
             PolicyDecisionType.DENY,
             PolicyDecisionType.BUDGET_EXCEEDED,
+            PolicyDecisionType.RATE_LIMITED,
         }:
             self.store.append_event(
                 EventType.TOOL_CALL_DENIED,
@@ -387,6 +422,7 @@ class RunEngine:
         observation = self._execute_tool(run, manifest, arguments, tool_call_id)
         observations.append(observation)
         usage["tool_calls"] = self._int(usage.get("tool_calls")) + 1
+        self._record_tool_call_time(manifest, checkpoint)
         checkpoint["observations"] = observations
         checkpoint["usage"] = usage
         self._save_checkpoint(run, checkpoint)
@@ -427,6 +463,7 @@ class RunEngine:
                 return self._fail(run, f"tool not found after approval: {tool_id}")
             observation = self._execute_tool(run, manifest, arguments, tool_call_id)
             usage["tool_calls"] = self._int(usage.get("tool_calls")) + 1
+            self._record_tool_call_time(manifest, checkpoint)
             observations.append(observation)
         else:
             observations.append(
@@ -1170,6 +1207,52 @@ class RunEngine:
             "tool_calls": self._int(usage.get("tool_calls")),
             "elapsed_seconds": float(usage.get("elapsed_seconds", 0.0) or 0.0),
         }
+
+    @staticmethod
+    def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            return max(minimum, int(raw))
+        except ValueError:
+            return default
+
+    @staticmethod
+    def _rate_limit_exceeded(manifest: ToolManifest, checkpoint: dict[str, Any]) -> bool:
+        rate_limit = manifest.rate_limit
+        if rate_limit is None:
+            return False
+        raw_times = checkpoint.get("tool_call_times")
+        if not isinstance(raw_times, list):
+            return False
+        now = time.time()
+        recent = 0
+        for item in raw_times:
+            if not isinstance(item, dict):
+                continue
+            if item.get("tool_id") != manifest.id:
+                continue
+            at = item.get("at")
+            if isinstance(at, (int, float)) and now - float(at) < rate_limit.per_seconds:
+                recent += 1
+        return recent >= rate_limit.max_calls
+
+    @staticmethod
+    def _record_tool_call_time(manifest: ToolManifest, checkpoint: dict[str, Any]) -> None:
+        now = time.time()
+        raw_times = checkpoint.get("tool_call_times")
+        times = list(raw_times) if isinstance(raw_times, list) else []
+        times.append({"tool_id": manifest.id, "at": now})
+        window = manifest.rate_limit.per_seconds if manifest.rate_limit else 3600
+        times = [
+            item
+            for item in times
+            if isinstance(item, dict)
+            and isinstance(item.get("at"), (int, float))
+            and now - float(item["at"]) < max(window, 3600)
+        ]
+        checkpoint["tool_call_times"] = times[-200:]
 
     @staticmethod
     def _budget_exceeded(usage: dict[str, Any], budget: RunBudget) -> bool:
