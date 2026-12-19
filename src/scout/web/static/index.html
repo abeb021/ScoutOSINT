@@ -29,7 +29,7 @@
       </div>
 
       <div class="sidebar-section-head">
-        <span class="eyebrow">CASES</span>
+        <span class="eyebrow">INVESTIGATIONS</span>
         <span class="sidebar-count" id="case-count">0</span>
       </div>
       <div class="case-search-wrap">
@@ -68,6 +68,10 @@
               MCP tools and LLM provider. Every finding links to retained evidence, risky actions
               wait for approval, and everything stays on this machine.
             </p>
+            <div class="how-it-works-head">
+              <span class="eyebrow">HOW IT WORKS</span>
+              <span class="muted small">Three steps from question to source-linked dossier.</span>
+            </div>
             <div class="empty-steps">
               <div class="empty-step">
                 <span class="step-num">01</span>
@@ -106,51 +110,72 @@
                 <button class="btn btn-ghost btn-sm" id="export-btn">Export bundle</button>
               </div>
             </div>
-            <div class="run-controls">
-              <label class="field-inline">
-                <span class="eyebrow">PROVIDER</span>
-                <select id="run-provider"></select>
-              </label>
-              <label class="field-inline">
-                <span class="eyebrow">PLAYBOOK</span>
-                <select id="run-playbook"></select>
-              </label>
-              <label class="field-inline">
-                <span class="eyebrow">AUTONOMY</span>
-                <select id="run-mode">
-                  <option value="restricted">Restricted · approvals</option>
-                  <option value="unrestricted">Unrestricted · opt-in</option>
-                </select>
-              </label>
-              <label class="field-inline">
-                <span class="eyebrow">MAX STEPS</span>
-                <input id="run-max-steps" type="number" min="1" max="100" value="12">
-              </label>
-              <button class="btn btn-primary" id="start-run-btn">Start run ↗</button>
-              <span id="active-run-status" class="run-status-pill hidden"></span>
-              <details class="run-budget">
-                <summary class="eyebrow">Run budget</summary>
-                <div class="budget-fields">
-                  <label class="field-inline"><span class="eyebrow">TOOL CALLS</span><input id="run-budget-tool-calls" type="number" min="1" value="12"></label>
-                  <label class="field-inline"><span class="eyebrow">TOKENS</span><input id="run-budget-tokens" type="number" min="1" value="120000"></label>
-                  <label class="field-inline"><span class="eyebrow">COST USD</span><input id="run-budget-cost" type="number" min="0" step="0.01" value="5"></label>
-                  <label class="field-inline"><span class="eyebrow">SECONDS</span><input id="run-budget-seconds" type="number" min="0" step="1" value="300"></label>
+            <div class="run-panel">
+              <div class="run-panel-head">
+                <div>
+                  <span class="eyebrow">RUN INVESTIGATION</span>
+                  <span class="hint">Choose how Scout plans and executes this case. Restricted mode pauses risky tools for your approval.</span>
                 </div>
-              </details>
+                <span id="active-run-status" class="run-status-pill hidden"></span>
+              </div>
+              <div class="run-controls">
+                <label class="field-inline">
+                  <span class="eyebrow">PROVIDER</span>
+                  <select id="run-provider"></select>
+                </label>
+                <label class="field-inline">
+                  <span class="eyebrow">PLAYBOOK</span>
+                  <select id="run-playbook"></select>
+                </label>
+                <label class="field-inline">
+                  <span class="eyebrow">AUTONOMY</span>
+                  <select id="run-mode">
+                    <option value="restricted">Restricted · approvals</option>
+                    <option value="unrestricted">Unrestricted · opt-in</option>
+                  </select>
+                </label>
+                <label class="field-inline">
+                  <span class="eyebrow">MAX STEPS</span>
+                  <input id="run-max-steps" type="number" min="1" max="100" value="12">
+                </label>
+                <button class="btn btn-primary" id="start-run-btn">Start run ↗</button>
+                <details class="run-budget">
+                  <summary class="eyebrow">Run budget</summary>
+                  <div class="budget-fields">
+                    <label class="field-inline"><span class="eyebrow">TOOL CALLS</span><input id="run-budget-tool-calls" type="number" min="1" value="12"></label>
+                    <label class="field-inline"><span class="eyebrow">TOKENS</span><input id="run-budget-tokens" type="number" min="1" value="120000"></label>
+                    <label class="field-inline"><span class="eyebrow">COST USD</span><input id="run-budget-cost" type="number" min="0" step="0.01" value="5"></label>
+                    <label class="field-inline"><span class="eyebrow">SECONDS</span><input id="run-budget-seconds" type="number" min="0" step="1" value="300"></label>
+                  </div>
+                </details>
+              </div>
             </div>
           </div>
 
-          <nav class="tabs" id="tabs">
-            <button class="tab active" data-tab="map">Research map <span class="count" id="tab-count-map">0</span></button>
-            <button class="tab" data-tab="evidence">Evidence <span class="count" id="tab-count-evidence">0</span></button>
-            <button class="tab" data-tab="review">Approvals &amp; review <span class="count" id="tab-count-review">0</span></button>
-            <button class="tab" data-tab="runs">Runs &amp; replay <span class="count" id="tab-count-runs">0</span></button>
-            <button class="tab" data-tab="report">Report</button>
-            <button class="tab" data-tab="benchmark">Benchmark</button>
-            <button class="tab" data-tab="team">Team <span class="count" id="tab-count-team">0</span></button>
+          <nav class="tabs" id="tabs" role="tablist" aria-label="Case sections">
+            <button class="tab active" data-tab="dossier" role="tab">Dossier <span class="count" id="tab-count-dossier">0</span></button>
+            <button class="tab" data-tab="map" role="tab">Research map <span class="count" id="tab-count-map">0</span></button>
+            <button class="tab" data-tab="evidence" role="tab">Evidence <span class="count" id="tab-count-evidence">0</span></button>
+            <button class="tab" data-tab="review" role="tab">Approvals &amp; review <span class="count" id="tab-count-review">0</span></button>
+            <button class="tab" data-tab="runs" role="tab">Runs &amp; replay <span class="count" id="tab-count-runs">0</span></button>
+            <button class="tab" data-tab="report" role="tab">Report</button>
+            <button class="tab" data-tab="benchmark" role="tab">Benchmark</button>
+            <button class="tab" data-tab="team" role="tab">Team <span class="count" id="tab-count-team">0</span></button>
           </nav>
 
-          <section id="tab-map" class="tab-panel card">
+          <section id="tab-dossier" class="tab-panel card dossier-panel">
+            <div class="panel-head dossier-panel-head">
+              <div>
+                <div class="eyebrow accent">SUBJECT DOSSIER</div>
+                <h2>Dossier</h2>
+                <p class="hint">A human-readable view of the subject, public accounts, linked findings, sources and open questions — every claim points back to retained evidence.</p>
+              </div>
+              <div class="dossier-generated muted small" id="dossier-generated"></div>
+            </div>
+            <div id="dossier-body"></div>
+          </section>
+
+          <section id="tab-map" class="tab-panel card hidden">
             <div class="panel-head">
               <div>
                 <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
@@ -158,15 +183,16 @@
               </div>
               <div class="row wrap gap-sm">
                 <div class="view-switch" id="map-views">
-                  <button class="view-btn active" data-map-view="board">Board</button>
-                  <button class="view-btn" data-map-view="graph">Entity graph</button>
-                  <button class="view-btn" data-map-view="timeline">Timeline</button>
-                  <button class="view-btn" data-map-view="questions">Open questions</button>
-                  <button class="view-btn" data-map-view="evidence">Evidence table</button>
+                  <button class="view-btn active" data-map-view="board">▦ Board</button>
+                  <button class="view-btn" data-map-view="graph">◎ Entity graph</button>
+                  <button class="view-btn" data-map-view="timeline">◷ Timeline</button>
+                  <button class="view-btn" data-map-view="questions">? Open questions</button>
+                  <button class="view-btn" data-map-view="evidence">▤ Evidence table</button>
                 </div>
                 <div class="muted small" id="map-stats">—</div>
               </div>
             </div>
+            <div id="map-hint" class="map-hint muted small"></div>
             <div id="map-board" class="map-board"></div>
             <div class="split-grid">
               <div>
