@@ -30,7 +30,7 @@ The default web UI view is **Dossier**: a person/subject dossier with target ide
 - **OPSEC controls:** passive-by-default tool policy, per-case scope/authorization fields, configurable redaction presets (`secret`, `pii_email`, `pii_phone`, `credit_card`) + `SCOUT_REDACTION_PATTERNS`, retention TTL metadata + `scout prune` audit tombstones, export redaction (`?redact=true` / `--redact`), local backup/restore/verify, secrets as `${ENV_VAR}` references only, prompt-injection isolation (retrieved content is evidence, not instructions).
 
 ### Runtime and policy
-- **Planner → Executor → Verifier → Reporter** loop with internal case tools separated from external MCP tools, unsupported-finding rejection, hypotheses/gaps/contradictions, analyst review decisions, checkpoint/resume, and configurable run budgets (`max_tool_calls`, `max_tokens`, `max_cost_usd`, `max_seconds`, `max_steps`) selectable per run in the UI/API. Malformed planner JSON is automatically repaired/retried and audited; transient provider errors retry with backoff.
+- **Planner → Executor → Verifier → Reporter** loop with internal case tools separated from external MCP tools, unsupported-finding rejection, hypotheses/gaps/contradictions, analyst review decisions, checkpoint/resume, and configurable run budgets (`max_tool_calls`, `max_tokens`, `max_cost_usd`, `max_seconds`, `max_steps`) selectable per run in the UI/API. Malformed or schema-invalid planner JSON is automatically repaired/retried and audited; transient provider errors retry with backoff. Findings pass both provenance checks and a deterministic **semantic claim-evidence verifier** (protected identifiers/numbers must appear in evidence, content-term overlap threshold, explanations); disable with `SCOUT_CLAIM_VERIFICATION=0` if needed.
 - **Policy engine:** restricted (default) and unrestricted modes, per-tool `allow`/`ask`/`deny` rules, passive/active/noise classification, approval interrupts, budget/rate metadata, and MCP server env scrubbing.
 - **Run lifecycle:** pause, cancel, resume, steering notes, context-compaction summaries, event cursor pagination, replay, and run diff.
 - **Parallel run branches:** fork a run into an isolated branch snapshot, run it independently, inspect branch map/report, and merge new/updated nodes and edges back into the main map.
@@ -39,10 +39,11 @@ The default web UI view is **Dossier**: a person/subject dossier with target ide
 - **MCP preflight:** `scout doctor` validates data dir, SQLite, provider, redaction, MCP servers/sandbox availability, cases integrity; `scout connect --list/--test/--file/--templates` manages MCP configs.
 - **Scout MCP server:** expose Scout itself to other MCP clients (`scout mcp-server` / `python -m scout.mcp_server.server`).
 - **LLM providers:** capability-aware adapter interface with:
-  - OpenAI-compatible adapter (DeepSeek API, OpenRouter, Ollama, vLLM, etc. via env)
-  - Native Anthropic Messages API adapter
+  - OpenAI-compatible adapter (DeepSeek API, OpenRouter, Ollama, vLLM, etc. via env), including JSON Schema structured outputs with automatic fallback
+  - Native Anthropic Messages API adapter with forced tool calling (`emit_planner_action`) for structured planner actions
   - OpenCode / generic command provider bridge (configurable argv, `{prompt}` placeholder or stdin)
-  - Deterministic `DemoProvider` for offline demos/tests/benchmarks and `ScriptedProvider` for tests.
+  - Deterministic `DemoProvider`/`web-local` fallback for offline/no-key runs and `ScriptedProvider` for tests
+  - **Connect Your AI** UI + `/api/providers` + SDK: add/edit/test/delete provider profiles (OpenAI-compatible, Anthropic, OpenCode, presets for DeepSeek/Ollama), write-only API keys stored locally in `provider_secrets.json` (0600) never returned by API/logs, env-var references, choose and persist default provider profile.
 
 ### Playbooks, reports, evaluation, diagnostics
 - **Declarative versioned playbooks:** `person_username`, `company_registry`, `domain_infrastructure`.
@@ -181,7 +182,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 123 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 158 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 

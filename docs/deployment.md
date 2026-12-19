@@ -62,7 +62,9 @@ Scout selects a provider via `SCOUT_LLM_PROVIDER` (factory in `src/scout/provide
 
 Common cost/timeout/retry env vars: `SCOUT_LLM_TIMEOUT`, `SCOUT_LLM_INPUT_COST_PER_1M`, `SCOUT_LLM_OUTPUT_COST_PER_1M`, `SCOUT_LLM_MAX_RETRIES`, `SCOUT_LLM_RETRY_BACKOFF`. Malformed planner JSON is automatically repaired/retried (`SCOUT_PLANNER_MAX_REPAIR`, default 2).
 
-Named provider profiles can be defined in `<data_dir>/providers.json` (no raw secrets; reference env var names) and selected per run in the UI/API/SDK:
+**Connect Your AI (UI/API):** the topbar **Connect AI** button opens a provider manager to add/edit/test/delete OpenAI-compatible, Anthropic, OpenCode, DeepSeek, Ollama/local profiles, choose the default provider profile, and store API keys write-only in `<data_dir>/provider_secrets.json` (mode 0600; never returned by API or written to diagnostics). Environment-variable references (`api_key_env`) remain supported and are preferred for shared machines. Endpoints: `GET/POST /api/providers`, `PUT/DELETE /api/providers/{id}`, `POST /api/providers/{id}/default`, `POST /api/providers/test` (admin for mutations; keys are write-only). When no real provider is connected, the UI shows an amber fallback banner if Scout is using `web-local`/`demo` and the local planner runs with real MCP web tools.
+
+Named provider profiles can also be defined manually in `<data_dir>/providers.json` (object shape `{"default_profile": "default", "profiles": [...]}` or legacy list; no raw secrets in this file) and selected per run in the UI/API/SDK:
 
 ```json
 [
@@ -197,4 +199,4 @@ The response includes the member token once; only its SHA-256 hash is stored. Ap
 - **Live benchmark:** `scout benchmark --suite live` / `POST /api/benchmarks/live/run` runs configured tasks over configured MCP tools/provider with response caching under `<data_dir>/benchmarks/live_cache`; each task writes a snapshot manifest and case bundle; results report live/cached data modes, policy adherence, injection resistance, tool error rate, identity P/R/F1. See [`benchmark.md`](./benchmark.md).
 - **Secrets:** keys stay in environment/config; do not put private keys or long-lived credentials in case data or git. `team.json` stores only token hashes; MCP env references only show `${VAR}` placeholders.
 - **No anonymity:** tool providers see queries; Scout is an investigation harness, not an anonymity system.
-- **Human accountability:** identity matches require analyst confirmation in restricted mode; only confirmed evidence-backed findings appear as confirmed claims in reports.
+- **Human accountability:** identity matches require analyst confirmation in restricted mode; only confirmed evidence-backed findings appear as confirmed claims in reports. Every proposed finding must pass provenance checks (evidence exists/blob valid/tool call recorded) and the deterministic semantic claim-evidence verifier (identifiers/numbers/grounding terms must appear in evidence; verbose rejection reasons appear in recorded gaps). Set `SCOUT_CLAIM_VERIFICATION=0` to disable semantic checks if experimenting with alternate claims.
