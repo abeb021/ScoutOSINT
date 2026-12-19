@@ -295,9 +295,9 @@ function renderChat(options = {}) {
 
   if (!(state.runs || []).length) {
     const starters = [
-      "Who is @demo? Map public profiles and linked accounts.",
-      "Check domain example.com for infrastructure and DNS.",
-      "Is this email sender legitimate? Assess sender@example.com.",
+      "Map public profiles and linked accounts for @username.",
+      "Check domain example.com for DNS, WHOIS and infrastructure.",
+      "Assess whether an email sender is legitimate: sender@example.com",
     ];
     parts.push(`
       <div class="chat-starters">
@@ -441,6 +441,7 @@ function renderChat(options = {}) {
   });
   bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
+  updateArtifactVisibility();
 }
 
 function bindChatEvents(thread) {
@@ -512,9 +513,12 @@ function resetToNewChat() {
   state.runs = [];
   state.report = null;
   state.dossier = null;
+  state.identityCandidates = [];
   state.chatEvents = [];
   state.chatSignature = "";
   state.activeTab = "dossier";
+  resetArtifactVisibility();
+  updateArtifactVisibility();
   closeModal();
   const statusPill = document.getElementById("active-run-status");
   if (statusPill) statusPill.className = "run-status-pill hidden";

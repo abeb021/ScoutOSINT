@@ -1,7 +1,7 @@
 function renderBenchmark() {
   const container = document.getElementById("benchmark-body");
   if (!state.benchmarkAvailable || !state.benchmark) {
-    container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run benchmark” to execute the hermetic starter suite against the fixture MCP server.</div>`;
+    container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run benchmark” to execute the hermetic starter suite against the local tool suite.</div>`;
     return;
   }
   const result = state.benchmark;

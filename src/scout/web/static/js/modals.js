@@ -54,10 +54,13 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
       </div>
       ${caseBlock}`
     : "";
+  const providerRow = isFallbackProvider(config.provider)
+    ? "local fallback"
+    : `${esc(config.provider.name)} · ${esc(config.provider.model)} (${esc(config.provider.mode)})`;
   document.getElementById("modal-content").innerHTML = `
     <div class="kv-table-wrapper">
       <table class="kv-table">
-        <tr><td>Provider</td><td class="mono">${esc(config.provider.name)} · ${esc(config.provider.model)} (${esc(config.provider.mode)})</td></tr>
+        <tr><td>Provider</td><td class="mono">${providerRow}</td></tr>
         <tr><td>Capabilities</td><td class="mono">${esc(JSON.stringify(config.provider.capabilities))}</td></tr>
         <tr><td>Data dir</td><td class="mono">${esc(config.data_dir)}</td></tr>
         <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"} · telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>

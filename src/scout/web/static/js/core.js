@@ -29,6 +29,7 @@ const state = {
   providersEditingId: null,
   providersTestResult: null,
   providersError: null,
+  providersPresetKey: "openai",
   activeTab: "dossier",
   mapView: "board",
   team: null,
