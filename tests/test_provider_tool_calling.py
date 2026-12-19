@@ -295,8 +295,6 @@ def test_engine_passes_response_schema_and_repairs_validation_failures(tmp_path:
         assert any(
             "schema validation" in str(event.payload["parse_error"]) for event in parse_errors
         )
-        success = next(
-            event for event in model_turns if event.payload.get("action") == "finish"
-        )
+        success = next(event for event in model_turns if event.payload.get("action") == "finish")
         assert success.payload["repair_attempts"] == 2
         assert success.payload["response_schema"] is True

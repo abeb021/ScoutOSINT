@@ -33,6 +33,7 @@ from ..providers.base import LLMProvider, ProviderError
 from ..store.case_store import CaseStore
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
+from .claim_verifier import ClaimVerification, verify_claim
 from .playbooks import PlaybookDefinition, load_playbook
 from .prompts import (
     PLANNER_ACTION_SCHEMA,
@@ -70,6 +71,9 @@ class RunEngine:
         self.retention_policy = retention_policy
         self.retention_ttl_days = retention_ttl_days
         self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
+        self.verify_claims = os.environ.get(
+            "SCOUT_CLAIM_VERIFICATION", "1"
+        ).strip().lower() not in {"0", "false", "off", "no"}
         self.reporter = ReportBuilder(store)
         self.case = store.get_case()
 
@@ -631,8 +635,15 @@ class RunEngine:
         evidence_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
         rationale = str(action.get("rationale") or "")
         verification_error = self._verify_finding_evidence(evidence_ids, run)
-        if not claim or verification_error is not None:
-            reason = verification_error or "claim is empty"
+        semantic: ClaimVerification | None = None
+        if not claim:
+            verification_error = "claim is empty"
+        elif verification_error is None:
+            semantic = self._verify_claim_semantics(claim, evidence_ids)
+            if self.verify_claims and semantic is not None and not semantic.supported:
+                verification_error = f"claim not grounded in evidence: {semantic.reason}"
+        if verification_error is not None:
+            reason = verification_error
             gap = GapNode(
                 id=new_id("gap"),
                 case_id=self.case.id,
@@ -650,7 +661,14 @@ class RunEngine:
             self.store.append_event(
                 EventType.GAP_RECORDED,
                 Actor.SYSTEM,
-                {"gap_id": gap.id, "question": gap.question, "reason": gap.reason},
+                {
+                    "gap_id": gap.id,
+                    "question": gap.question,
+                    "reason": gap.reason,
+                    "verification": (
+                        semantic.model_dump(mode="json") if semantic is not None else None
+                    ),
+                },
                 run_id=run.id,
             )
             observations.append(
@@ -693,6 +711,8 @@ class RunEngine:
                 "evidence_ids": cast(JsonValue, evidence_ids),
                 "status": status.value,
                 "rationale": rationale,
+                "semantic_supported": semantic.supported if semantic is not None else None,
+                "semantic_score": semantic.score if semantic is not None else None,
             },
             run_id=run.id,
         )
@@ -730,6 +750,34 @@ class RunEngine:
                 "status": "ok",
             }
         )
+
+    def _verify_claim_semantics(
+        self, claim: str, evidence_ids: list[str]
+    ) -> ClaimVerification | None:
+        if not self.verify_claims:
+            return None
+        texts: list[str] = []
+        for evidence_id in evidence_ids:
+            record = self.store.get_evidence(evidence_id)
+            if record is None or not self.store.blobs.exists(record.blob_ref):
+                continue
+            try:
+                raw = self.store.blobs.get(record.blob_ref)
+            except (OSError, ValueError):
+                continue
+            texts.append(raw.decode("utf-8", errors="replace"))
+        if not texts:
+            return ClaimVerification(
+                supported=False,
+                score=0.0,
+                threshold=0.55,
+                missing_terms=[],
+                missing_numbers=[],
+                missing_identifiers=[],
+                matched_terms=[],
+                reason="no readable evidence text available",
+            )
+        return verify_claim(claim, texts)
 
     def _verify_finding_evidence(self, evidence_ids: list[str], run: RunRecord) -> str | None:
         if not evidence_ids:

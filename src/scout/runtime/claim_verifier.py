@@ -704,7 +704,16 @@ def _identifier_found(
         return re.search(pattern, evidence_text) is not None
     if identifier.kind == "handle":
         pattern = rf"(?<![\w@]){re.escape(identifier.value)}(?![\w.-])"
-        return re.search(pattern, evidence_text) is not None
+        if re.search(pattern, evidence_text) is not None:
+            return True
+        # Social/profile JSON often stores the bare username (e.g. "username": "demo")
+        # while the claim refers to the same handle as @demo. Accept the bare token when
+        # it is not glued to an email/URL punctuation boundary.
+        bare = identifier.value.lstrip("@")
+        if bare:
+            bare_pattern = rf"(?<![\w@.-]){re.escape(bare)}(?![\w@.-])"
+            return re.search(bare_pattern, evidence_text) is not None
+        return False
     return False
 
 
