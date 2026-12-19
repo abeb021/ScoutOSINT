@@ -1,0 +1,231 @@
+"""Preflight diagnostics (`scout doctor`) and MCP connection helpers."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+from .domain.base import utc_now
+from .mcp_config import (
+    MCPConfigStore,
+    check_sandbox_available,
+    test_configs,
+    unresolved_env_references,
+)
+from .providers.base import ProviderError
+from .providers.factory import provider_from_env
+from .runtime.redaction import Redactor
+from .store.case_store import SCHEMA_VERSION, StoreManager
+
+
+def _check(name: str, status: str, detail: str) -> dict[str, Any]:
+    return {"name": name, "status": status, "detail": detail}
+
+
+def run_doctor(
+    data_dir: str | Path | None = None,
+    *,
+    config_path: str | Path | None = None,
+    smoke_provider: bool = False,
+    test_mcp: bool = True,
+) -> dict[str, Any]:
+    """Run local preflight checks and return structured results."""
+
+    resolved_dir = (
+        Path(
+            data_dir
+            or os.environ.get("SCOUT_DATA_DIR")
+            or (Path.home() / ".local" / "share" / "scout")
+        )
+        .expanduser()
+        .resolve()
+    )
+    checks: list[dict[str, Any]] = []
+    python_version = ".".join(str(part) for part in sys.version_info[:3])
+    checks.append(_check("python", "ok", f"Python {python_version}"))
+
+    try:
+        resolved_dir.mkdir(parents=True, exist_ok=True)
+        probe = resolved_dir / ".doctor-write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        checks.append(_check("data_dir", "ok", f"writable: {resolved_dir}"))
+    except OSError as exc:
+        checks.append(_check("data_dir", "fail", f"not writable: {exc}"))
+
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("select 1")
+        conn.close()
+        checks.append(_check("sqlite", "ok", f"SQLite available; schema {SCHEMA_VERSION}"))
+    except sqlite3.Error as exc:
+        checks.append(_check("sqlite", "fail", f"SQLite error: {exc}"))
+
+    provider_info: dict[str, Any] = {"name": None, "model": None, "mode": None}
+    try:
+        provider = provider_from_env()
+        provider_info = {
+            "name": provider.name,
+            "model": provider.model,
+            "mode": "demo" if provider.name == "demo" else "configured",
+            "capabilities": provider.capabilities.model_dump(mode="json"),
+        }
+        if provider.name == "demo":
+            checks.append(
+                _check(
+                    "provider",
+                    "warn",
+                    "using offline DemoProvider; configure SCOUT_LLM_* for a real LLM",
+                )
+            )
+        else:
+            checks.append(
+                _check("provider", "ok", f"{provider.name} / {provider.model} configured")
+            )
+        if smoke_provider:
+            try:
+                response = provider.complete(
+                    [
+                        {
+                            "role": "user",
+                            "content": (
+                                "Scout doctor smoke check. Reply with the JSON object "
+                                '{"action":"finish","summary":"ok"}.'
+                            ),
+                        }
+                    ]
+                )
+                checks.append(
+                    _check(
+                        "provider_smoke",
+                        "ok",
+                        f"provider responded in {response.latency_ms:.0f}ms",
+                    )
+                )
+            except (ProviderError, ValueError, OSError) as exc:
+                checks.append(_check("provider_smoke", "fail", str(exc)))
+    except (ValueError, ProviderError) as exc:
+        checks.append(_check("provider", "fail", str(exc)))
+
+    redaction_names: list[str] = []
+    redaction_presets: list[str] = []
+    try:
+        redactor = Redactor.from_env()
+        redaction_names = redactor.rule_names
+        redaction_presets = redactor.presets
+        checks.append(
+            _check(
+                "redaction",
+                "ok",
+                f"presets={','.join(redaction_presets) or 'custom'}; "
+                f"rules={','.join(redaction_names) or 'none'}",
+            )
+        )
+    except (ValueError, OSError) as exc:
+        checks.append(_check("redaction", "fail", str(exc)))
+
+    env_config = Path(config_path) if config_path is not None else None
+    if env_config is None and os.environ.get("SCOUT_MCP_CONFIG"):
+        env_config = Path(os.environ["SCOUT_MCP_CONFIG"])
+    store = MCPConfigStore(resolved_dir, env_config_path=env_config)
+    mcp_info: dict[str, Any] = {"config_path": str(store.path), "servers": [], "ok": False}
+    try:
+        configs = store.load()
+        sandbox_checks: list[str] = []
+        for config in configs:
+            sandbox_ok, sandbox_detail = check_sandbox_available(config)
+            missing_env = unresolved_env_references(config)
+            if not sandbox_ok:
+                sandbox_checks.append(f"{config.id}: {sandbox_detail}")
+            if missing_env:
+                sandbox_checks.append(f"{config.id}: missing env refs {', '.join(missing_env)}")
+        if test_mcp:
+            result = test_configs(configs)
+            mcp_info = {
+                "config_path": str(store.path),
+                "ok": bool(result["ok"]),
+                "tool_count": result["tool_count"],
+                "servers": result["servers"],
+            }
+            if result["ok"]:
+                checks.append(
+                    _check(
+                        "mcp",
+                        "ok",
+                        f"{len(configs)} server(s), {result['tool_count']} tool(s)",
+                    )
+                )
+            else:
+                failed = [
+                    f"{server['id']}: {server['error']}"
+                    for server in result["servers"]
+                    if not server["ok"]
+                ]
+                checks.append(_check("mcp", "fail", "; ".join(failed)))
+        else:
+            mcp_info = {
+                "config_path": str(store.path),
+                "ok": True,
+                "servers": [{"id": config.id} for config in configs],
+            }
+            checks.append(_check("mcp", "ok", f"{len(configs)} configured server(s)"))
+        if sandbox_checks:
+            checks.append(_check("mcp_sandbox", "warn", "; ".join(sandbox_checks)))
+        else:
+            checks.append(_check("mcp_sandbox", "ok", "sandbox modes available"))
+    except (ValueError, OSError) as exc:
+        checks.append(_check("mcp", "fail", str(exc)))
+        mcp_info["error"] = str(exc)
+
+    cases_info: dict[str, Any] = {"count": 0, "invalid_cases": []}
+    try:
+        manager = StoreManager(resolved_dir)
+        cases = manager.list_cases()
+        invalid: list[str] = []
+        for case in cases:
+            store_for_case = manager.get_store(case.id)
+            if not store_for_case.verify_event_chain():
+                invalid.append(case.id)
+                continue
+            for record in store_for_case.list_evidence():
+                if not store_for_case.blobs.exists(record.blob_ref):
+                    invalid.append(case.id)
+                    break
+        cases_info = {"count": len(cases), "invalid_cases": invalid}
+        if invalid:
+            checks.append(_check("cases", "fail", f"invalid cases: {', '.join(invalid)}"))
+        elif cases:
+            checks.append(_check("cases", "ok", f"{len(cases)} case(s), chains/blobs valid"))
+        else:
+            checks.append(_check("cases", "ok", "no local cases yet"))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        checks.append(_check("cases", "fail", str(exc)))
+
+    failed_checks = [item for item in checks if item["status"] == "fail"]
+    warned_checks = [item for item in checks if item["status"] == "warn"]
+    overall = "fail" if failed_checks else ("warn" if warned_checks else "ok")
+    return {
+        "generated_at": utc_now().isoformat(),
+        "status": overall,
+        "data_dir": str(resolved_dir),
+        "checks": checks,
+        "provider": provider_info,
+        "mcp": mcp_info,
+        "redaction": {"presets": redaction_presets, "rules": redaction_names},
+        "cases": cases_info,
+    }
+
+
+def format_doctor_report(report: dict[str, Any]) -> str:
+    lines = [
+        f"Scout doctor — status: {report['status'].upper()}",
+        f"Data dir: {report['data_dir']}",
+        "",
+    ]
+    for check in report["checks"]:
+        marker = {"ok": "[ok]", "warn": "[warn]", "fail": "[fail]"}.get(check["status"], "[?]")
+        lines.append(f"{marker:7} {check['name']:14} {check['detail']}")
+    return "\n".join(lines)

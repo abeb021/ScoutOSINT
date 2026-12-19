@@ -1,0 +1,307 @@
+"""Local MCP server configuration store, validation, testing, and example templates."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field
+
+from .domain.base import NonEmptyStr, ScoutModel
+from .domain.tools import RateLimit
+from .tools.gateway import (
+    MCPGateway,
+    MCPServerConfig,
+    SandboxMode,
+    ToolGatewayError,
+    ToolOverride,
+    default_mcp_configs,
+    resolve_server_config,
+)
+
+_PLACEHOLDER_FULL = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-.*)?\}$")
+
+
+class MCPTemplate(ScoutModel):
+    id: NonEmptyStr
+    name: NonEmptyStr
+    description: NonEmptyStr
+    category: NonEmptyStr
+    config: MCPServerConfig
+    requires_env: list[NonEmptyStr] = Field(default_factory=list)
+
+
+def mcp_templates() -> list[MCPTemplate]:
+    """Return optional example MCP server templates (no bundled OSINT data)."""
+
+    return [
+        MCPTemplate(
+            id="fixture",
+            name="Synthetic fixture server (offline)",
+            description=(
+                "Built-in synthetic fixture MCP server with person/company/domain tools "
+                "and an active probe for policy tests. No network access."
+            ),
+            category="demo",
+            config=default_mcp_configs()[0],
+            requires_env=[],
+        ),
+        MCPTemplate(
+            id="passive-dns-whois",
+            name="Passive DNS / WHOIS MCP (template)",
+            description=(
+                "Example template for a user-supplied passive DNS/WHOIS MCP server. "
+                "Replace command/args with your server; network is allowed. "
+                "Mark any active tools with tool_overrides when configuring."
+            ),
+            category="dns",
+            config=MCPServerConfig(
+                id="dns-whois",
+                command="${SCOUT_MCP_PYTHON:-python3}",
+                args=["-m", "your_dns_whois_mcp"],
+                env={},
+                sandbox=SandboxMode.BUBBLEWRAP,
+                allow_network=True,
+                timeout_seconds=30,
+                tool_overrides={
+                    "whois": ToolOverride(tool_class="passive", noise_level="none"),
+                    "dns_lookup": ToolOverride(tool_class="passive", noise_level="none"),
+                },
+            ),
+            requires_env=["SCOUT_MCP_PYTHON"],
+        ),
+        MCPTemplate(
+            id="public-search",
+            name="Public web/search MCP (template)",
+            description=(
+                "Example template for a user-supplied search/browser MCP server. "
+                "Prefer a dedicated API key env reference; mark browser/probe tools active "
+                "if they touch target infrastructure."
+            ),
+            category="search",
+            config=MCPServerConfig(
+                id="public-search",
+                command="${SCOUT_MCP_PYTHON:-python3}",
+                args=["-m", "your_search_mcp"],
+                env={"SEARCH_API_KEY": "${SEARCH_API_KEY}"},
+                sandbox=SandboxMode.DOCKER,
+                allow_network=True,
+                timeout_seconds=45,
+                sandbox_image="python:3.12-slim",
+                tool_overrides={
+                    "search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    )
+                },
+            ),
+            requires_env=["SEARCH_API_KEY", "SCOUT_MCP_PYTHON"],
+        ),
+        MCPTemplate(
+            id="internal-data",
+            name="Internal HTTP/data adapter (template)",
+            description=(
+                "Example template for an internal data adapter. Network is disabled in "
+                "the sandbox by default; add explicit tool overrides for your tools."
+            ),
+            category="internal",
+            config=MCPServerConfig(
+                id="internal-data",
+                command="${SCOUT_MCP_PYTHON:-python3}",
+                args=["-m", "your_internal_mcp"],
+                env={"INTERNAL_API_TOKEN": "${INTERNAL_API_TOKEN}"},
+                sandbox=SandboxMode.DOCKER,
+                allow_network=False,
+                memory_limit_mb=256,
+                pids_limit=64,
+                timeout_seconds=30,
+            ),
+            requires_env=["INTERNAL_API_TOKEN"],
+        ),
+    ]
+
+
+class MCPConfigStore:
+    """Persist user-managed MCP server configs in <data_dir>/mcp_servers.json."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        env_config_path: Path | None = None,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.path = self.data_dir / "mcp_servers.json"
+        self.env_config_path = env_config_path
+
+    def load(self) -> list[MCPServerConfig]:
+        if self.path.exists():
+            return self._load_file(self.path)
+        if self.env_config_path is not None and self.env_config_path.exists():
+            return self._load_file(self.env_config_path)
+        return default_mcp_configs()
+
+    @staticmethod
+    def _load_file(path: Path) -> list[MCPServerConfig]:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            raw = raw.get("servers", [])
+        if not isinstance(raw, list):
+            raise ValueError(f"invalid MCP config file {path}: expected list or servers object")
+        configs = [MCPServerConfig.model_validate(item) for item in raw]
+        return configs or default_mcp_configs()
+
+    def save(self, configs: list[MCPServerConfig]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [config.model_dump(mode="json") for config in configs]
+        self.path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+
+    def upsert(self, config: MCPServerConfig) -> list[MCPServerConfig]:
+        validate_config_for_api(config)
+        configs = self.load()
+        updated = False
+        for index, existing in enumerate(configs):
+            if existing.id == config.id:
+                configs[index] = config
+                updated = True
+                break
+        if not updated:
+            configs.append(config)
+        self.save(configs)
+        return configs
+
+    def delete(self, server_id: str) -> list[MCPServerConfig]:
+        configs = self.load()
+        filtered = [config for config in configs if config.id != server_id]
+        if len(filtered) == len(configs):
+            raise KeyError(f"MCP server not found: {server_id}")
+        if not filtered:
+            raise ValueError("cannot delete the last MCP server")
+        self.save(filtered)
+        return filtered
+
+    def public_configs(self) -> list[dict[str, Any]]:
+        return [mask_server_config(config) for config in self.load()]
+
+
+def mask_server_config(config: MCPServerConfig) -> dict[str, Any]:
+    """Mask literal env values in API output; placeholders remain visible."""
+
+    data = config.model_dump(mode="json")
+    env = dict(data.get("env") or {})
+    data["env"] = {
+        key: (value if _PLACEHOLDER_FULL.match(str(value)) else "***") for key, value in env.items()
+    }
+    return data
+
+
+def validate_config_for_api(config: MCPServerConfig) -> None:
+    """Reject raw secret values sent via the config UI; require ${ENV_VAR} refs."""
+
+    for key, value in config.env.items():
+        if not _PLACEHOLDER_FULL.match(str(value)):
+            raise ValueError(
+                f"env value for '{key}' must be an environment reference like ${{{key}}}"
+            )
+
+
+def check_sandbox_available(config: MCPServerConfig) -> tuple[bool, str]:
+    if config.sandbox is SandboxMode.DIRECT:
+        return True, "direct process execution"
+    if config.sandbox is SandboxMode.BUBBLEWRAP:
+        if shutil.which("bwrap") is None:
+            return False, "bubblewrap requested but bwrap is not installed"
+        return True, "bubblewrap available"
+    if config.sandbox is SandboxMode.DOCKER:
+        if shutil.which("docker") is None:
+            return False, "docker requested but docker is not installed"
+        return True, "docker available"
+    return False, "unknown sandbox mode"
+
+
+def test_server_config(config: MCPServerConfig) -> dict[str, Any]:
+    """Launch one MCP server config, list tools, and report health/errors."""
+
+    result: dict[str, Any] = {
+        "id": config.id,
+        "ok": False,
+        "sandbox": config.sandbox.value,
+        "tools": [],
+        "error": None,
+    }
+    sandbox_ok, sandbox_detail = check_sandbox_available(config)
+    result["sandbox_detail"] = sandbox_detail
+    if not sandbox_ok:
+        result["error"] = sandbox_detail
+        return result
+    try:
+        resolved = resolve_server_config(config)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+    gateway = MCPGateway([resolved], timeout=min(config.timeout_seconds, 10.0))
+    try:
+        manifests = gateway.list_manifests()
+        result["ok"] = True
+        result["tools"] = [
+            {
+                "id": manifest.id,
+                "name": manifest.name,
+                "tool_class": manifest.tool_class.value,
+                "noise_level": manifest.noise_level.value,
+                "description": manifest.description,
+            }
+            for manifest in manifests
+        ]
+    except (ToolGatewayError, ValueError, OSError) as exc:
+        result["error"] = str(exc)
+    finally:
+        gateway.close()
+    return result
+
+
+def test_configs(configs: list[MCPServerConfig]) -> dict[str, Any]:
+    servers = [test_server_config(config) for config in configs]
+    return {
+        "ok": bool(servers) and all(item["ok"] for item in servers),
+        "servers": servers,
+        "tool_count": sum(len(item["tools"]) for item in servers),
+    }
+
+
+def import_mcp_config_file(data_dir: Path, file_path: Path) -> list[MCPServerConfig]:
+    store = MCPConfigStore(data_dir)
+    configs = store._load_file(Path(file_path))
+    for config in configs:
+        validate_config_for_api(config)
+    store.save(configs)
+    return configs
+
+
+def env_reference_names(config: MCPServerConfig) -> list[str]:
+    names: list[str] = []
+    for value in [config.command, *config.args, *config.env.values()]:
+        for match in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", value):
+            names.append(match)
+    return sorted(set(names))
+
+
+def unresolved_env_references(config: MCPServerConfig) -> list[str]:
+    missing: list[str] = []
+    for name in env_reference_names(config):
+        if not os.environ.get(name) and name not in missing:
+            # placeholders with defaults are considered satisfied
+            pattern = re.compile(r"\$\{" + re.escape(name) + r":-")
+            combined = " ".join([config.command, *config.args, *config.env.values()])
+            if not pattern.search(combined):
+                missing.append(name)
+    return missing

@@ -25,6 +25,12 @@ from ..domain.research_map import (
     ResearchMap,
     SameAsStatus,
 )
+from ..mcp_config import (
+    MCPConfigStore,
+    mcp_templates,
+    test_server_config,
+    validate_config_for_api,
+)
 from ..observability import LocalDiagnostics
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
@@ -35,9 +41,8 @@ from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord,
 from ..team import TeamManager
 from ..tools.gateway import (
     MCPGateway,
+    MCPServerConfig,
     ToolGatewayError,
-    default_mcp_configs,
-    load_mcp_configs,
 )
 from .engine import RunEngine
 from .playbooks import list_playbooks, load_playbook
@@ -61,21 +66,18 @@ class ScoutService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.manager = StoreManager(self.data_dir)
         self.provider: LLMProvider = provider or provider_from_env()
-        if gateway is not None:
-            self.gateway = gateway
+        mcp_path: Path | None
+        if mcp_config_path is not None:
+            mcp_path = Path(mcp_config_path)
+        elif os.environ.get("SCOUT_MCP_CONFIG"):
+            mcp_path = Path(os.environ["SCOUT_MCP_CONFIG"])
         else:
-            mcp_path: Path | None
-            if mcp_config_path is not None:
-                mcp_path = Path(mcp_config_path)
-            elif os.environ.get("SCOUT_MCP_CONFIG"):
-                mcp_path = Path(os.environ["SCOUT_MCP_CONFIG"])
-            else:
-                mcp_path = None
-            if mcp_path is not None and mcp_path.exists():
-                configs = load_mcp_configs(mcp_path)
-            else:
-                configs = default_mcp_configs()
-            self.gateway = MCPGateway(configs)
+            mcp_path = None
+        self._gateway_lock = threading.RLock()
+        self.mcp_config_store = MCPConfigStore(self.data_dir, env_config_path=mcp_path)
+        self.gateway: Any = (
+            gateway if gateway is not None else MCPGateway(self.mcp_config_store.load())
+        )
         self.policy = PolicyEngine()
         self.redactor = Redactor.from_env()
         self.retention_policy = (
@@ -103,7 +105,89 @@ class ScoutService:
         return token
 
     def close(self) -> None:
-        self.gateway.close()
+        with self._gateway_lock:
+            self.gateway.close()
+
+    # ------------------------------------------------------------------- MCP UI
+
+    def get_mcp_config(self) -> dict[str, Any]:
+        with self._gateway_lock:
+            gateway = self.gateway
+        return {
+            "config_path": str(self.mcp_config_store.path),
+            "using_ui_file": self.mcp_config_store.path.exists(),
+            "env_config_path": (
+                str(self.mcp_config_store.env_config_path)
+                if self.mcp_config_store.env_config_path is not None
+                else None
+            ),
+            "servers": self.mcp_config_store.public_configs(),
+            "templates": [template.model_dump(mode="json") for template in mcp_templates()],
+            "health": gateway.health_snapshot(),
+        }
+
+    def reload_gateway(self) -> dict[str, Any]:
+        configs = self.mcp_config_store.load()
+        new_gateway = MCPGateway(configs)
+        try:
+            new_gateway.connect()
+        except ToolGatewayError as exc:
+            new_gateway.close()
+            raise ValueError(f"MCP reload failed: {exc}") from exc
+        with self._gateway_lock:
+            old_gateway = self.gateway
+            self.gateway = new_gateway
+        old_gateway.close()
+        self.diagnostics.log(
+            "info",
+            "mcp_gateway_reloaded",
+            server_count=len(configs),
+            tool_count=len(new_gateway.list_manifests()),
+        )
+        return self.get_mcp_config()
+
+    def save_mcp_server(self, config: MCPServerConfig) -> dict[str, Any]:
+        validate_config_for_api(config)
+        self.mcp_config_store.upsert(config)
+        self.diagnostics.log(
+            "info",
+            "mcp_server_saved",
+            server_id=config.id,
+            sandbox=config.sandbox.value,
+            tool_count=len(config.tool_overrides),
+        )
+        return self.reload_gateway()
+
+    def delete_mcp_server(self, server_id: str) -> dict[str, Any]:
+        self.mcp_config_store.delete(server_id)
+        self.diagnostics.log("info", "mcp_server_deleted", server_id=server_id)
+        return self.reload_gateway()
+
+    def test_mcp_server(
+        self,
+        *,
+        config: MCPServerConfig | None = None,
+        server_id: str | None = None,
+    ) -> dict[str, Any]:
+        target = config
+        if target is None:
+            if not server_id:
+                raise ValueError("provide config or server_id")
+            configs = self.mcp_config_store.load()
+            target = next((item for item in configs if item.id == server_id), None)
+            if target is None:
+                raise KeyError(f"MCP server not found: {server_id}")
+        else:
+            validate_config_for_api(target)
+        result = test_server_config(target)
+        self.diagnostics.log(
+            "info",
+            "mcp_server_tested",
+            server_id=target.id,
+            ok=result["ok"],
+            tool_count=len(result["tools"]),
+        )
+        return result
 
     # ------------------------------------------------------------------ config
 

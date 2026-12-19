@@ -123,6 +123,79 @@ def _cmd_mcp_server(_: argparse.Namespace) -> int:
 # --------------------------------------------------------------- API client CLI
 
 
+def _resolve_data_dir(data_dir: str | None) -> Path:
+    import os
+
+    return (
+        Path(
+            data_dir
+            or os.environ.get("SCOUT_DATA_DIR")
+            or (Path.home() / ".local" / "share" / "scout")
+        )
+        .expanduser()
+        .resolve()
+    )
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    from .doctor import format_doctor_report, run_doctor
+
+    report = run_doctor(
+        args.data_dir,
+        config_path=args.config,
+        smoke_provider=args.smoke_provider,
+        test_mcp=not args.no_mcp_test,
+    )
+    if args.json:
+        _print_json(report)
+    else:
+        print(format_doctor_report(report))
+    return 0 if report["status"] != "fail" else 1
+
+
+def _cmd_connect(args: argparse.Namespace) -> int:
+    from .mcp_config import (
+        MCPConfigStore,
+        import_mcp_config_file,
+        mcp_templates,
+        test_configs,
+    )
+
+    data_dir = _resolve_data_dir(args.data_dir)
+    if args.templates:
+        templates = [template.model_dump(mode="json") for template in mcp_templates()]
+        _print_json(templates)
+        return 0
+    try:
+        if args.file:
+            configs = import_mcp_config_file(data_dir, Path(args.file))
+            print(f"Imported {len(configs)} MCP server config(s) into {data_dir}")
+        else:
+            env_path = Path(args.config) if args.config else None
+            store = MCPConfigStore(data_dir, env_config_path=env_path)
+            if args.list:
+                _print_json(store.public_configs())
+                return 0
+            configs = store.load()
+        result = test_configs(configs)
+        if args.json:
+            _print_json(result)
+        else:
+            for server in result["servers"]:
+                status = "ok" if server["ok"] else "fail"
+                print(
+                    f"[{status}] {server['id']} ({server['sandbox']}): "
+                    f"{len(server['tools'])} tool(s)"
+                    + (f" — {server['error']}" if server["error"] else "")
+                )
+                for tool in server["tools"]:
+                    print(f"        - {tool['id']} [{tool['tool_class']}/{tool['noise_level']}]")
+        return 0 if result["ok"] else 1
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     with _client(args) as client:
         config = client.config()
@@ -271,6 +344,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_server = sub.add_parser("mcp-server", help="Expose Scout as a stdio MCP server")
     mcp_server.set_defaults(func=_cmd_mcp_server)
+
+    doctor = sub.add_parser("doctor", help="Run local preflight diagnostics")
+    doctor.add_argument("--data-dir", default=None)
+    doctor.add_argument("--config", default=None, help="Path to MCP servers JSON")
+    doctor.add_argument("--smoke-provider", action="store_true")
+    doctor.add_argument("--no-mcp-test", action="store_true")
+    doctor.add_argument("--json", action="store_true")
+    doctor.set_defaults(func=_cmd_doctor)
+
+    connect = sub.add_parser("connect", help="Validate, import, list, or test MCP server configs")
+    connect.add_argument("--data-dir", default=None)
+    connect.add_argument("--config", default=None, help="Path to MCP servers JSON")
+    connect.add_argument("--file", default=None, help="Import config JSON file")
+    connect.add_argument("--list", action="store_true", help="List configured servers")
+    connect.add_argument("--test", action="store_true", help="Test configured servers")
+    connect.add_argument("--templates", action="store_true", help="Show example templates")
+    connect.add_argument("--json", action="store_true")
+    connect.set_defaults(func=_cmd_connect)
 
     status = sub.add_parser("status", help="Show local API status via client SDK")
     _add_client_args(status)
