@@ -8,6 +8,7 @@ from scout.domain.policy import AutonomyMode
 from scout.providers.demo import DemoProvider
 from scout.providers.openai_compatible import OpenAICompatibleProvider
 from scout.providers.profiles import (
+    ProviderConfigStore,
     ProviderProfile,
     build_provider_for_profile,
     load_provider_profiles,
@@ -124,3 +125,28 @@ def test_service_run_uses_selected_provider_profile(tmp_path: Path) -> None:
         assert default_run.provider_name == "scripted"
     finally:
         service.close()
+
+
+def test_provider_config_store_object_shape_and_key_override(tmp_path: Path) -> None:
+    store = ProviderConfigStore(tmp_path)
+    profile = ProviderProfile(
+        id="deepseek",
+        label="DeepSeek",
+        kind="openai",
+        base_url="https://api.deepseek.com/v1",
+        model="deepseek-chat",
+    )
+    store.upsert_profile(profile, api_key="store-key", set_default=True)
+    raw = json.loads((tmp_path / "providers.json").read_text(encoding="utf-8"))
+    assert raw["default_profile"] == "deepseek"
+    assert "store-key" not in json.dumps(raw)
+    assert store.default_profile_id() == "deepseek"
+
+    provider = store.build_provider("deepseek")
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.api_key == "store-key"
+
+    overridden = build_provider_for_profile(profile, api_key_override="override-key")
+    assert isinstance(overridden, OpenAICompatibleProvider)
+    assert overridden.api_key == "override-key"
+    assert load_provider_profiles(tmp_path)[-1].id == "deepseek"

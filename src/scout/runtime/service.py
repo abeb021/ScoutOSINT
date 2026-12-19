@@ -40,11 +40,7 @@ from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
 from ..providers.factory import provider_from_env
-from ..providers.profiles import (
-    ProviderProfile,
-    build_provider_for_profile,
-    load_provider_profiles,
-)
+from ..providers.profiles import ProviderConfigStore, ProviderProfile
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..team import TeamManager
@@ -73,6 +69,7 @@ class ScoutService:
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
         self.data_dir = Path(resolved).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.provider_store = ProviderConfigStore(self.data_dir)
         self.manager = StoreManager(self.data_dir)
         mcp_path: Path | None
         if mcp_config_path is not None:
@@ -211,6 +208,33 @@ class ScoutService:
 
     # ------------------------------------------------------------------ config
 
+    @staticmethod
+    def _provider_mode(provider: LLMProvider) -> str:
+        if provider.name == "demo" and isinstance(provider, DemoProvider):
+            return "demo"
+        if provider.name == "web-local":
+            return "local-web-planner"
+        return "configured"
+
+    def _active_provider_info(self) -> dict[str, Any]:
+        default_id = self.provider_store.default_profile_id()
+        try:
+            provider, _ = self.get_provider_profile(default_id)
+        except Exception as exc:
+            return {
+                "name": self.provider.name,
+                "model": self.provider.model,
+                "mode": "unconfigured",
+                "capabilities": self.provider.capabilities.model_dump(mode="json"),
+                "error": str(exc),
+            }
+        return {
+            "name": provider.name,
+            "model": provider.model,
+            "mode": self._provider_mode(provider),
+            "capabilities": provider.capabilities.model_dump(mode="json"),
+        }
+
     def get_config(self) -> dict[str, Any]:
         try:
             tools = [manifest.model_dump(mode="json") for manifest in self.gateway.list_manifests()]
@@ -218,23 +242,11 @@ class ScoutService:
         except ToolGatewayError as exc:
             tools = []
             tool_error = str(exc)
-        if self.provider.name == "demo" and isinstance(self.provider, DemoProvider):
-            provider_mode = "demo"
-        elif self.provider.name == "web-local":
-            provider_mode = "local-web-planner"
-        else:
-            provider_mode = "configured"
         return {
             "project": {"name": "Scout AI / ScoutOSINT", "schema_version": SCHEMA_VERSION},
-            "provider": {
-                "name": self.provider.name,
-                "model": self.provider.model,
-                "mode": provider_mode,
-                "capabilities": self.provider.capabilities.model_dump(mode="json"),
-            },
-            "provider_profiles": [
-                profile.model_dump(mode="json") for profile in load_provider_profiles(self.data_dir)
-            ],
+            "provider": self._active_provider_info(),
+            "provider_profiles": self.provider_store.public_profiles(),
+            "default_provider_profile": self.provider_store.default_profile_id(),
             "tools": tools,
             "tool_error": tool_error,
             "playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()],
@@ -246,6 +258,69 @@ class ScoutService:
             "local_first": True,
             "telemetry": False,
         }
+
+    # ---------------------------------------------------------------- providers
+
+    def list_provider_profiles(self) -> dict[str, Any]:
+        return {
+            "profiles": self.provider_store.public_profiles(),
+            "default_profile": self.provider_store.default_profile_id(),
+            "active_provider": self._active_provider_info(),
+        }
+
+    def save_provider_profile(
+        self,
+        profile: ProviderProfile,
+        *,
+        api_key: str | None = None,
+        set_default: bool = False,
+    ) -> dict[str, Any]:
+        self.provider_store.upsert_profile(profile, api_key=api_key, set_default=set_default)
+        self.diagnostics.log(
+            "info",
+            "provider_profile_saved",
+            profile_id=profile.id,
+            kind=profile.kind,
+            model=profile.model,
+            api_key_provided=bool(api_key and api_key.strip()),
+            set_default=set_default,
+        )
+        return self.list_provider_profiles()
+
+    def delete_provider_profile(self, profile_id: str) -> dict[str, Any]:
+        self.provider_store.delete_profile(profile_id)
+        self.diagnostics.log("info", "provider_profile_deleted", profile_id=profile_id)
+        return self.list_provider_profiles()
+
+    def set_default_provider_profile(self, profile_id: str) -> dict[str, Any]:
+        self.provider_store.set_default_profile(profile_id)
+        self.diagnostics.log(
+            "info",
+            "provider_profile_default_set",
+            profile_id=profile_id,
+        )
+        return self.list_provider_profiles()
+
+    def test_provider_profile(
+        self,
+        profile_id: str | None = None,
+        profile: ProviderProfile | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        result = self.provider_store.test_profile(
+            profile_id=profile_id,
+            profile=profile,
+            api_key=api_key,
+        )
+        self.diagnostics.log(
+            "info" if result.get("ok") else "warning",
+            "provider_profile_tested",
+            profile_id=result.get("profile_id"),
+            provider=result.get("provider"),
+            ok=bool(result.get("ok")),
+            error=result.get("error"),
+        )
+        return result
 
     # ------------------------------------------------------------------- cases
 
@@ -342,12 +417,9 @@ class ScoutService:
     # -------------------------------------------------------------------- runs
 
     def get_provider_profile(self, profile_id: str | None) -> tuple[LLMProvider, ProviderProfile]:
-        profiles = {item.id: item for item in load_provider_profiles(self.data_dir)}
-        requested = profile_id or "default"
-        profile = profiles.get(requested)
-        if profile is None:
-            raise KeyError(f"unknown provider profile: {requested}")
-        provider = build_provider_for_profile(profile, default_provider=self.provider)
+        requested = profile_id or self.provider_store.default_profile_id()
+        profile = self.provider_store.get_profile(requested)
+        provider = self.provider_store.build_provider(requested, default_provider=self.provider)
         return provider, profile
 
     def create_run_record(
@@ -363,7 +435,7 @@ class ScoutService:
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         load_playbook(playbook)
-        profile_id = provider_profile or "default"
+        profile_id = provider_profile or self.provider_store.default_profile_id()
         provider, _ = self.get_provider_profile(profile_id)
         run = RunRecord(
             id=new_id("run"),
@@ -523,7 +595,9 @@ class ScoutService:
     def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
         run_record = store.get_run(run_id)
-        profile_id = (run_record.provider_profile if run_record is not None else None) or "default"
+        profile_id = (
+            run_record.provider_profile if run_record is not None else None
+        ) or self.provider_store.default_profile_id()
         provider, _ = self.get_provider_profile(profile_id)
         engine = RunEngine(
             store,
@@ -696,7 +770,9 @@ class ScoutService:
         parent = self.get_run(case_id, parent_run_id)
         parent_map = store.get_map(case_id, branch_id=parent.branch_id)
         branch_id = new_id("branch")
-        profile_id = provider_profile or parent.provider_profile or "default"
+        profile_id = (
+            provider_profile or parent.provider_profile or self.provider_store.default_profile_id()
+        )
         provider, _ = self.get_provider_profile(profile_id)
         run = RunRecord(
             id=new_id("run"),

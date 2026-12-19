@@ -26,6 +26,8 @@ from .models import (
     ForkRunRequest,
     IdentityProposeRequest,
     MCPTestRequest,
+    ProviderProfileSaveRequest,
+    ProviderTestRequest,
     PruneRequest,
     RunCreateRequest,
     SteerRequest,
@@ -222,6 +224,67 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         _: Annotated[ActorContext, Depends(require_admin)],
     ) -> dict[str, Any]:
         return current_service(request).reload_gateway()
+
+    # --------------------------------------------------------------- providers
+
+    @app.get("/api/providers", dependencies=[Depends(require_token)])
+    def list_providers(request: Request) -> dict[str, Any]:
+        return current_service(request).list_provider_profiles()
+
+    @app.post("/api/providers")
+    def save_provider(
+        body: ProviderProfileSaveRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).save_provider_profile(
+            body.profile,
+            api_key=body.api_key,
+            set_default=body.set_default,
+        )
+
+    @app.put("/api/providers/{profile_id}")
+    def update_provider(
+        profile_id: str,
+        body: ProviderProfileSaveRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        if body.profile.id != profile_id:
+            raise ValueError("provider profile id in body must match path")
+        return current_service(request).save_provider_profile(
+            body.profile,
+            api_key=body.api_key,
+            set_default=body.set_default,
+        )
+
+    @app.delete("/api/providers/{profile_id}")
+    def delete_provider(
+        profile_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).delete_provider_profile(profile_id)
+
+    @app.post("/api/providers/{profile_id}/default")
+    def set_default_provider(
+        profile_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).set_default_provider_profile(profile_id)
+
+    @app.post("/api/providers/test")
+    def test_provider(
+        body: ProviderTestRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).test_provider_profile(
+            profile_id=body.profile_id,
+            profile=body.profile,
+            api_key=body.api_key,
+        )
 
     # -------------------------------------------------------------------- team
 

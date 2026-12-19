@@ -8,6 +8,7 @@ from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
+from ..providers.profiles import ProviderProfile
 from ..store.models import RunBudget
 from ..team import Role
 from ..tools.gateway import MCPServerConfig
@@ -84,3 +85,15 @@ class IdentityProposeRequest(ScoutModel):
     target_id: NonEmptyStr
     rationale: str | None = None
     score: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class ProviderProfileSaveRequest(ScoutModel):
+    profile: ProviderProfile
+    api_key: str | None = None
+    set_default: bool = False
+
+
+class ProviderTestRequest(ScoutModel):
+    profile_id: NonEmptyStr | None = None
+    profile: ProviderProfile | None = None
+    api_key: str | None = None

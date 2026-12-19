@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from .anthropic import AnthropicProvider
-from .base import LLMProvider
+from .base import LLMProvider, ProviderError
 from .command import OpenCodeProvider
 from .demo import DemoProvider
 from .factory import provider_from_env
 from .openai_compatible import OpenAICompatibleProvider
+
+_BUILTIN_PROFILE_IDS = frozenset({"default", "demo"})
+_SMOKE_PROMPT = 'Return exactly the JSON object {"action":"finish","summary":"ok"}.'
 
 
 class ProviderProfile(ScoutModel):
@@ -48,21 +53,35 @@ def _default_profiles() -> list[ProviderProfile]:
     ]
 
 
+def _read_provider_file(path: Path) -> tuple[list[ProviderProfile], str]:
+    if not path.exists():
+        return [], "default"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    default_profile = "default"
+    if isinstance(raw, dict):
+        items = raw.get("profiles", [])
+        raw_default = raw.get("default_profile")
+        if isinstance(raw_default, str) and raw_default.strip():
+            default_profile = raw_default.strip()
+    else:
+        items = raw
+    if not isinstance(items, list):
+        raise ValueError("providers.json must contain a list or a 'profiles' list")
+    profiles = [ProviderProfile.model_validate(item) for item in items]
+    custom = [profile for profile in profiles if profile.id not in _BUILTIN_PROFILE_IDS]
+    return custom, default_profile
+
+
 def load_provider_profiles(data_dir: Path | None = None) -> list[ProviderProfile]:
     profiles = _default_profiles()
     if data_dir is None:
         return profiles
     path = Path(data_dir).expanduser() / "providers.json"
-    if not path.exists():
-        return profiles
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    items = raw.get("profiles", []) if isinstance(raw, dict) else raw
-    if not isinstance(items, list):
-        raise ValueError("providers.json must contain a list or a 'profiles' list")
-    custom = [ProviderProfile.model_validate(item) for item in items]
+    custom, _ = _read_provider_file(path)
     merged: dict[str, ProviderProfile] = {profile.id: profile for profile in profiles}
     for profile in custom:
-        merged[profile.id] = profile
+        if profile.id not in _BUILTIN_PROFILE_IDS:
+            merged[profile.id] = profile
     return list(merged.values())
 
 
@@ -81,7 +100,9 @@ def build_provider_for_profile(
     profile: ProviderProfile,
     *,
     default_provider: LLMProvider | None = None,
+    api_key_override: str | None = None,
 ) -> LLMProvider:
+    override = (api_key_override or "").strip()
     if profile.kind == "env":
         return default_provider if default_provider is not None else provider_from_env()
     if profile.kind == "demo":
@@ -92,7 +113,7 @@ def build_provider_for_profile(
         return OpenAICompatibleProvider(
             base_url=profile.base_url,
             model=profile.model,
-            api_key=_env_api_key(profile.api_key_env),
+            api_key=override or _env_api_key(profile.api_key_env),
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
             input_cost_per_million=profile.input_cost_per_million,
             output_cost_per_million=profile.output_cost_per_million,
@@ -103,7 +124,7 @@ def build_provider_for_profile(
             raise ValueError(f"provider profile '{profile.id}' requires model")
         return AnthropicProvider(
             model=profile.model,
-            api_key=_env_api_key(profile.api_key_env),
+            api_key=override or _env_api_key(profile.api_key_env),
             base_url=profile.base_url or "https://api.anthropic.com",
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
             input_cost_per_million=profile.input_cost_per_million,
@@ -119,3 +140,294 @@ def build_provider_for_profile(
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "120")),
         )
     raise ValueError(f"unsupported provider profile kind: {profile.kind}")
+
+
+class ProviderConfigStore:
+    """Persist provider profiles and their local API keys under a data directory.
+
+    Profiles are stored in ``providers.json`` (never raw secrets) and optional raw
+    API keys are stored in ``provider_secrets.json`` with mode 0600, keyed by
+    profile id. Built-in profiles ``default`` and ``demo`` are always present and
+    cannot be edited or deleted.
+    """
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir).expanduser()
+        self.profiles_path = self.data_dir / "providers.json"
+        self.secrets_path = self.data_dir / "provider_secrets.json"
+        self._lock = threading.RLock()
+
+    def _read_custom_locked(self) -> tuple[list[ProviderProfile], str]:
+        if not self.profiles_path.exists():
+            return [], "default"
+        return _read_provider_file(self.profiles_path)
+
+    def _write_profiles_locked(self, custom: list[ProviderProfile], default_profile: str) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "default_profile": default_profile,
+            "profiles": [profile.model_dump(mode="json") for profile in custom],
+        }
+        self.profiles_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            self.profiles_path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _read_secrets_locked(self) -> dict[str, str]:
+        if not self.secrets_path.exists():
+            return {}
+        try:
+            raw = json.loads(self.secrets_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(key): value
+            for key, value in raw.items()
+            if isinstance(value, str) and value.strip()
+        }
+
+    def _write_secrets_locked(self, secrets: dict[str, str]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.secrets_path.write_text(
+            json.dumps(secrets, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            self.secrets_path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _all_profiles_locked(self, custom: list[ProviderProfile]) -> list[ProviderProfile]:
+        merged: dict[str, ProviderProfile] = {
+            profile.id: profile for profile in _default_profiles()
+        }
+        for profile in custom:
+            if profile.id not in _BUILTIN_PROFILE_IDS:
+                merged[profile.id] = profile
+        return list(merged.values())
+
+    def profiles(self) -> list[ProviderProfile]:
+        with self._lock:
+            custom, _ = self._read_custom_locked()
+        return self._all_profiles_locked(custom)
+
+    def get_profile(self, profile_id: str) -> ProviderProfile:
+        for profile in self.profiles():
+            if profile.id == profile_id:
+                return profile
+        raise KeyError(f"unknown provider profile: {profile_id}")
+
+    def default_profile_id(self) -> str:
+        with self._lock:
+            custom, default_profile = self._read_custom_locked()
+        known = _BUILTIN_PROFILE_IDS | {profile.id for profile in custom}
+        return default_profile if default_profile in known else "default"
+
+    @staticmethod
+    def _api_key_set(profile: ProviderProfile, secrets: dict[str, str]) -> bool:
+        if secrets.get(profile.id, "").strip():
+            return True
+        if profile.api_key_env:
+            return bool(os.environ.get(profile.api_key_env, "").strip())
+        return False
+
+    @staticmethod
+    def _key_available(profile: ProviderProfile, secrets: dict[str, str]) -> bool:
+        if secrets.get(profile.id, "").strip():
+            return True
+        return bool(_env_api_key(profile.api_key_env))
+
+    def _available(self, profile: ProviderProfile, secrets: dict[str, str]) -> bool:
+        if profile.kind == "demo":
+            return True
+        if profile.kind == "env":
+            return True
+        if profile.kind == "openai":
+            return bool(
+                profile.base_url and profile.model and self._key_available(profile, secrets)
+            )
+        if profile.kind == "anthropic":
+            return bool(profile.model and self._key_available(profile, secrets))
+        if profile.kind == "opencode":
+            return True
+        return False
+
+    def public_profiles(self) -> list[dict[str, Any]]:
+        with self._lock:
+            custom, _ = self._read_custom_locked()
+            secrets = self._read_secrets_locked()
+        result: list[dict[str, Any]] = []
+        for profile in self._all_profiles_locked(custom):
+            data = profile.model_dump(mode="json")
+            data["api_key_set"] = self._api_key_set(profile, secrets)
+            data["available"] = self._available(profile, secrets)
+            result.append(data)
+        return result
+
+    def upsert_profile(
+        self,
+        profile: ProviderProfile,
+        *,
+        api_key: str | None = None,
+        set_default: bool = False,
+    ) -> ProviderProfile:
+        if profile.id in _BUILTIN_PROFILE_IDS:
+            raise ValueError(f"built-in provider profile cannot be modified: {profile.id}")
+        with self._lock:
+            custom, current_default = self._read_custom_locked()
+            updated: list[ProviderProfile] = []
+            found = False
+            for item in custom:
+                if item.id == profile.id:
+                    updated.append(profile)
+                    found = True
+                else:
+                    updated.append(item)
+            if not found:
+                updated.append(profile)
+            known = _BUILTIN_PROFILE_IDS | {item.id for item in updated}
+            new_default = profile.id if set_default else current_default
+            if new_default not in known:
+                new_default = "default"
+            self._write_profiles_locked(updated, new_default)
+            secret_value = (api_key or "").strip()
+            if secret_value:
+                secrets = self._read_secrets_locked()
+                secrets[profile.id] = secret_value
+                self._write_secrets_locked(secrets)
+        return profile
+
+    def delete_profile(self, profile_id: str) -> str:
+        if profile_id in _BUILTIN_PROFILE_IDS:
+            raise ValueError(f"built-in provider profile cannot be deleted: {profile_id}")
+        with self._lock:
+            custom, current_default = self._read_custom_locked()
+            remaining = [profile for profile in custom if profile.id != profile_id]
+            if len(remaining) == len(custom):
+                raise KeyError(f"unknown provider profile: {profile_id}")
+            known = _BUILTIN_PROFILE_IDS | {profile.id for profile in remaining}
+            new_default = "default" if current_default == profile_id else current_default
+            if new_default not in known:
+                new_default = "default"
+            self._write_profiles_locked(remaining, new_default)
+            secrets = self._read_secrets_locked()
+            if profile_id in secrets:
+                secrets.pop(profile_id)
+                self._write_secrets_locked(secrets)
+        return profile_id
+
+    def set_default_profile(self, profile_id: str) -> str:
+        with self._lock:
+            custom, _ = self._read_custom_locked()
+            known = _BUILTIN_PROFILE_IDS | {profile.id for profile in custom}
+            if profile_id not in known:
+                raise KeyError(f"unknown provider profile: {profile_id}")
+            self._write_profiles_locked(custom, profile_id)
+        return profile_id
+
+    def get_secret(self, profile_id: str) -> str | None:
+        with self._lock:
+            value = self._read_secrets_locked().get(profile_id, "").strip()
+        return value or None
+
+    def clear_secret(self, profile_id: str) -> None:
+        with self._lock:
+            secrets = self._read_secrets_locked()
+            if profile_id in secrets:
+                secrets.pop(profile_id, None)
+                self._write_secrets_locked(secrets)
+
+    def build_provider(
+        self, profile_id: str, default_provider: LLMProvider | None = None
+    ) -> LLMProvider:
+        profile = self.get_profile(profile_id)
+        secret = self.get_secret(profile_id)
+        return build_provider_for_profile(
+            profile,
+            default_provider=default_provider,
+            api_key_override=secret,
+        )
+
+    def test_profile(
+        self,
+        profile_id: str | None = None,
+        profile: ProviderProfile | None = None,
+        api_key: str | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        with self._lock:
+            secrets = self._read_secrets_locked()
+        override = (api_key or "").strip()
+        if profile is not None:
+            target = profile
+            stored_secret = secrets.get(target.id, "").strip()
+        elif profile_id is not None:
+            target = self.get_profile(profile_id)
+            stored_secret = secrets.get(profile_id, "").strip()
+        else:
+            target = self.get_profile(self.default_profile_id())
+            stored_secret = secrets.get(target.id, "").strip()
+        effective_key = override or stored_secret
+        started = time.monotonic()
+        provider_name: str = target.kind
+        model_name: str = target.model or "unknown"
+        capabilities: dict[str, Any] = {}
+        error: str | None = None
+        preview = ""
+        ok = False
+        try:
+            provider = build_provider_for_profile(
+                target,
+                api_key_override=effective_key or None,
+            )
+            if target.timeout is None and timeout > 0 and hasattr(provider, "timeout"):
+                setattr(provider, "timeout", timeout)  # noqa: B010
+            provider_name = provider.name
+            model_name = provider.model
+            capabilities = provider.capabilities.model_dump(mode="json")
+            smoke_messages = [{"role": "user", "content": _SMOKE_PROMPT}]
+            try:
+                response = provider.complete(smoke_messages, metadata={"smoke": True})
+            except ProviderError:
+                # DemoProvider speaks the internal JSON planner-state protocol rather
+                # than plain natural-language prompts; give it a minimal finish state.
+                if not isinstance(provider, DemoProvider):
+                    raise
+                demo_state = json.dumps(
+                    {
+                        "case": {"selector": "@smoke"},
+                        "playbook": {"name": "person_username"},
+                        "tools": [],
+                        "observations": [],
+                        "map": {"nodes": [{"id": "smoke", "kind": "finding"}]},
+                    }
+                )
+                response = provider.complete(
+                    [{"role": "user", "content": demo_state}],
+                    metadata={"smoke": True},
+                )
+            preview = response.content[:200]
+            if effective_key:
+                preview = preview.replace(effective_key, "[redacted]")
+            ok = True
+        except Exception as exc:
+            error = str(exc) or exc.__class__.__name__
+            if effective_key:
+                error = error.replace(effective_key, "[redacted]")
+        latency_ms = round((time.monotonic() - started) * 1000.0, 2)
+        return {
+            "ok": ok,
+            "profile_id": target.id,
+            "provider": provider_name,
+            "model": model_name,
+            "latency_ms": latency_ms,
+            "error": error,
+            "capabilities": capabilities,
+            "response_preview": preview,
+        }

@@ -147,6 +147,55 @@ class ScoutClient:
     def reload_mcp(self) -> dict[str, Any]:
         return cast(dict[str, Any], self._request("POST", "/api/mcp/reload"))
 
+    # --------------------------------------------------------------- providers
+
+    def list_providers(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/providers"))
+
+    def save_provider(
+        self,
+        profile: dict[str, Any],
+        api_key: str | None = None,
+        set_default: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"profile": profile, "set_default": set_default}
+        if api_key is not None:
+            body["api_key"] = api_key
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/providers", json_body=body),
+        )
+
+    def delete_provider(self, profile_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("DELETE", f"/api/providers/{profile_id}"),
+        )
+
+    def set_default_provider(self, profile_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/providers/{profile_id}/default"),
+        )
+
+    def test_provider(
+        self,
+        profile_id: str | None = None,
+        profile: dict[str, Any] | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if profile_id is not None:
+            body["profile_id"] = profile_id
+        if profile is not None:
+            body["profile"] = profile
+        if api_key is not None:
+            body["api_key"] = api_key
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/providers/test", json_body=body),
+        )
+
     # -------------------------------------------------------------------- team
 
     def list_team(self) -> dict[str, Any]:
