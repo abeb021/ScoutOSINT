@@ -197,6 +197,56 @@ def test_fetch_enforces_max_bytes_text_limit_and_http_errors() -> None:
     assert long_result["truncated"] is True
 
 
+def test_fetch_script_fallback_for_spa_and_hard_timeouts() -> None:
+    html = """<!doctype html><html><head>
+      <title>Albert Portfolio</title>
+      <meta name="description" content="Albert — Go backend developer">
+      <script defer src="/static/js/main.js"></script>
+      <script src="https://other.example/tracker.js"></script>
+    </head><body><div id="root"></div></body></html>"""
+    script = 'const x={name:"Albert",role:"Backend developer",url:"https://t.me/abeb021"};'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/static/js/main.js":
+            return httpx.Response(
+                200, text=script, headers={"Content-Type": "application/javascript"}
+            )
+        if request.url.path == "/slow":
+            import time
+
+            time.sleep(0.15)
+            return httpx.Response(200, text="<html><body>late</body></html>")
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    fetcher = WebFetcher(client=_make_client(handler), resolver=_public_resolver)
+    result = fetcher.fetch("https://public.example/")
+    assert result["title"] == "Albert Portfolio"
+    assert "Albert — Go backend developer" in result["text"]
+    assert "Backend developer" in result["text"]
+    assert "https://t.me/abeb021" in result["links"]
+    assert result["extracted_from_scripts"] is True
+    assert result["script_sources"] == ["https://public.example/static/js/main.js"]
+
+    slow = WebFetcher(client=_make_client(handler), resolver=_public_resolver, timeout=0.05)
+    with pytest.raises(WebToolError, match="timed out"):
+        slow.fetch("https://public.example/slow")
+
+
+def test_default_dns_resolver_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    import time
+
+    from scout.web_tools import fetch as fetch_module
+
+    def slow_getaddrinfo(*_: Any, **__: Any) -> list[Any]:
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    with pytest.raises(WebToolError, match="DNS resolution timed out"):
+        fetch_module._default_resolver("slow.example", timeout=0.05)
+
+
 def test_ddg_parser_and_search_via_mock_transport() -> None:
     sample = """
     <html><body>

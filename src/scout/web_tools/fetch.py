@@ -6,6 +6,8 @@ import codecs
 import ipaddress
 import re
 import socket
+import threading
+import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -32,8 +34,12 @@ USER_AGENT = "ScoutOSINT/0.2 (+local-research-harness)"
 MAX_REDIRECTS = 5
 MAX_TEXT_CHARS = 25_000
 MAX_LINKS = 60
-DEFAULT_TIMEOUT = 15.0
+DEFAULT_TIMEOUT = 10.0
+DNS_TIMEOUT = 4.0
+CONNECT_TIMEOUT = 5.0
 DEFAULT_MAX_BYTES = 2_000_000
+MAX_SCRIPT_BYTES = 400_000
+MAX_SPA_SCRIPTS = 2
 
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _SKIP_TEXT_TAGS = {"script", "style", "noscript", "template", "svg"}
@@ -110,13 +116,30 @@ def _is_blocked_ip(address: IPAddress) -> bool:
     )
 
 
-def _default_resolver(hostname: str) -> list[str]:
-    try:
-        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise WebToolError(f"DNS resolution failed for {hostname}: {exc}") from exc
+def _default_resolver(hostname: str, *, timeout: float = DNS_TIMEOUT) -> list[str]:
+    result: dict[str, Any] = {}
+
+    def resolve() -> None:
+        try:
+            result["infos"] = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except Exception as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target=resolve, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise WebToolError(f"DNS resolution timed out for {hostname} after {timeout:g}s")
+    if "error" in result:
+        error = result["error"]
+        if isinstance(error, OSError):
+            raise WebToolError(f"DNS resolution failed for {hostname}: {error}") from error
+        raise WebToolError(f"DNS resolution failed for {hostname}: {error}")
+    infos = result.get("infos") or []
     addresses: list[str] = []
     for info in infos:
+        if not isinstance(info, tuple) or len(info) < 5:
+            continue
         sockaddr = info[4]
         if not sockaddr:
             continue
@@ -124,6 +147,73 @@ def _default_resolver(hostname: str) -> list[str]:
         if isinstance(address, str) and address not in addresses:
             addresses.append(address)
     return addresses
+
+
+def _decode_js_literal(raw: str) -> str:
+    value = raw.replace("\\n", " ").replace("\\t", " ").replace("\\r", " ")
+    value = value.replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _extract_script_hints(script: str) -> tuple[list[str], list[str]]:
+    """Extract public URLs and readable string literals from a JS bundle."""
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    boilerplate = re.compile(
+        r"(w3\.org|reactjs\.org|react\.dev|reactjs|github\.com/facebook|"
+        r"mozilla\.org|schema\.org|json-schema\.org|unpkg\.com|npmjs\.com)",
+        re.IGNORECASE,
+    )
+    for match in re.finditer(r"https?://[^\s\"'`<>)\\]+", script):
+        candidate = match.group(0).rstrip(".,;:!?)]}\"'`")
+        if not candidate or boilerplate.search(candidate):
+            continue
+        if "${" in candidate or "{" in candidate or "}" in candidate:
+            continue
+        if candidate not in seen_urls:
+            seen_urls.add(candidate)
+            urls.append(candidate)
+
+    strings: list[str] = []
+    seen_strings: set[str] = set()
+    bad = re.compile(
+        r"(function|return|var |let |const |==|=>|document|window|react|module|exports|"
+        r"prototype|stylesheet|http-equiv|keydown|keyup|focusout|selection|"
+        r"dangerously|innerHTML|forceFrameRate|use strict|\{\}|\(\)|\[object|"
+        r"@media|xmlns|w3\.org|css|style|class|agent|querySelector|addEventListener)",
+        re.IGNORECASE,
+    )
+    string_re = re.compile(
+        r'"((?:[^"\\]|\\.){2,200})"|\'((?:[^\'\\]|\\.){2,200})\'|`((?:[^`\\]|\\.){2,200})`'
+    )
+    for match in string_re.finditer(script):
+        raw = next((group for group in match.groups() if group is not None), "")
+        if not raw:
+            continue
+        text = _decode_js_literal(raw)
+        if not (2 <= len(text) <= 100) or text in seen_strings:
+            continue
+        if not text[0].isalpha():
+            continue
+        if bad.search(text) or not re.search(r"[A-Za-z\u0400-\u04ff]{2}", text):
+            continue
+        if re.search(r"[{}();=<>|\\:]", text):
+            continue
+        if not re.search(r"\s", text):
+            continue
+        tokens = text.split()
+        if len(tokens) < 2:
+            continue
+        if any("-" in token or "_" in token for token in tokens):
+            continue
+        alpha = sum(ch.isalpha() or ch.isspace() for ch in text)
+        if alpha / len(text) < 0.6:
+            continue
+        seen_strings.add(text)
+        strings.append(text)
+        if len(strings) >= 40:
+            break
+    return urls, strings
 
 
 def _decode_body(body: bytes, content_type: str, charset_encoding: str | None) -> str:
@@ -155,6 +245,7 @@ class _DocumentParser(HTMLParser):
         self._og_description = ""
         self._text_parts: list[str] = []
         self._links: list[str] = []
+        self._script_srcs: list[str] = []
         self._seen_links: set[str] = set()
         self._in_head = False
         self._in_title = False
@@ -172,6 +263,22 @@ class _DocumentParser(HTMLParser):
         if tag == "title":
             self._in_title = True
             return
+        if tag == "script":
+            src = attr_map.get("src", "").strip()
+            if src:
+                absolute = urljoin(self.base_url, src)
+                try:
+                    parsed = urlsplit(absolute)
+                except ValueError:
+                    parsed = None
+                if (
+                    parsed is not None
+                    and parsed.scheme.lower() in {"http", "https"}
+                    and parsed.netloc.lower() == urlsplit(self.base_url).netloc.lower()
+                    and absolute not in self._script_srcs
+                    and len(self._script_srcs) < MAX_SPA_SCRIPTS
+                ):
+                    self._script_srcs.append(absolute)
         if tag in _SKIP_TEXT_TAGS:
             self._skip_depth += 1
             return
@@ -262,6 +369,10 @@ class _DocumentParser(HTMLParser):
     def links(self) -> list[str]:
         return list(self._links)
 
+    @property
+    def script_srcs(self) -> list[str]:
+        return list(self._script_srcs)
+
 
 class WebFetcher:
     """Fetch public http(s) pages with manual redirect validation and size limits."""
@@ -278,7 +389,9 @@ class WebFetcher:
         self.timeout = timeout
         self.max_bytes = max_bytes
         self._client = client
-        self._resolver = resolver or _default_resolver
+        self._resolver = resolver or (
+            lambda host: _default_resolver(host, timeout=min(timeout, DNS_TIMEOUT))
+        )
         self._owned_client: httpx.Client | None = None
         if client is None:
             self._owned_client = httpx.Client(
@@ -359,21 +472,71 @@ class WebFetcher:
                 raise WebToolError(f"blocked non-public address for {hostname}: {address}")
         return candidate
 
-    def _read_limited(self, chunks: Iterable[bytes]) -> tuple[bytes, bool]:
+    def _read_limited(
+        self,
+        chunks: Iterable[bytes],
+        *,
+        max_bytes: int | None = None,
+        deadline: float | None = None,
+        url: str = "",
+    ) -> tuple[bytes, bool]:
+        limit = self.max_bytes if max_bytes is None else max_bytes
         data = bytearray()
         truncated = False
         for chunk in chunks:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WebToolError(f"fetch timed out after {self.timeout:g}s for {url}")
             if not chunk:
                 continue
-            if len(data) + len(chunk) > self.max_bytes:
-                remaining = max(self.max_bytes - len(data), 0)
+            if len(data) + len(chunk) > limit:
+                remaining = max(limit - len(data), 0)
                 data.extend(chunk[:remaining])
                 truncated = True
                 break
             data.extend(chunk)
         return bytes(data), truncated
 
+    def _request_timeout(self, deadline: float, url: str) -> httpx.Timeout:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WebToolError(f"fetch timed out after {self.timeout:g}s for {url}")
+        return httpx.Timeout(
+            remaining,
+            connect=min(remaining, CONNECT_TIMEOUT),
+            read=remaining,
+            write=remaining,
+            pool=remaining,
+        )
+
+    def _fetch_script(self, url: str, client: httpx.Client, deadline: float) -> str:
+        script_url = self._validate_url(url)
+        timeout = self._request_timeout(deadline, script_url)
+        try:
+            with client.stream(
+                "GET",
+                script_url,
+                headers=_REQUEST_HEADERS,
+                follow_redirects=False,
+                timeout=timeout,
+            ) as response:
+                if response.status_code != 200:
+                    raise WebToolError(f"HTTP error {response.status_code} fetching {script_url}")
+                payload, _ = self._read_limited(
+                    response.iter_bytes(),
+                    max_bytes=min(self.max_bytes, MAX_SCRIPT_BYTES),
+                    deadline=deadline,
+                    url=script_url,
+                )
+                charset = response.charset_encoding
+                content_type = response.headers.get("content-type", "")
+                return _decode_body(payload, content_type, charset)
+        except WebToolError:
+            raise
+        except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+            raise WebToolError(f"fetch failed for {script_url}: {exc}") from exc
+
     def fetch(self, url: str) -> dict[str, Any]:
+        deadline = time.monotonic() + self.timeout
         current_url = self._validate_url(url)
         requested_url = url.strip()
         client = self._get_client()
@@ -386,12 +549,13 @@ class WebFetcher:
 
         while True:
             try:
+                timeout = self._request_timeout(deadline, current_url)
                 with client.stream(
                     "GET",
                     current_url,
                     headers=_REQUEST_HEADERS,
                     follow_redirects=False,
-                    timeout=self.timeout,
+                    timeout=timeout,
                 ) as response:
                     status_code = response.status_code
                     if status_code in _REDIRECT_STATUSES:
@@ -414,7 +578,11 @@ class WebFetcher:
                         )
                     content_type = response.headers.get("content-type", "")
                     charset_encoding = response.charset_encoding
-                    body, byte_truncated = self._read_limited(response.iter_bytes())
+                    body, byte_truncated = self._read_limited(
+                        response.iter_bytes(),
+                        deadline=deadline,
+                        url=current_url,
+                    )
                     break
             except WebToolError:
                 raise
@@ -430,12 +598,36 @@ class WebFetcher:
             raise WebToolError(f"failed to parse HTML from {current_url}: {exc}") from exc
 
         text = parser.text
+        links = parser.links
+        script_sources: list[str] = []
+        script_strings: list[str] = []
+        script_urls: list[str] = []
+        if not text and parser.script_srcs:
+            for script_url in parser.script_srcs:
+                try:
+                    script = self._fetch_script(script_url, client, deadline)
+                except WebToolError:
+                    continue
+                script_sources.append(script_url)
+                urls, strings = _extract_script_hints(script)
+                script_urls.extend(urls)
+                script_strings.extend(strings)
+                if len(script_strings) >= 60:
+                    break
+            for item in script_urls:
+                if item not in links and len(links) < MAX_LINKS:
+                    links.append(item)
+        if not text:
+            fallback_parts = [part for part in [parser.title, parser.description] if part]
+            if script_strings:
+                fallback_parts.extend(script_strings[:40])
+            text = _collapse("; ".join(fallback_parts))
         text_truncated = False
         if len(text) > MAX_TEXT_CHARS:
             text = text[:MAX_TEXT_CHARS].rstrip()
             text_truncated = True
 
-        return {
+        result: dict[str, Any] = {
             "url": requested_url,
             "final_url": current_url,
             "status_code": status_code,
@@ -443,8 +635,14 @@ class WebFetcher:
             "title": parser.title,
             "description": parser.description,
             "text": text,
-            "links": parser.links,
+            "links": links,
             "fetched_at": datetime.now(UTC).isoformat(),
             "truncated": bool(byte_truncated or text_truncated or parser.links_truncated),
             "byte_length": len(body),
         }
+        if script_sources:
+            result["script_sources"] = script_sources
+            result["extracted_from_scripts"] = True
+        elif not parser.text and parser.script_srcs:
+            result["notes"] = "No static page text; JavaScript bundles could not be read."
+        return result

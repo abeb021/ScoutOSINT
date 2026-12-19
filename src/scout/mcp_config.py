@@ -59,7 +59,7 @@ def mcp_templates() -> list[MCPTemplate]:
                 env={},
                 sandbox=SandboxMode.DIRECT,
                 allow_network=True,
-                timeout_seconds=25,
+                timeout_seconds=12,
                 tool_overrides={
                     "web_search": ToolOverride(
                         tool_class="passive",
@@ -106,7 +106,7 @@ def mcp_templates() -> list[MCPTemplate]:
                 env={},
                 sandbox=SandboxMode.DIRECT,
                 allow_network=True,
-                timeout_seconds=30,
+                timeout_seconds=20,
                 tool_overrides={
                     "dns_records": ToolOverride(
                         tool_class="passive",

@@ -370,19 +370,23 @@ class RunEngine:
         signature = f"{manifest.id}:{json.dumps(arguments, sort_keys=True, default=str)}"
         tool_call_id = new_id("call")
         risk_reasons = assess_tool_call_risk(manifest, arguments)
-        self.store.append_event(
-            EventType.TOOL_CALL_REQUESTED,
-            Actor.AGENT,
-            {
-                "tool_call_id": tool_call_id,
-                "tool_id": manifest.id,
-                "tool_name": manifest.name,
-                "arguments": arguments,
-                "rationale": rationale,
-                "risk_reasons": cast(JsonValue, risk_reasons),
-            },
-            run_id=run.id,
-        )
+        requested_payload: dict[str, JsonValue] = {
+            "tool_call_id": tool_call_id,
+            "tool_id": manifest.id,
+            "tool_name": manifest.name,
+            "arguments": cast(JsonValue, arguments),
+            "rationale": rationale,
+            "risk_reasons": cast(JsonValue, risk_reasons),
+        }
+
+        def emit_requested() -> None:
+            self.store.append_event(
+                EventType.TOOL_CALL_REQUESTED,
+                Actor.AGENT,
+                requested_payload,
+                run_id=run.id,
+            )
+
         budget_exceeded = self._budget_exceeded(usage, run.budget)
         rate_limit_exceeded = self._rate_limit_exceeded(manifest, checkpoint)
         decision = self.policy.evaluate(
@@ -399,6 +403,7 @@ class RunEngine:
             PolicyDecisionType.BUDGET_EXCEEDED,
             PolicyDecisionType.RATE_LIMITED,
         }:
+            emit_requested()
             self.store.append_event(
                 EventType.TOOL_CALL_DENIED,
                 Actor.SYSTEM,
@@ -425,6 +430,7 @@ class RunEngine:
             return None
 
         if decision.decision is PolicyDecisionType.NEEDS_APPROVAL:
+            emit_requested()
             approval_rationale = rationale or decision.reason
             if rationale and decision.reason not in rationale:
                 approval_rationale = f"{rationale} — {decision.reason}"
@@ -489,6 +495,7 @@ class RunEngine:
             self._save_checkpoint(run, checkpoint)
             return None
 
+        emit_requested()
         # Allowed: execute now.
         observation = self._execute_tool(run, manifest, arguments, tool_call_id)
         observations.append(observation)

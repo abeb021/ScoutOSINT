@@ -69,8 +69,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "fetch_public_page",
         "description": (
-            "Fetch a public http(s) page with private/internal address blocking, manual "
-            "redirect validation, size limits, and extracted title/description/text/links."
+            "Fetch a public http(s) page with hard timeout, private/internal address "
+            "blocking, manual redirect validation, size limits, and extracted "
+            "title/description/text/links. JavaScript-rendered pages fall back to metadata "
+            "and same-origin bundle strings/links; never execute page scripts."
         ),
         "inputSchema": _schema({"url": _STR}, ["url"]),
         "outputSchema": _OBJECT_OUTPUT_SCHEMA,
@@ -188,7 +190,13 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _tool_result(payload)
         if name == "fetch_public_page":
             url = _required_string(arguments, "url")
-            return _tool_result(WebFetcher().fetch(url))
+            fetcher = WebFetcher()
+            try:
+                return _tool_result(fetcher.fetch(url))
+            finally:
+                close = getattr(fetcher, "close", None)
+                if callable(close):
+                    close()
         if name == "wikipedia_search":
             query = _required_string(arguments, "query")
             max_results = _max_results_arg(arguments)

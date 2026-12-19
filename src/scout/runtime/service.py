@@ -147,6 +147,32 @@ class ScoutService:
         self.team = TeamManager(self.data_dir, self.token)
         self.benchmark_results_path = self.data_dir / "benchmark_results.json"
         self.live_benchmark_results_path = self.data_dir / "benchmark_live_results.json"
+        self._recover_interrupted_runs()
+
+    def _recover_interrupted_runs(self) -> None:
+        """Mark background runs left RUNNING by a previous process as failed."""
+        for case in self.manager.list_cases():
+            try:
+                store = self.manager.get_store(case.id)
+                for run in store.list_runs():
+                    if run.status is not RunStatus.RUNNING:
+                        continue
+                    run.status = RunStatus.FAILED
+                    run.error = "interrupted by server restart"
+                    run.ended_at = utc_now()
+                    store.save_run(run)
+                    store.append_event(
+                        EventType.RUN_COMPLETED,
+                        Actor.SYSTEM,
+                        {
+                            "run_id": run.id,
+                            "status": "failed",
+                            "error": run.error,
+                        },
+                        run_id=run.id,
+                    )
+            except Exception:
+                continue
 
     def _load_or_create_token(self) -> str:
         token_path = self.data_dir / "api_token"

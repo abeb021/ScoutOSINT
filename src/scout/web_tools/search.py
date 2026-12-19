@@ -15,7 +15,7 @@ import httpx
 
 from .fetch import USER_AGENT
 
-DEFAULT_TIMEOUT = 15.0
+DEFAULT_TIMEOUT = 10.0
 DEFAULT_PROVIDERS = "duckduckgo,wikipedia,wikidata"
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"

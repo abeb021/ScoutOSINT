@@ -345,6 +345,14 @@ function renderRunActivity(run, runEvents, status) {
   const completed = [...runEvents].some((event) => event.type === "run_completed");
   const running = ["running", "awaiting_approval"].includes(status) && !completed;
   const items = activityItemsFromEvents(runEvents);
+  if (!running) {
+    for (const item of items) {
+      if (item.kind === "tool" && item.status === "running") {
+        item.status = "error";
+        item.error = item.error || "Interrupted";
+      }
+    }
+  }
   if (!items.length && !running) return "";
   const toolCount = items.filter((item) => item.kind === "tool").length;
   const key = String(run.id || "run");
