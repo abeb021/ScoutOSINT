@@ -7,7 +7,7 @@ Open-source agentic harness for OSINT investigations: an investigation environme
 ## Documentation
 
 - [`docs/gap-and-goals.md`](docs/gap-and-goals.md) — canonical product intent, gap, goals, principles, open decisions
-- [`docs/mvp-plan.md`](docs/mvp-plan.md) — MVP scope, stack, architecture, milestones, acceptance criteria
+- [`docs/mvp-plan.md`](docs/mvp-plan.md) — MVP scope, stack, architecture, milestones, acceptance criteria, and next MVP plan (v0.2/v0.3)
 - [`docs/harness-landscape.md`](docs/harness-landscape.md) — engineering research from other agent harnesses and adopted adjustments
 - [`docs/research.md`](docs/research.md) — wider market/competitor scan
 - [`docs/deployment.md`](docs/deployment.md) — local/Docker deployment, providers, MCP config, team roles, OPSEC settings

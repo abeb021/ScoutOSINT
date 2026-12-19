@@ -296,3 +296,129 @@ Ship a small starter benchmark anchored on synthetic person/username cases with 
 - **Demo MCP servers for optional real smoke tests:** pick later; fixture server covers hermetic tests.
 - **Playbook file format details:** declarative YAML vs JSON (can start simple and version it).
 - **Benchmark task count/gold-answer format:** define in M2.
+
+---
+
+## 11. Next MVP plan — from local prototype to real-world pilot
+
+The current implementation is a complete local prototype and hermetic benchmark. The next MVPs turn it into a **real-world usable analyst harness** without losing the local-first, evidence-first, BYO-keys architecture.
+
+**Next MVP objective:** an analyst can connect their own real MCP tools and LLM key, run a real case safely with policy gates/provenance, measure quality on both hermetic and live-web tasks, and trust retention/redaction/sandbox controls.
+
+The next work is split into two shippable slices: **Next MVP A (v0.2 — real-world pilot)** and **Next MVP B (v0.3 — scale, team & polish)**.
+
+### 11.1 Next MVP A (v0.2) — Real-world pilot
+
+Priority order: real MCP onboarding → reliable planner/provider → sandbox/rate limits → retention/privacy → live-web evaluation → identity review.
+
+**A1. Real MCP onboarding & configuration UI**
+- `scout doctor` / `scout connect` preflight: validate MCP config JSON, launch/test server, list tools, show derived passive/active/noise manifests, check auth/schema/health, print actionable errors.
+- Admin MCP manager in the web UI (global settings, not per-case): add/edit/remove MCP servers, env var references (never log raw secrets), tool classification/overrides, connection test, enable/disable per server, health/status indicators.
+- Import/export MCP configuration; support env-var substitution and optional OS keychain/local secret store.
+- Curated, optional **example configs/templates** for common passive MCP categories (DNS/WHOIS, public search, internal HTTP/data adapters) — templates only; no bundled proprietary datasets, no hardcoded tool catalog, no dependency on packaged OSINT agents.
+- Tool discovery refresh + manifest diff when a server updates its tools.
+
+**A2. Planner & provider reliability**
+- Use native structured outputs / tool calling where provider capabilities advertise it (OpenAI-compatible, Anthropic, OpenCode bridge), with schema validation and automatic repair/retry for malformed planner actions.
+- Provider capability-based fallback and clearer model/tool-call errors; record capability selection in run config.
+- Opt-in real-provider smoke test suite (requires user keys/network; mock transports stay default for CI).
+- Stronger planner loop: playbook-aware guidance, better observation formatting/token budgeting, per-run model/provider/budget selection from the UI, provider comparison runs.
+- Add tests for repeated tool-call denial, malformed outputs, timeouts, partial failures, and context limit handling.
+
+**A3. Automatic MCP sandboxing & runtime containment**
+- Per-server runtime config: `direct`, `bubblewrap`, or `docker`; read-only root FS where possible, resource/time/memory/PID limits, no broad host mounts, never mount the host Docker socket by default.
+- Explicit network/egress posture per server where the runtime allows it; clear warning when a server has network access.
+- Per-tool **rate-limit enforcement** (windowed calls) in addition to run budgets; tool health/circuit-breaker with failure counts and backoff.
+- Secret boundary: inject configured env vars at process boundary only; scrub from logs/evidence/provider prompts; add tests for env scrubbing and log redaction.
+- Export redaction options: optionally omit/redact sensitive evidence from shared bundles/reports while preserving hashes/audit metadata.
+
+**A4. Retention & privacy enforcement**
+- Configurable retention policies per case/evidence (TTL/expiry), redaction presets for common PII patterns (email/phone/etc., configurable and disabled by default where appropriate).
+- `scout prune` + API/UI action to delete expired/selected evidence blobs and mark audit tombstones; verify findings/citations referencing removed evidence are marked appropriately in reports.
+- Backup/restore and integrity verification (`scout verify`) for case bundles and local data dirs.
+- Document legal/authorization expectations and no-anonymity reminder in onboarding and exports.
+
+**A5. Identity resolution upgrade**
+- Candidate `same_as` generation with deterministic scoring/explanations (shared identifiers, profile fields, source agreement) and confidence bands.
+- Optional pluggable embedding/ML matcher adapter (model-agnostic, bring-your-own model/keys); explanations and evidence links always required.
+- Analyst review workflow: side-by-side entity comparison, reason display, bulk confirm/reject with notes, audit events.
+- Keep identity matches candidate/needs-review in restricted mode; never auto-confirm actionable identities without explicit analyst decision.
+- Benchmark identity precision/recall/F1 against gold candidates and add adversarial false-match tasks.
+
+**A6. Live-web benchmark + published methodology**
+- Separate benchmark suites: `hermetic` (fixture, deterministic CI) and `live-web` (real public sources via configured MCP tools with snapshot capture/replay for auditability).
+- Snapshot/cache live responses for reproducibility and document when results are live vs cached; record tool/provider versions and run timestamps.
+- Expand metrics: policy-gate adherence, prompt-injection resistance, per-tool error rates, identity precision/recall/F1, time-to-first-evidence, total case cost, analyst-review acceptance rate.
+- Publish methodology, task provenance/licensing, baseline scores, and known failure cases in docs; keep benchmark tasks extensible by contributors.
+- Add explicit injection/policy-blocking task cases into the benchmark suite (not only unit tests).
+
+**Next MVP A acceptance criteria**
+- A new user can configure their own LLM provider and one real MCP server through UI or `scout doctor`/config in under ~10 minutes, with clear validation/health output.
+- A real-MCP smoke case runs end-to-end with policy gates: passive tools execute, active/noisy tools pause for approval, verifier rejects unsupported findings, report exports with source appendix.
+- MCP servers can be explicitly sandboxed (bwrap or Docker), env secrets are scrubbed, and tests verify no secrets leak into logs/evidence/events.
+- Per-tool rate limits, tool health/backoff, and run budgets are enforced and tested.
+- Retention/prune + redaction presets work with audit tombstones and report handling for removed evidence; export redaction options verified by tests.
+- Identity candidates show explanations/scores, analyst decisions are audited, and benchmark reports precision/recall/F1.
+- Both hermetic and live-web benchmark suites run and produce scores; methodology and baseline results are documented.
+- All existing local-first guarantees remain true (no telemetry/hosted storage; BYO keys; loopback default; replayable events).
+
+### 11.2 Next MVP B (v0.3) — Team, scale, polish & distribution
+
+**B1. Analyst search, live UX and branch workflows**
+- Full-text search across events, evidence, nodes, and reports with filters and saved views.
+- SSE/WebSocket live run streaming (replacing polling) with per-step progress and approval notifications in UI.
+- Branch diff/merge visualization and conflict resolution UI (node/edge/status conflicts, selective merge).
+- Richer graph/DAG layouts, timeline filters, evidence comparison, keyboard shortcuts, bulk review actions.
+
+**B2. Local/self-hosted team & deployment**
+- Shared self-hosted workspace mode as an explicit opt-in (preserving local-only default): workspace config, encrypted case sync/remote backup options, server deployment profile with auth/TLS guidance.
+- Team UI polish: member invitations/tokens, role explanations, audit log export, backup/restore UI.
+- Enterprise SSO, procurement, and compliance certification remain strategic/out-of-scope unless decided later.
+
+**B3. Extensibility & authoring**
+- Executable plugin/hook API (with explicit permissions/risk metadata) in addition to MCP adapters and declarative playbooks.
+- Playbook authoring/validation tooling and schema/editor helpers; custom report templates; parser/provider adapter SDK docs.
+- Optional TUI or desktop thin client over the local API if analyst demand exists.
+
+**B4. Quality, scale, and release engineering**
+- Migration tooling and storage abstraction for larger cases; cursor-based pagination across all list endpoints; performance tests on the 4 GiB reference machine.
+- Visual browser E2E tests (Playwright or equivalent) in CI alongside API/unit tests; property/fuzz tests for schemas/parsers/event projection.
+- CI pipeline (lint/type/test/mypy/build/compose smoke), release packaging/versioning, backup/restore drills.
+- Resolve open product decisions: final name (D6) and license file; publish docs site/quickstart.
+
+**Next MVP B acceptance criteria**
+- UI/API scale tests pass on reference hardware with large event/evidence histories; live streaming works end-to-end.
+- Merge conflicts are visible and resolvable with audit trail; selective merge tested.
+- Opt-in shared workspace/remote backup works without weakening default local-only mode, with documented threat model.
+- Plugin/hook API has permission tests and cannot bypass policy engine; playbook authoring validates clearly.
+- CI runs full suite including browser E2E; release artifacts and docs are reproducible.
+- Final name and license are recorded in `docs/gap-and-goals.md`; no unresolved D6/license blockers remain.
+
+### 11.3 Prioritized backlog mapping from completion report limitations
+
+| Priority | Item | Target slice |
+|---|---|---|
+| P0 | `scout doctor`/`connect` + UI MCP manager + example configs | Next MVP A |
+| P0 | Real provider tool-calling/structured outputs + repair/retry + smoke suite | Next MVP A |
+| P0 | Automatic bubblewrap/Docker sandbox config for MCP servers | Next MVP A |
+| P0 | Per-tool rate-limit enforcement + health/circuit breaker | Next MVP A |
+| P0 | Retention prune/tombstones + redaction presets + export redaction | Next MVP A |
+| P0 | Identity candidate scoring/explanations + side-by-side review + benchmark P/R/F1 | Next MVP A |
+| P0 | Live-web benchmark suite + published methodology/baselines | Next MVP A |
+| P1 | Full-text search, SSE live updates, branch conflict diff/merge UI | Next MVP B |
+| P1 | Optional self-hosted/team sync mode, audit export, backup/restore UI | Next MVP B |
+| P1 | Plugin/hook API + playbook/report authoring tooling | Next MVP B |
+| P1 | Visual browser E2E, CI pipeline, scale/migration tooling | Next MVP B |
+| P1 | TUI/desktop client if demand exists | Next MVP B |
+| P2 | Enterprise SSO/compliance/procurement, proprietary data partnerships | Strategic / explicitly deferred |
+
+### 11.4 Risks and guardrails for next MVPs
+
+- **Live-web volatility:** snapshot/cache live tool outputs and label live vs cached runs; keep hermetic baseline deterministic for CI.
+- **Real tool risk:** sandbox untrusted MCP servers by default where configured; never expose host Docker socket or broad paths; enforce passive-by-default and approval gates.
+- **Secrets boundary:** env/keychain references only; redaction tests gate releases; no secret values in config exports/logs/bundles.
+- **Benchmark gaming:** fixed gold tasks + holdout/adversarial tasks; publish failure cases; don't let the planner see gold answers.
+- **Resource limits on 4 GiB reference box:** bounded concurrency, output caps, stream huge blobs, profile memory before enabling heavy sandbox/ML profiles.
+- **Identity safety:** candidate matches require analyst confirmation in restricted mode; explanations/evidence always visible; no guilt/attribution claims.
+- **Scope discipline:** do not turn Scout into a bundled OSINT tool catalog or generic agent framework; extension remains MCP/adapters/playbooks and the moat stays research-map/evidence/policy/eval.
+- **Product decisions:** resolve D6 name and license before public release; keep local-first default for every new feature.
