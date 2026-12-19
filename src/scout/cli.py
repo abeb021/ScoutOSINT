@@ -85,6 +85,13 @@ def _cmd_export_schemas(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp_server(_: argparse.Namespace) -> int:
+    from .mcp_server.server import main as mcp_main
+
+    mcp_main()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scout", description="Scout AI local OSINT harness")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -111,6 +118,9 @@ def build_parser() -> argparse.ArgumentParser:
     schemas = sub.add_parser("export-schemas", help="Export domain JSON Schemas")
     schemas.add_argument("output_dir", nargs="?", default="schemas")
     schemas.set_defaults(func=_cmd_export_schemas)
+
+    mcp_server = sub.add_parser("mcp-server", help="Expose Scout as a stdio MCP server")
+    mcp_server.set_defaults(func=_cmd_mcp_server)
 
     return parser
 

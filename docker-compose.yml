@@ -1,0 +1,16 @@
+services:
+  scout:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./scout-data:/data
+    environment:
+      SCOUT_DATA_DIR: /data
+      # Optional OpenAI-compatible provider configuration:
+      # SCOUT_LLM_PROVIDER: openai
+      # SCOUT_LLM_BASE_URL: https://api.deepseek.com/v1
+      # SCOUT_LLM_MODEL: deepseek-chat
+      # SCOUT_LLM_API_KEY: ${SCOUT_LLM_API_KEY}
+      # SCOUT_RETENTION_POLICY: local-case
+    restart: unless-stopped

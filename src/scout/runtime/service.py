@@ -22,9 +22,10 @@ from ..observability import LocalDiagnostics
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
-from ..providers.openai_compatible import OpenAICompatibleProvider
+from ..providers.factory import provider_from_env
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
+from ..team import TeamManager
 from ..tools.gateway import (
     MCPGateway,
     ToolGatewayError,
@@ -52,9 +53,7 @@ class ScoutService:
         self.data_dir = Path(resolved).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.manager = StoreManager(self.data_dir)
-        self.provider: LLMProvider = (
-            provider or OpenAICompatibleProvider.from_env() or DemoProvider()
-        )
+        self.provider: LLMProvider = provider or provider_from_env()
         if gateway is not None:
             self.gateway = gateway
         else:
@@ -79,6 +78,7 @@ class ScoutService:
         self._threads: dict[str, threading.Thread] = {}
         self._thread_lock = threading.Lock()
         self.token = token or self._load_or_create_token()
+        self.team = TeamManager(self.data_dir, self.token)
         self.benchmark_results_path = self.data_dir / "benchmark_results.json"
 
     def _load_or_create_token(self) -> str:
@@ -267,6 +267,7 @@ class ScoutService:
         approved: bool,
         note: str | None = None,
         background: bool = False,
+        operator: str | None = None,
     ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
         approval = store.get_approval(approval_id)
@@ -274,11 +275,12 @@ class ScoutService:
             raise KeyError(f"approval not found: {approval_id}")
         if approval.status is not ApprovalStatus.PENDING:
             raise ValueError("approval has already been resolved")
+        resolved_by = operator or "analyst"
         approval = approval.model_copy(
             update={
                 "status": ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED,
                 "resolved_at": utc_now(),
-                "resolved_by": "analyst",
+                "resolved_by": resolved_by,
                 "resolution_note": note,
             }
         )
@@ -295,6 +297,7 @@ class ScoutService:
                 "approved": approved,
                 "note": note,
                 "run_id": approval.run_id,
+                "operator": resolved_by,
             },
             run_id=approval.run_id,
         )
@@ -424,6 +427,10 @@ class ScoutService:
             for event in store.list_events(after_seq=after_seq, run_id=run_id)
         ]
 
+    def get_case_events(self, case_id: str, *, after_seq: int = 0) -> list[dict[str, Any]]:
+        store = self.manager.get_store(case_id)
+        return [event.model_dump(mode="json") for event in store.list_events(after_seq=after_seq)]
+
     def pause_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
         run = self.get_run(case_id, run_id)
@@ -480,7 +487,9 @@ class ScoutService:
             return run
         return self._execute_run(case_id, run.id)
 
-    def steer_run(self, case_id: str, run_id: str, note: str) -> RunRecord:
+    def steer_run(
+        self, case_id: str, run_id: str, note: str, *, operator: str | None = None
+    ) -> RunRecord:
         store = self.manager.get_store(case_id)
         run = self.get_run(case_id, run_id)
         if run.status in {
@@ -499,7 +508,7 @@ class ScoutService:
         store.append_event(
             EventType.RUN_STEERED,
             Actor.ANALYST,
-            {"run_id": run.id, "note": note},
+            {"run_id": run.id, "note": note, "operator": operator or "analyst"},
             run_id=run.id,
         )
         self.diagnostics.log(
@@ -555,6 +564,7 @@ class ScoutService:
         *,
         decision: str,
         note: str | None = None,
+        operator: str | None = None,
     ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
         research_map = store.get_map(case_id)
@@ -591,6 +601,7 @@ class ScoutService:
                 "decision": decision,
                 "status": new_status.value,
                 "note": note,
+                "operator": operator or "analyst",
             },
         )
         if new_status is FindingStatus.CONFIRMED:

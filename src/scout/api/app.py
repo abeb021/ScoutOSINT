@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import html
-import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
@@ -16,15 +15,60 @@ from fastapi.staticfiles import StaticFiles
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
 from ..store.models import ApprovalStatus
+from ..team import ActorContext, Role, role_allows
 from .models import (
     ApprovalResolveRequest,
     CaseCreateRequest,
     DecisionRequest,
     RunCreateRequest,
     SteerRequest,
+    TeamMemberCreate,
+    TeamMemberUpdate,
 )
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+
+
+def _service_from_request(request: Request) -> ScoutService:
+    service_obj: ScoutService = request.app.state.service
+    return service_obj
+
+
+def require_token(
+    request: Request,
+    x_scout_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> ActorContext:
+    supplied = x_scout_token or ""
+    if not supplied and authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    current = _service_from_request(request)
+    actor = current.team.authenticate(supplied)
+    if actor is None:
+        raise HTTPException(status_code=401, detail="invalid or missing local API token")
+    request.state.actor = actor
+    return actor
+
+
+def _check_role(actor: ActorContext, minimum: Role) -> ActorContext:
+    if not role_allows(actor.role, minimum):
+        raise HTTPException(
+            status_code=403,
+            detail=f"requires {minimum.value} role",
+        )
+    return actor
+
+
+def require_analyst(
+    actor: Annotated[ActorContext, Depends(require_token)],
+) -> ActorContext:
+    return _check_role(actor, Role.ANALYST)
+
+
+def require_admin(
+    actor: Annotated[ActorContext, Depends(require_token)],
+) -> ActorContext:
+    return _check_role(actor, Role.ADMIN)
 
 
 def create_app(service: ScoutService | None = None) -> FastAPI:
@@ -60,21 +104,33 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     async def _file_error(_: Request, exc: FileNotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
-    def require_token(
-        request: Request,
-        x_scout_token: str | None = Header(default=None),
-        authorization: str | None = Header(default=None),
-    ) -> None:
-        supplied = x_scout_token or ""
-        if not supplied and authorization and authorization.lower().startswith("bearer "):
-            supplied = authorization[7:].strip()
-        current: ScoutService = request.app.state.service
-        if not supplied or not secrets.compare_digest(supplied, current.token):
-            raise HTTPException(status_code=401, detail="invalid or missing local API token")
-
     def current_service(request: Request) -> ScoutService:
-        service_obj: ScoutService = request.app.state.service
-        return service_obj
+        return _service_from_request(request)
+
+    @app.middleware("http")
+    async def audit_middleware(request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        if request.url.path.startswith("/api/") and request.method not in {
+            "GET",
+            "HEAD",
+            "OPTIONS",
+        }:
+            try:
+                actor = getattr(request.state, "actor", None)
+                actor_id = getattr(actor, "id", None)
+                actor_role = getattr(actor, "role", None)
+                current_service(request).diagnostics.log(
+                    "info",
+                    "api_mutation",
+                    method=request.method,
+                    path=request.url.path,
+                    status=response.status_code,
+                    actor_id=actor_id,
+                    actor_role=actor_role.value if actor_role is not None else None,
+                )
+            except Exception:
+                pass
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
@@ -104,13 +160,76 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     def get_diagnostics(request: Request) -> dict[str, Any]:
         return current_service(request).get_diagnostics()
 
+    @app.get("/api/me")
+    def get_me(
+        actor: Annotated[ActorContext, Depends(require_token)],
+    ) -> dict[str, Any]:
+        return actor.model_dump(mode="json")
+
+    # -------------------------------------------------------------------- team
+
+    @app.get("/api/team", dependencies=[Depends(require_token)])
+    def list_team(request: Request) -> dict[str, Any]:
+        return {"members": current_service(request).team.list_members()}
+
+    @app.post("/api/team/members")
+    def add_team_member(
+        body: TeamMemberCreate,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        service_obj = current_service(request)
+        member, token = service_obj.team.add_member(body.name, body.role)
+        service_obj.diagnostics.log(
+            "info",
+            "team_member_added",
+            actor_id=actor.id,
+            member_id=member["id"],
+            role=member["role"],
+        )
+        return {"member": member, "token": token}
+
+    @app.patch("/api/team/members/{member_id}")
+    def update_team_member(
+        member_id: str,
+        body: TeamMemberUpdate,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        service_obj = current_service(request)
+        member = service_obj.team.update_member(member_id, body.role)
+        service_obj.diagnostics.log(
+            "info",
+            "team_member_updated",
+            actor_id=actor.id,
+            member_id=member_id,
+            role=member["role"],
+        )
+        return {"member": member}
+
+    @app.delete("/api/team/members/{member_id}")
+    def delete_team_member(
+        member_id: str,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        service_obj = current_service(request)
+        service_obj.team.remove_member(member_id)
+        service_obj.diagnostics.log(
+            "info",
+            "team_member_removed",
+            actor_id=actor.id,
+            member_id=member_id,
+        )
+        return {"removed": member_id}
+
     # ------------------------------------------------------------------- cases
 
     @app.get("/api/cases", dependencies=[Depends(require_token)])
     def list_cases(request: Request) -> list[dict[str, Any]]:
         return [case.model_dump(mode="json") for case in current_service(request).list_cases()]
 
-    @app.post("/api/cases", dependencies=[Depends(require_token)])
+    @app.post("/api/cases", dependencies=[Depends(require_analyst)])
     def create_case(body: CaseCreateRequest, request: Request) -> dict[str, Any]:
         case = current_service(request).create_case(
             title=body.title,
@@ -121,7 +240,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         )
         return case.model_dump(mode="json")
 
-    @app.post("/api/cases/import", dependencies=[Depends(require_token)])
+    @app.post("/api/cases/import", dependencies=[Depends(require_admin)])
     async def import_case(request: Request) -> dict[str, Any]:
         body = await request.body()
         if not body:
@@ -140,6 +259,10 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.get("/api/cases/{case_id}/diagnostics", dependencies=[Depends(require_token)])
     def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).get_case_diagnostics(case_id)
+
+    @app.get("/api/cases/{case_id}/events", dependencies=[Depends(require_token)])
+    def get_case_events(case_id: str, request: Request, after_seq: int = 0) -> list[dict[str, Any]]:
+        return current_service(request).get_case_events(case_id, after_seq=after_seq)
 
     @app.get("/api/cases/{case_id}/evidence", dependencies=[Depends(require_token)])
     def list_evidence(case_id: str, request: Request) -> list[dict[str, Any]]:
@@ -166,7 +289,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     def list_runs(case_id: str, request: Request) -> list[dict[str, Any]]:
         return [run.model_dump(mode="json") for run in current_service(request).list_runs(case_id)]
 
-    @app.post("/api/cases/{case_id}/runs", dependencies=[Depends(require_token)])
+    @app.post("/api/cases/{case_id}/runs", dependencies=[Depends(require_analyst)])
     def create_run(case_id: str, body: RunCreateRequest, request: Request) -> dict[str, Any]:
         run = current_service(request).start_run(
             case_id,
@@ -196,21 +319,21 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/pause",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_analyst)],
     )
     def pause_run(case_id: str, run_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).pause_run(case_id, run_id).model_dump(mode="json")
 
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/cancel",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_analyst)],
     )
     def cancel_run(case_id: str, run_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).cancel_run(case_id, run_id).model_dump(mode="json")
 
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/resume",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_analyst)],
     )
     def resume_run(case_id: str, run_id: str, request: Request) -> dict[str, Any]:
         return (
@@ -219,15 +342,18 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             .model_dump(mode="json")
         )
 
-    @app.post(
-        "/api/cases/{case_id}/runs/{run_id}/steer",
-        dependencies=[Depends(require_token)],
-    )
+    @app.post("/api/cases/{case_id}/runs/{run_id}/steer")
     def steer_run(
-        case_id: str, run_id: str, body: SteerRequest, request: Request
+        case_id: str,
+        run_id: str,
+        body: SteerRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
     ) -> dict[str, Any]:
         return (
-            current_service(request).steer_run(case_id, run_id, body.note).model_dump(mode="json")
+            current_service(request)
+            .steer_run(case_id, run_id, body.note, operator=actor.id)
+            .model_dump(mode="json")
         )
 
     @app.post(
@@ -263,15 +389,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             for item in current_service(request).list_approvals(case_id, status=approval_status)
         ]
 
-    @app.post(
-        "/api/cases/{case_id}/approvals/{approval_id}",
-        dependencies=[Depends(require_token)],
-    )
+    @app.post("/api/cases/{case_id}/approvals/{approval_id}")
     def resolve_approval(
         case_id: str,
         approval_id: str,
         body: ApprovalResolveRequest,
         request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
     ) -> dict[str, Any]:
         return current_service(request).resolve_approval(
             case_id,
@@ -279,17 +403,24 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             approved=body.approved,
             note=body.note,
             background=True,
+            operator=actor.id,
         )
 
     # --------------------------------------------------------------- decisions
 
-    @app.post("/api/cases/{case_id}/decisions", dependencies=[Depends(require_token)])
-    def decide_finding(case_id: str, body: DecisionRequest, request: Request) -> dict[str, Any]:
+    @app.post("/api/cases/{case_id}/decisions")
+    def decide_finding(
+        case_id: str,
+        body: DecisionRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
         return current_service(request).decide_finding(
             case_id,
             body.finding_id,
             decision=body.decision,
             note=body.note,
+            operator=actor.id,
         )
 
     # ------------------------------------------------------------------ report
@@ -319,13 +450,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             raise ValueError(f"unknown report format: {format}")
         return JSONResponse(content=report)
 
-    @app.post("/api/cases/{case_id}/report/generate", dependencies=[Depends(require_token)])
+    @app.post("/api/cases/{case_id}/report/generate", dependencies=[Depends(require_analyst)])
     def generate_report(case_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).build_report(case_id, record_event=True)
 
     # ---------------------------------------------------------- export/import
 
-    @app.get("/api/cases/{case_id}/export", dependencies=[Depends(require_token)])
+    @app.get("/api/cases/{case_id}/export", dependencies=[Depends(require_analyst)])
     def export_case(case_id: str, request: Request) -> Response:
         bundle = current_service(request).export_case(case_id)
         return Response(
@@ -336,7 +467,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     # --------------------------------------------------------------- benchmarks
 
-    @app.post("/api/benchmarks/run", dependencies=[Depends(require_token)])
+    @app.post("/api/benchmarks/run", dependencies=[Depends(require_analyst)])
     def run_benchmark(request: Request) -> dict[str, Any]:
         return current_service(request).run_benchmark()
 

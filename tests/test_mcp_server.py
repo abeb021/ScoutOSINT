@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from scout.tools.gateway import MCPGateway, MCPServerConfig, ToolGatewayError
+
+
+def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
+    config = MCPServerConfig(
+        id="scout",
+        command=sys.executable,
+        args=["-m", "scout.mcp_server.server"],
+        env={"SCOUT_DATA_DIR": str(tmp_path / "data")},
+    )
+    with MCPGateway([config], timeout=20) as gateway:
+        tools = {manifest.name for manifest in gateway.list_manifests()}
+        assert "scout_create_case" in tools
+        assert "scout_start_run" in tools
+        assert "scout_get_report" in tools
+
+        empty = gateway.call_tool("scout.scout_list_cases", {})
+        assert isinstance(empty.parsed_json, dict)
+        assert empty.parsed_json["cases"] == []
+
+        created = gateway.call_tool(
+            "scout.scout_create_case",
+            {
+                "title": "MCP created case",
+                "question": "Which profiles belong to @demo?",
+                "selector": "@demo",
+                "scope": "Synthetic fixture only",
+                "authorization": "Synthetic fixture data",
+            },
+        )
+        assert isinstance(created.parsed_json, dict)
+        case_id = created.parsed_json["case"]["id"]
+        assert case_id.startswith("case_")
+
+        run_result = gateway.call_tool(
+            "scout.scout_start_run",
+            {
+                "case_id": case_id,
+                "mode": "restricted",
+                "playbook": "person_username",
+                "max_steps": 8,
+            },
+        )
+        assert isinstance(run_result.parsed_json, dict)
+        assert run_result.parsed_json["run"]["status"] == "completed"
+
+        research_map = gateway.call_tool("scout.scout_get_map", {"case_id": case_id})
+        assert isinstance(research_map.parsed_json, dict)
+        kinds = {node["kind"] for node in research_map.parsed_json["map"]["nodes"]}
+        assert {"question", "evidence", "finding"} <= kinds
+
+        report = gateway.call_tool(
+            "scout.scout_get_report", {"case_id": case_id, "format": "markdown"}
+        )
+        assert isinstance(report.parsed_json, dict)
+        assert "## Confirmed findings" in report.parsed_json["content"]
+
+        with pytest.raises(ToolGatewayError, match="case_missing"):
+            gateway.call_tool("scout.scout_get_case", {"case_id": "case_missing"})

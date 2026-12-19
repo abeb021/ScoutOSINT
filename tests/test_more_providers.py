@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+import httpx
+import pytest
+
+from scout.providers.anthropic import AnthropicProvider
+from scout.providers.base import ProviderError
+from scout.providers.command import CommandProvider, OpenCodeProvider
+from scout.providers.demo import DemoProvider
+from scout.providers.factory import provider_from_env
+from scout.providers.openai_compatible import OpenAICompatibleProvider
+
+
+def test_anthropic_provider_request_and_response() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append({"headers": dict(request.headers), "body": body})
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": '{"action":"finish"}'}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 20, "output_tokens": 10},
+            },
+        )
+
+    provider = AnthropicProvider(
+        model="claude-test",
+        api_key="anthropic-key",
+        timeout=10,
+        input_cost_per_million=1.0,
+        output_cost_per_million=2.0,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    response = provider.complete(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "user prompt"},
+        ]
+    )
+    assert response.content == '{"action":"finish"}'
+    assert response.usage.input_tokens == 20
+    assert response.usage.output_tokens == 10
+    assert response.usage.cost_usd == pytest.approx(0.00004)
+    assert "anthropic-key" not in json.dumps(response.raw_redacted)
+    assert captured[0]["headers"]["x-api-key"] == "anthropic-key"
+    assert captured[0]["headers"]["anthropic-version"] == "2023-06-01"
+    assert captured[0]["body"]["system"] == "system prompt"
+    assert captured[0]["body"]["messages"] == [{"role": "user", "content": "user prompt"}]
+
+
+def test_anthropic_provider_error_and_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom")
+
+    provider = AnthropicProvider(
+        model="claude-test",
+        api_key="k",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ProviderError, match="HTTP 500"):
+        provider.complete([{"role": "user", "content": "hi"}])
+
+    monkeypatch.setenv("SCOUT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCOUT_LLM_MODEL", "claude-env")
+    monkeypatch.setenv("SCOUT_LLM_API_KEY", "env-key")
+    loaded = AnthropicProvider.from_env()
+    assert loaded is not None
+    assert loaded.model == "claude-env"
+
+
+def test_command_provider_placeholder_and_stdin() -> None:
+    script = (
+        "import sys; prompt=sys.argv[1]; assert 'USER' in prompt; print('{\"action\":\"finish\"}')"
+    )
+    provider = CommandProvider(
+        command=[sys.executable, "-c", script, "{prompt}"],
+        model="test-cmd",
+    )
+    response = provider.complete([{"role": "user", "content": "hello"}])
+    assert response.content == '{"action":"finish"}'
+    assert response.provider == "command"
+
+    stdin_script = (
+        "import sys; data=sys.stdin.read(); "
+        "print('{\"ok\":' + ('true' if 'hello' in data else 'false') + '}')"
+    )
+    stdin_provider = CommandProvider(command=[sys.executable, "-c", stdin_script])
+    response2 = stdin_provider.complete([{"role": "user", "content": "hello"}])
+    assert response2.content == '{"ok":true}'
+
+    bad_provider = CommandProvider(command=[sys.executable, "-c", "import sys; sys.exit(3)"])
+    with pytest.raises(ProviderError, match="exited with code 3"):
+        bad_provider.complete([{"role": "user", "content": "hello"}])
+
+    missing_provider = CommandProvider(command=["definitely-not-a-real-command-xyz"])
+    with pytest.raises(ProviderError, match="not found"):
+        missing_provider.complete([{"role": "user", "content": "hello"}])
+
+
+def test_opencode_provider_and_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "SCOUT_LLM_PROVIDER",
+        "SCOUT_LLM_BASE_URL",
+        "SCOUT_LLM_MODEL",
+        "SCOUT_LLM_API_KEY",
+        "SCOUT_OPENCODE_COMMAND",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    assert isinstance(provider_from_env(), DemoProvider)
+
+    script = 'import sys; print(\'{"action":"finish"}\')'
+    monkeypatch.setenv("SCOUT_LLM_PROVIDER", "opencode")
+    monkeypatch.setenv(
+        "SCOUT_OPENCODE_COMMAND",
+        f'{sys.executable} -c "{script}" {{prompt}}',
+    )
+    monkeypatch.setenv("SCOUT_LLM_MODEL", "opencode-test")
+    opencode = OpenCodeProvider.from_env()
+    assert opencode is not None
+    assert opencode.name == "opencode"
+    assert opencode.complete([{"role": "user", "content": "hello"}]).content.startswith("{")
+    factory_provider = provider_from_env()
+    assert isinstance(factory_provider, OpenCodeProvider)
+
+    monkeypatch.delenv("SCOUT_LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("SCOUT_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("SCOUT_LLM_BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("SCOUT_LLM_MODEL", "m")
+    monkeypatch.setenv("SCOUT_LLM_API_KEY", "k")
+    assert isinstance(provider_from_env(), OpenAICompatibleProvider)
+
+    monkeypatch.setenv("SCOUT_LLM_PROVIDER", "mystery")
+    with pytest.raises(ValueError, match="unknown SCOUT_LLM_PROVIDER"):
+        provider_from_env()

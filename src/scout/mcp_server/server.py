@@ -1,0 +1,335 @@
+"""Scout MCP server exposing local case/run/report operations to other MCP clients.
+
+Protocol: newline-delimited JSON-RPC 2.0 MCP over stdin/stdout.
+Uses SCOUT_DATA_DIR for local storage (default ~/.local/share/scout).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from typing import Any
+
+from ..domain.policy import AutonomyMode
+from ..runtime.playbooks import list_playbooks
+from ..runtime.report import ReportBuilder
+from ..runtime.service import ScoutService
+
+_service: ScoutService | None = None
+
+
+def get_service() -> ScoutService:
+    global _service
+    if _service is None:
+        _service = ScoutService(
+            data_dir=os.environ.get("SCOUT_DATA_DIR") or None,
+            token="mcp-server",
+        )
+    return _service
+
+
+def close_service() -> None:
+    global _service
+    if _service is not None:
+        _service.close()
+        _service = None
+
+
+def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+_STR = {"type": "string", "minLength": 1}
+
+READ_ANNOTATIONS: dict[str, Any] = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "openWorldHint": False,
+}
+WRITE_ANNOTATIONS: dict[str, Any] = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "openWorldHint": False,
+}
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "scout_list_cases",
+        "description": "List local Scout cases.",
+        "inputSchema": _schema({}, []),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_create_case",
+        "description": "Create a new local investigation case.",
+        "inputSchema": _schema(
+            {
+                "title": _STR,
+                "question": _STR,
+                "selector": _STR,
+                "scope": _STR,
+                "authorization": _STR,
+            },
+            ["title", "question", "selector", "scope", "authorization"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_case",
+        "description": "Get case metadata by case_id.",
+        "inputSchema": _schema({"case_id": _STR}, ["case_id"]),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_map",
+        "description": "Get the typed research map for a case.",
+        "inputSchema": _schema({"case_id": _STR}, ["case_id"]),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_list_evidence",
+        "description": "List retained evidence metadata for a case.",
+        "inputSchema": _schema({"case_id": _STR}, ["case_id"]),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_list_playbooks",
+        "description": "List declarative investigation playbooks.",
+        "inputSchema": _schema({}, []),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_start_run",
+        "description": "Start and run an investigation loop for a case.",
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "mode": {"type": "string", "enum": ["restricted", "unrestricted"]},
+                "playbook": _STR,
+                "max_steps": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            ["case_id"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_run",
+        "description": "Get a run record by case_id and run_id.",
+        "inputSchema": _schema({"case_id": _STR, "run_id": _STR}, ["case_id", "run_id"]),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_list_runs",
+        "description": "List runs for a case.",
+        "inputSchema": _schema({"case_id": _STR}, ["case_id"]),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_list_approvals",
+        "description": "List approvals for a case, optionally filtered by status.",
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "status": {"type": "string", "enum": ["pending", "approved", "denied"]},
+            },
+            ["case_id"],
+        ),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_resolve_approval",
+        "description": "Approve or deny a pending tool approval and resume the run.",
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "approval_id": _STR,
+                "approved": {"type": "boolean"},
+                "note": {"type": "string"},
+            },
+            ["case_id", "approval_id", "approved"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_report",
+        "description": "Build a source-linked report as JSON or Markdown.",
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "format": {"type": "string", "enum": ["json", "markdown"]},
+            },
+            ["case_id"],
+        ),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_run_benchmark",
+        "description": "Run the hermetic starter benchmark and return metrics.",
+        "inputSchema": _schema({}, []),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+]
+
+
+def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    service = get_service()
+    try:
+        if name == "scout_list_cases":
+            payload: Any = {
+                "cases": [case.model_dump(mode="json") for case in service.list_cases()]
+            }
+        elif name == "scout_create_case":
+            case = service.create_case(
+                title=str(arguments["title"]),
+                question=str(arguments["question"]),
+                selector=str(arguments["selector"]),
+                scope=str(arguments["scope"]),
+                authorization=str(arguments["authorization"]),
+            )
+            payload = {"case": case.model_dump(mode="json")}
+        elif name == "scout_get_case":
+            payload = {"case": service.get_case(str(arguments["case_id"])).model_dump(mode="json")}
+        elif name == "scout_get_map":
+            case_id = str(arguments["case_id"])
+            payload = {"map": service.get_map(case_id).model_dump(mode="json")}
+        elif name == "scout_list_evidence":
+            case_id = str(arguments["case_id"])
+            store = service.manager.get_store(case_id)
+            payload = {
+                "evidence": [record.model_dump(mode="json") for record in store.list_evidence()]
+            }
+        elif name == "scout_list_playbooks":
+            payload = {"playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()]}
+        elif name == "scout_start_run":
+            case_id = str(arguments["case_id"])
+            mode = AutonomyMode(str(arguments.get("mode", "restricted")))
+            playbook = str(arguments.get("playbook", "person_username"))
+            max_steps = int(arguments.get("max_steps", 8))
+            run = service.start_run(
+                case_id,
+                mode=mode,
+                playbook=playbook,
+                max_steps=max_steps,
+                background=False,
+            )
+            payload = {"run": run.model_dump(mode="json")}
+        elif name == "scout_get_run":
+            payload = {
+                "run": service.get_run(
+                    str(arguments["case_id"]), str(arguments["run_id"])
+                ).model_dump(mode="json")
+            }
+        elif name == "scout_list_runs":
+            payload = {
+                "runs": [
+                    run.model_dump(mode="json")
+                    for run in service.list_runs(str(arguments["case_id"]))
+                ]
+            }
+        elif name == "scout_list_approvals":
+            case_id = str(arguments["case_id"])
+            status_value = arguments.get("status")
+            approvals = service.list_approvals(case_id)
+            if status_value is not None:
+                approvals = [a for a in approvals if a.status.value == str(status_value)]
+            payload = {"approvals": [item.model_dump(mode="json") for item in approvals]}
+        elif name == "scout_resolve_approval":
+            payload = service.resolve_approval(
+                str(arguments["case_id"]),
+                str(arguments["approval_id"]),
+                approved=bool(arguments["approved"]),
+                note=str(arguments["note"]) if arguments.get("note") is not None else None,
+                background=False,
+                operator="mcp-client",
+            )
+        elif name == "scout_get_report":
+            case_id = str(arguments["case_id"])
+            report = service.build_report(case_id)
+            fmt = str(arguments.get("format", "json"))
+            if fmt == "markdown":
+                payload = {
+                    "format": "markdown",
+                    "content": ReportBuilder.to_markdown(report),
+                }
+            else:
+                payload = {"report": report}
+        elif name == "scout_run_benchmark":
+            payload = service.run_benchmark()
+        else:
+            return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)
+        return _tool_result(payload)
+    except (KeyError, ValueError, TypeError) as exc:
+        return _tool_result({"error": str(exc)}, is_error=True)
+
+
+def _tool_result(payload: object, *, is_error: bool = False) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, sort_keys=True)}],
+        "isError": is_error,
+    }
+
+
+def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
+    method = message.get("method")
+    request_id = message.get("id")
+    if method in {"notifications/initialized", "notifications/cancelled"}:
+        return None
+    if method == "initialize":
+        params = message.get("params") or {}
+        result: Any = {
+            "protocolVersion": params.get("protocolVersion", "2024-11-05"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "scout-mcp-server", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name = str(params.get("name", ""))
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        result = _call_tool(name, arguments)
+    else:
+        if request_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": f"method not found: {method}"},
+        }
+    if request_id is None:
+        return None
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def main() -> None:
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            response = handle_message(message)
+            if response is not None:
+                sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+                sys.stdout.flush()
+    finally:
+        close_service()
+
+
+if __name__ == "__main__":
+    main()

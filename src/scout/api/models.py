@@ -8,6 +8,7 @@ from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
+from ..team import Role
 
 
 class CaseCreateRequest(ScoutModel):
@@ -38,3 +39,12 @@ class DecisionRequest(ScoutModel):
     finding_id: NonEmptyStr
     decision: Literal["confirm", "reject", "needs_review"]
     note: str | None = None
+
+
+class TeamMemberCreate(ScoutModel):
+    name: NonEmptyStr
+    role: Role = Role.VIEWER
+
+
+class TeamMemberUpdate(ScoutModel):
+    role: Role

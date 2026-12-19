@@ -286,6 +286,7 @@ def test_api_approval_flow_and_run_controls(tmp_path: Path) -> None:
         )
         assert resolved.status_code == 200
         assert resolved.json()["approval"]["status"] == "approved"
+        assert resolved.json()["approval"]["resolved_by"] == "owner"
         final = wait_for_run(client, case_id, run["id"])
         assert final["status"] == "completed"
 
@@ -311,6 +312,111 @@ def test_api_approval_flow_and_run_controls(tmp_path: Path) -> None:
         cancelled = client.post(f"/api/cases/{case_id}/runs/{run['id']}/cancel", headers=HEADERS)
         assert cancelled.status_code == 200
         assert cancelled.json()["status"] == "completed"
+
+
+def test_api_team_roles_and_operator_audit(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        me = client.get("/api/me", headers=HEADERS)
+        assert me.status_code == 200
+        assert me.json()["role"] == "admin"
+        assert me.json()["id"] == "owner"
+
+        viewer_created = client.post(
+            "/api/team/members",
+            headers=HEADERS,
+            json={"name": "Viewer One", "role": "viewer"},
+        )
+        assert viewer_created.status_code == 200
+        viewer_id = viewer_created.json()["member"]["id"]
+        viewer_token = viewer_created.json()["token"]
+        viewer_headers = {"X-Scout-Token": viewer_token}
+        assert client.get("/api/me", headers=viewer_headers).json()["role"] == "viewer"
+        assert client.get("/api/cases", headers=viewer_headers).status_code == 200
+        assert client.get("/api/diagnostics", headers=viewer_headers).status_code == 200
+        assert (
+            client.post("/api/cases", headers=viewer_headers, json=CASE_PAYLOAD).status_code == 403
+        )
+        assert (
+            client.post(
+                "/api/team/members",
+                headers=viewer_headers,
+                json={"name": "Nope", "role": "analyst"},
+            ).status_code
+            == 403
+        )
+
+        analyst_created = client.post(
+            "/api/team/members",
+            headers=HEADERS,
+            json={"name": "Analyst One", "role": "analyst"},
+        )
+        assert analyst_created.status_code == 200
+        analyst_id = analyst_created.json()["member"]["id"]
+        analyst_token = analyst_created.json()["token"]
+        analyst_headers = {"X-Scout-Token": analyst_token}
+
+        created = client.post("/api/cases", headers=analyst_headers, json=CASE_PAYLOAD)
+        assert created.status_code == 200
+        case_id = created.json()["id"]
+        assert (
+            client.post(
+                "/api/team/members",
+                headers=analyst_headers,
+                json={"name": "Nope2", "role": "viewer"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/cases/import", headers=analyst_headers, content=b"not-a-zip"
+            ).status_code
+            == 403
+        )
+
+        started = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=analyst_headers,
+            json={"mode": "restricted", "max_steps": 8},
+        )
+        assert started.status_code == 200
+        run = wait_for_run(client, case_id, started.json()["id"])
+        assert run["status"] == "completed"
+        research_map = client.get(f"/api/cases/{case_id}/map", headers=analyst_headers).json()
+        finding = next(node for node in research_map["nodes"] if node["kind"] == "finding")
+        decided = client.post(
+            f"/api/cases/{case_id}/decisions",
+            headers=analyst_headers,
+            json={"finding_id": finding["id"], "decision": "confirm", "note": "ok"},
+        )
+        assert decided.status_code == 200
+        replay = client.post(
+            f"/api/cases/{case_id}/runs/{run['id']}/replay", headers=analyst_headers
+        )
+        assert replay.status_code == 200
+        all_events = client.get(f"/api/cases/{case_id}/events", headers=analyst_headers).json()
+        decision_steps = [event for event in all_events if event["type"] == "analyst_decision"]
+        assert decision_steps
+        assert decision_steps[-1]["payload"]["operator"] == analyst_id
+
+        promoted = client.patch(
+            f"/api/team/members/{analyst_id}",
+            headers=HEADERS,
+            json={"role": "admin"},
+        )
+        assert promoted.status_code == 200
+        assert promoted.json()["member"]["role"] == "admin"
+        admin_action = client.post(
+            "/api/team/members",
+            headers=analyst_headers,
+            json={"name": "Viewer Two", "role": "viewer"},
+        )
+        assert admin_action.status_code == 200
+
+        assert client.delete(f"/api/team/members/{viewer_id}", headers=HEADERS).status_code == 200
+        assert client.get("/api/cases", headers=viewer_headers).status_code == 401
+        team = client.get("/api/team", headers=HEADERS)
+        assert team.status_code == 200
+        assert any(member["id"] == "owner" for member in team.json()["members"])
 
 
 def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:

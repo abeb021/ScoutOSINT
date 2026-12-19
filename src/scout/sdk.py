@@ -1,0 +1,404 @@
+"""Python client SDK for the Scout local API."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+
+SETTLED_STATUSES = {
+    "completed",
+    "failed",
+    "cancelled",
+    "awaiting_approval",
+    "paused",
+}
+
+
+class ScoutAPIError(RuntimeError):
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(f"Scout API error {status_code}: {detail}")
+        self.status_code = status_code
+        self.detail = detail
+
+
+class ScoutClient:
+    """Synchronous client for a running Scout local API server or injected HTTP client."""
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8765",
+        *,
+        token: str | None = None,
+        token_path: str | Path | None = None,
+        client: httpx.Client | None = None,
+        timeout: float = 120.0,
+    ) -> None:
+        resolved_token = token or os.environ.get("SCOUT_API_TOKEN", "").strip()
+        if not resolved_token:
+            path = (
+                Path(token_path).expanduser()
+                if token_path is not None
+                else Path.home() / ".local" / "share" / "scout" / "api_token"
+            )
+            if not path.exists():
+                raise ValueError(f"Scout API token not provided and token file missing: {path}")
+            resolved_token = path.read_text(encoding="utf-8").strip()
+        if not resolved_token:
+            raise ValueError("Scout API token is empty")
+        self.token = resolved_token
+        self.base_url = base_url.rstrip("/")
+        self._owns_client = client is None
+        self._client = client or httpx.Client(base_url=self.base_url, timeout=timeout)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def __enter__(self) -> ScoutClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any | None = None,
+        params: dict[str, Any] | None = None,
+        content: bytes | None = None,
+        raw: bool = False,
+    ) -> Any:
+        headers = {"X-Scout-Token": self.token}
+        response = self._client.request(
+            method,
+            path,
+            headers=headers,
+            json=json_body,
+            params=params,
+            content=content,
+        )
+        if not response.is_success:
+            detail = response.text
+            try:
+                parsed = response.json()
+                if isinstance(parsed, dict) and "detail" in parsed:
+                    value = parsed["detail"]
+                    detail = value if isinstance(value, str) else str(value)
+            except Exception:
+                pass
+            raise ScoutAPIError(response.status_code, detail)
+        if raw:
+            return response.content
+        content_type = response.headers.get("content-type", "")
+        if "application/json" in content_type:
+            return cast(Any, response.json())
+        return response.text
+
+    # ------------------------------------------------------------------ config
+
+    def config(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/config"))
+
+    def diagnostics(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/diagnostics"))
+
+    def me(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/me"))
+
+    # -------------------------------------------------------------------- team
+
+    def list_team(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/team"))
+
+    def add_team_member(self, name: str, role: str = "viewer") -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/team/members", json_body={"name": name, "role": role}),
+        )
+
+    def update_team_member(self, member_id: str, role: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("PATCH", f"/api/team/members/{member_id}", json_body={"role": role}),
+        )
+
+    def remove_team_member(self, member_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("DELETE", f"/api/team/members/{member_id}"),
+        )
+
+    # ------------------------------------------------------------------- cases
+
+    def list_cases(self) -> list[dict[str, Any]]:
+        return cast(list[dict[str, Any]], self._request("GET", "/api/cases"))
+
+    def create_case(
+        self,
+        *,
+        title: str,
+        question: str,
+        selector: str,
+        scope: str,
+        authorization: str,
+    ) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                "/api/cases",
+                json_body={
+                    "title": title,
+                    "question": question,
+                    "selector": selector,
+                    "scope": scope,
+                    "authorization": authorization,
+                },
+            ),
+        )
+
+    def get_case(self, case_id: str) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", f"/api/cases/{case_id}"))
+
+    def get_map(self, case_id: str) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", f"/api/cases/{case_id}/map"))
+
+    def case_diagnostics(self, case_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/diagnostics"),
+        )
+
+    def list_evidence(self, case_id: str) -> list[dict[str, Any]]:
+        return cast(
+            list[dict[str, Any]],
+            self._request("GET", f"/api/cases/{case_id}/evidence"),
+        )
+
+    def get_evidence(self, case_id: str, evidence_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/evidence/{evidence_id}"),
+        )
+
+    def get_evidence_raw(self, case_id: str, evidence_id: str) -> bytes:
+        return cast(
+            bytes,
+            self._request(
+                "GET",
+                f"/api/cases/{case_id}/evidence/{evidence_id}/raw",
+                raw=True,
+            ),
+        )
+
+    def export_case(self, case_id: str) -> bytes:
+        return cast(bytes, self._request("GET", f"/api/cases/{case_id}/export", raw=True))
+
+    def import_case(self, bundle: bytes) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/cases/import", content=bundle),
+        )
+
+    # -------------------------------------------------------------------- runs
+
+    def list_runs(self, case_id: str) -> list[dict[str, Any]]:
+        return cast(
+            list[dict[str, Any]],
+            self._request("GET", f"/api/cases/{case_id}/runs"),
+        )
+
+    def get_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/runs/{run_id}"),
+        )
+
+    def wait_for_run(
+        self,
+        case_id: str,
+        run_id: str,
+        *,
+        timeout: float = 120.0,
+        poll_interval: float = 0.25,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while True:
+            run = self.get_run(case_id, run_id)
+            if str(run.get("status")) in SETTLED_STATUSES:
+                return run
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"run {run_id} did not settle within {timeout}s")
+            time.sleep(poll_interval)
+
+    def start_run(
+        self,
+        case_id: str,
+        *,
+        mode: str = "restricted",
+        playbook: str = "person_username",
+        max_steps: int = 12,
+        wait: bool = False,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        run = cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/runs",
+                json_body={
+                    "mode": mode,
+                    "playbook": playbook,
+                    "max_steps": max_steps,
+                },
+            ),
+        )
+        if wait:
+            return self.wait_for_run(case_id, str(run["id"]), timeout=timeout)
+        return run
+
+    def list_run_events(
+        self, case_id: str, run_id: str, *, after_seq: int = 0
+    ) -> list[dict[str, Any]]:
+        return cast(
+            list[dict[str, Any]],
+            self._request(
+                "GET",
+                f"/api/cases/{case_id}/runs/{run_id}/events",
+                params={"after_seq": after_seq},
+            ),
+        )
+
+    def pause_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/runs/{run_id}/pause"),
+        )
+
+    def cancel_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/runs/{run_id}/cancel"),
+        )
+
+    def resume_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/runs/{run_id}/resume"),
+        )
+
+    def steer_run(self, case_id: str, run_id: str, note: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/runs/{run_id}/steer",
+                json_body={"note": note},
+            ),
+        )
+
+    def replay_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/runs/{run_id}/replay"),
+        )
+
+    def diff_runs(self, case_id: str, run_a: str, run_b: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/runs/{run_a}/diff/{run_b}"),
+        )
+
+    # --------------------------------------------------------------- approvals
+
+    def list_approvals(self, case_id: str, *, status: str | None = None) -> list[dict[str, Any]]:
+        params = {"status": status} if status is not None else None
+        return cast(
+            list[dict[str, Any]],
+            self._request("GET", f"/api/cases/{case_id}/approvals", params=params),
+        )
+
+    def resolve_approval(
+        self,
+        case_id: str,
+        approval_id: str,
+        *,
+        approved: bool,
+        note: str | None = None,
+        wait: bool = False,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        result = cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/approvals/{approval_id}",
+                json_body={"approved": approved, "note": note},
+            ),
+        )
+        if wait and isinstance(result.get("run"), dict):
+            run_id = str(result["run"]["id"])
+            result["run"] = self.wait_for_run(case_id, run_id, timeout=timeout)
+        return result
+
+    # --------------------------------------------------------------- decisions
+
+    def decide_finding(
+        self,
+        case_id: str,
+        finding_id: str,
+        *,
+        decision: str,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/decisions",
+                json_body={
+                    "finding_id": finding_id,
+                    "decision": decision,
+                    "note": note,
+                },
+            ),
+        )
+
+    # ------------------------------------------------------------------ report
+
+    def get_report_json(self, case_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/report", params={"format": "json"}),
+        )
+
+    def export_report(self, case_id: str, format: str = "markdown") -> bytes:
+        return cast(
+            bytes,
+            self._request(
+                "GET",
+                f"/api/cases/{case_id}/report",
+                params={"format": format},
+                raw=True,
+            ),
+        )
+
+    def generate_report(self, case_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/report/generate"),
+        )
+
+    # --------------------------------------------------------------- benchmarks
+
+    def run_benchmark(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("POST", "/api/benchmarks/run"))
+
+    def latest_benchmark(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/benchmarks/latest"))
