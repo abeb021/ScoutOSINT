@@ -1,0 +1,141 @@
+const TOKEN = document.querySelector('meta[name="scout-token"]').content;
+
+const state = {
+  config: null,
+  cases: [],
+  caseSearch: "",
+  activeCaseId: null,
+  activeCase: null,
+  map: null,
+  evidence: [],
+  approvals: [],
+  runs: [],
+  report: null,
+  selectedEvidenceId: null,
+  selectedEvidenceDetail: null,
+  selectedRunId: null,
+  replay: null,
+  benchmark: null,
+  benchmarkAvailable: false,
+  benchmarkSuite: "hermetic",
+  identityCandidates: [],
+  dossier: null,
+  dossierLoading: false,
+  mcpConfig: null,
+  mcpEditingId: null,
+  providers: null,
+  providersDefault: "default",
+  providersActive: null,
+  providersEditingId: null,
+  providersTestResult: null,
+  providersError: null,
+  activeTab: "dossier",
+  mapView: "board",
+  team: null,
+  actor: null,
+  newMemberToken: null,
+  pollTimer: null,
+  modalMode: null,
+  chatEvents: [],
+  localMessages: {},
+  chatSignature: "",
+};
+
+const NODE_KINDS = [
+  "question",
+  "hypothesis",
+  "lead",
+  "entity",
+  "evidence",
+  "finding",
+  "contradiction",
+  "gap",
+  "report",
+];
+
+const NODE_COLORS = {
+  question: "#2f6fed",
+  hypothesis: "#7254c8",
+  lead: "#b7791f",
+  entity: "#0f8a8a",
+  evidence: "#ef5b2a",
+  finding: "#268f63",
+  contradiction: "#d24a4a",
+  gap: "#b7791f",
+  report: "#5f6670",
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+function safeUrl(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.href;
+  } catch (_) {
+    return "";
+  }
+  return "";
+}
+
+function externalAnchor(url, label, cls = "") {
+  const href = safeUrl(url);
+  const text = esc(label ?? url ?? "");
+  if (!href) return `<span class="link-plain ${esc(cls)}">${text}</span>`;
+  return `<a class="ext-link ${esc(cls)}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+}
+
+function fmtTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString();
+}
+
+function toast(message, isError = false) {
+  const node = document.getElementById("toast");
+  node.textContent = message;
+  node.classList.toggle("error", isError);
+  node.classList.remove("hidden");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => node.classList.add("hidden"), 4200);
+}
+
+async function api(path, options = {}) {
+  const headers = { "X-Scout-Token": TOKEN, ...(options.headers || {}) };
+  let body = options.body;
+  if (body !== undefined && typeof body !== "string" && !(body instanceof Blob)) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(body);
+  }
+  const response = await fetch(path, { ...options, headers, body });
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const text = await response.text();
+      try {
+        const parsed = JSON.parse(text);
+        detail = parsed.detail ? (typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail)) : text;
+      } catch (_) {
+        detail = text;
+      }
+    } catch (_) {
+      detail = `HTTP ${response.status}`;
+    }
+    throw new Error(detail || `HTTP ${response.status}`);
+  }
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) return response.json();
+  return response.text();
+}
+
+// ------------------------------------------------------------------ render core
