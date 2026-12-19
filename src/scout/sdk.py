@@ -289,6 +289,71 @@ class ScoutClient:
             ),
         )
 
+    def add_attachment(
+        self,
+        case_id: str,
+        filename: str,
+        data: bytes,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"filename": filename}
+        if source is not None:
+            params["source"] = source
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/attachments",
+                params=params,
+                content=data,
+            ),
+        )
+
+    def list_attachments(self, case_id: str) -> list[dict[str, Any]]:
+        return cast(
+            list[dict[str, Any]],
+            self._request("GET", f"/api/cases/{case_id}/attachments"),
+        )
+
+    def get_attachment(self, case_id: str, attachment_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/attachments/{attachment_id}"),
+        )
+
+    def get_attachment_raw(self, case_id: str, attachment_id: str) -> bytes:
+        return cast(
+            bytes,
+            self._request(
+                "GET",
+                f"/api/cases/{case_id}/attachments/{attachment_id}/raw",
+                raw=True,
+            ),
+        )
+
+    def analyze_attachment(
+        self,
+        case_id: str,
+        attachment_id: str,
+        *,
+        sandbox: str = "static",
+        command: list[str] | None = None,
+        timeout_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "sandbox": sandbox,
+            "command": command,
+            "timeout_seconds": timeout_seconds,
+        }
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/attachments/{attachment_id}/analyze",
+                json_body=body,
+            ),
+        )
+
     def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
         params = {"redact": "true"} if redact_evidence else None
         return cast(

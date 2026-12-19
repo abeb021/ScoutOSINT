@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import JsonValue, TypeAdapter
 
+from ..domain.attachment import AttachmentRecord
 from ..domain.base import Actor, new_id, utc_now
 from ..domain.case import CaseRecord
 from ..domain.events import EventEnvelope, EventType
@@ -83,6 +84,10 @@ class CaseStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
                     CREATE TABLE IF NOT EXISTS evidence (
+                        id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS attachments (
                         id TEXT PRIMARY KEY,
                         data_json TEXT NOT NULL
                     );
@@ -374,6 +379,43 @@ class CaseStore:
             finally:
                 conn.close()
             return record
+
+    # -------------------------------------------------------------- attachments
+
+    def save_attachment(self, record: AttachmentRecord) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO attachments(id, data_json) VALUES (?, ?)",
+                    (record.id, record.model_dump_json()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_attachment(self, attachment_id: str) -> AttachmentRecord | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT data_json FROM attachments WHERE id = ?", (attachment_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            return None
+        return AttachmentRecord.model_validate_json(row["data_json"])
+
+    def list_attachments(self) -> list[AttachmentRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT data_json FROM attachments").fetchall()
+            finally:
+                conn.close()
+        attachments = [AttachmentRecord.model_validate_json(row["data_json"]) for row in rows]
+        return sorted(attachments, key=lambda a: a.created_at)
 
     # -------------------------------------------------------------------- runs
 

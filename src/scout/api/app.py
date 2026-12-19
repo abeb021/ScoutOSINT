@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from ..attachment_sandbox import sanitize_filename
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
 from ..store.case_store import StoreManager
@@ -20,6 +21,7 @@ from ..team import ActorContext, Role, role_allows
 from ..tools.gateway import MCPServerConfig
 from .models import (
     ApprovalResolveRequest,
+    AttachmentAnalyzeRequest,
     CaseCreateRequest,
     DecisionRequest,
     EdgeDecisionRequest,
@@ -417,6 +419,76 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     def get_evidence_raw(case_id: str, evidence_id: str, request: Request) -> Response:
         raw, content_type = current_service(request).get_evidence_raw(case_id, evidence_id)
         return Response(content=raw, media_type=content_type)
+
+    # -------------------------------------------------------------- attachments
+
+    @app.post("/api/cases/{case_id}/attachments")
+    async def add_attachment(
+        case_id: str,
+        filename: str,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        body = await request.body()
+        record = current_service(request).add_attachment(
+            case_id,
+            filename,
+            body,
+            source=source,
+            operator=actor.id,
+        )
+        return record.model_dump(mode="json")
+
+    @app.get("/api/cases/{case_id}/attachments", dependencies=[Depends(require_token)])
+    def list_attachments(case_id: str, request: Request) -> list[dict[str, Any]]:
+        return [
+            record.model_dump(mode="json")
+            for record in current_service(request).list_attachments(case_id)
+        ]
+
+    @app.get(
+        "/api/cases/{case_id}/attachments/{attachment_id}",
+        dependencies=[Depends(require_token)],
+    )
+    def get_attachment(case_id: str, attachment_id: str, request: Request) -> dict[str, Any]:
+        return (
+            current_service(request).get_attachment(case_id, attachment_id).model_dump(mode="json")
+        )
+
+    @app.get(
+        "/api/cases/{case_id}/attachments/{attachment_id}/raw",
+        dependencies=[Depends(require_token)],
+    )
+    def get_attachment_raw(case_id: str, attachment_id: str, request: Request) -> Response:
+        raw, record = current_service(request).get_attachment_raw(case_id, attachment_id)
+        safe_name = sanitize_filename(record.filename).replace('"', "")
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
+        )
+
+    @app.post("/api/cases/{case_id}/attachments/{attachment_id}/analyze")
+    def analyze_attachment_route(
+        case_id: str,
+        attachment_id: str,
+        body: AttachmentAnalyzeRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).analyze_attachment(
+            case_id,
+            attachment_id,
+            sandbox_mode=body.sandbox,
+            command=body.command,
+            timeout_seconds=body.timeout_seconds,
+            operator=actor.id,
+        )
 
     # -------------------------------------------------------------------- runs
 
