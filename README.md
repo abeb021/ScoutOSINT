@@ -21,7 +21,9 @@
 
 Out of the box the running instance is configured with the **public web sources** MCP template (`web`: `web_search`, `fetch_public_page`, `wikipedia_search`, `wikipedia_summary`, `wikidata_search`, `wikidata_entity`, `github_user_search`, `github_user_profile`). With no external LLM key, Scout uses the deterministic **`web-local` planner**: it runs real internet searches/fetches against Wikipedia, Wikidata, DuckDuckGo HTML and GitHub public APIs (plus optional Tavily/Brave/Serper keys), retains every raw response as evidence, and records an evidence-backed summary finding (or gap) without inventing details.
 
-The default web UI view is **Dossier**: a person/subject dossier with target identity, accounts/profiles/web hits (clickable public URLs), linked entities, queries/search trail, findings with citations, retained source cards, timeline, gaps and identity candidates. **Research map** keeps Board / Entity graph / Timeline / Open questions / Evidence table navigation. `fetch_public_page` enforces SSRF protection (http/https only, blocks private/loopback/link-local/reserved IPs including redirect targets), timeouts, size caps and text/link extraction. Optional real LLM providers can plan over the same web tools via provider profiles.
+The web UI is a **harness-style chat workspace**: sessions in the dark left sidebar, a conversation pane with user/assistant bubbles, collapsible investigation steps and inline approval cards in the center, and a per-session **Artifacts** pane on the right. Artifacts include **Dossier** (default), Research map (Board / Entity graph / Timeline / Open questions / Evidence table), Evidence drawer, Approvals & review, Runs & replay, Report, Benchmark and Team. Starting a new chat creates a session and run; follow-up messages POST `message` to `/api/cases/{id}/runs`, emit a `user_message` event and are passed to the planner as `user_message` / `active_request` alongside the persistent case map and prior evidence. The Dossier gives target identity, accounts/profiles/web hits (clickable public URLs), linked entities, queries/search trail, findings with citations, retained source cards, timeline, gaps and identity candidates. `fetch_public_page` enforces SSRF protection (http/https only, blocks private/loopback/link-local/reserved IPs including redirect targets), timeouts, size caps and text/link extraction. Optional real LLM providers can plan over the same web tools via provider profiles.
+
+Two built-in MCP servers can be installed from the MCP manager templates: **Public web sources** (`web`: search, fetch, Wikipedia, Wikidata, GitHub) and **Passive DNS, email auth & WHOIS** (`dns`: DoH A/NS/MX/TXT, SPF/DKIM/DMARC, RDAP WHOIS + domain age, aggregated domain security profile, optional local bank-allowlist domain check). Both are passive/read-only and require no bundled data. Attachments can be uploaded per session (`/api/cases/{id}/attachments`, SDK or `scout attachment-upload`): Scout stores them content-addressed, performs pure-Python static risk inspection (magic/type mismatch, double extensions, macro/script/executable/PDF active-content flags, archive entries, extracted URLs/domains) and can run an explicit command only inside an isolated Docker or bubblewrap sandbox (`--network none`, read-only root, dropped caps) — static mode never executes on the host.
 
 ### Core harness and storage
 - **Pydantic domain contracts** for the research map (`Question`, `Hypothesis`, `Lead`, `Entity`, `Evidence`, `Finding`, `Contradiction`, `Gap`, `Report`), edges, evidence provenance, tool manifests, policy decisions, events, cases, and runs; JSON Schema export.
@@ -31,11 +33,12 @@ The default web UI view is **Dossier**: a person/subject dossier with target ide
 
 ### Runtime and policy
 - **Planner → Executor → Verifier → Reporter** loop with internal case tools separated from external MCP tools, unsupported-finding rejection, hypotheses/gaps/contradictions, analyst review decisions, checkpoint/resume, and configurable run budgets (`max_tool_calls`, `max_tokens`, `max_cost_usd`, `max_seconds`, `max_steps`) selectable per run in the UI/API. Malformed or schema-invalid planner JSON is automatically repaired/retried and audited; transient provider errors retry with backoff. Findings pass both provenance checks and a deterministic **semantic claim-evidence verifier** (protected identifiers/numbers must appear in evidence, content-term overlap threshold, explanations); disable with `SCOUT_CLAIM_VERIFICATION=0` if needed.
-- **Policy engine:** restricted (default) and unrestricted modes, per-tool `allow`/`ask`/`deny` rules, passive/active/noise classification, approval interrupts, budget/rate metadata, and MCP server env scrubbing.
+- **Policy engine:** restricted (default) and unrestricted modes, per-tool `allow`/`ask`/`deny` rules, passive/active/noise classification, approval interrupts, budget/rate metadata, and MCP server env scrubbing. Tool-call arguments are scanned for URL risk (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, very long URLs, internal/unsupported hosts); in restricted mode suspicious URLs require explicit analyst approval even for passive tools and the risk reasons appear in the approval card/event.
+- **Safe attachments:** content-addressed attachment storage with static risk analysis, safe download headers, audit events (`attachment_stored` / `attachment_analyzed`), size cap, and optional isolated sandbox execution (`static` default, `docker`, `bubblewrap`, `auto`). Commands never run on the host in static mode or when no sandbox runtime is available.
 - **Run lifecycle:** pause, cancel, resume, steering notes, context-compaction summaries, event cursor pagination, replay, and run diff.
 - **Parallel run branches:** fork a run into an isolated branch snapshot, run it independently, inspect branch map/report, and merge new/updated nodes and edges back into the main map.
 - **Identity workflow:** entity nodes, candidate `same_as` edges, analyst confirm/reject decisions, identity candidates in reports, plus candidate **suggestions** with transparent score/confidence/reasons from the built-in heuristic matcher or optional OpenAI-compatible embeddings adapter (`SCOUT_IDENTITY_MATCHER=embedding`); side-by-side entity review in the web UI.
-- **MCP gateway:** stdio JSON-RPC client with tool registry/manifests, output JSON Schema validation (`jsonschema`), timeouts, output caps, per-tool rate-limit enforcement, failure circuit breakers, env scrubbing, optional `bubblewrap`/Docker sandbox launch modes, response-caching wrapper, and a built-in synthetic fixture server covering person/username, company/registry, and domain/infrastructure playbooks. Configurable through the topbar **MCP** manager UI, API, `scout connect`, or `<data_dir>/mcp_servers.json`; example templates are included without bundling proprietary data.
+- **MCP gateway:** stdio JSON-RPC client with tool registry/manifests, output JSON Schema validation (`jsonschema`), timeouts, output caps, per-tool rate-limit enforcement, failure circuit breakers, env scrubbing, optional `bubblewrap`/Docker sandbox launch modes, response-caching wrapper, and built-in synthetic fixture, public-web and passive DNS/email-auth/WHOIS servers. Configurable through the topbar **MCP** manager UI, API, `scout connect`, or `<data_dir>/mcp_servers.json`; the MCP manager also offers installable templates (built-in web/DNS plus user-supplied search/DNS/internal examples) without bundling proprietary data.
 - **MCP preflight:** `scout doctor` validates data dir, SQLite, provider, redaction, MCP servers/sandbox availability, cases integrity; `scout connect --list/--test/--file/--templates` manages MCP configs.
 - **Scout MCP server:** expose Scout itself to other MCP clients (`scout mcp-server` / `python -m scout.mcp_server.server`).
 - **LLM providers:** capability-aware adapter interface with:
@@ -52,19 +55,14 @@ The default web UI view is **Dossier**: a person/subject dossier with target ide
 - **Local diagnostics:** structured JSONL log in `<data_dir>/logs/scout.jsonl` plus `/api/diagnostics` and per-case diagnostics (events, chain validity, model tokens/cost/latency, tool counts/durations, evidence stats, approval states).
 
 ### Interfaces
-- **FastAPI local API** with OpenAPI, local token, role-based access control, and endpoints for cases, maps, evidence, runs, approvals, decisions, identity edges, reports, export/import, team, benchmarks, diagnostics.
+- **FastAPI local API** with OpenAPI, local token, role-based access control, and endpoints for cases (chat sessions), maps, evidence, attachments, runs (`message` for follow-up chat turns), approvals, decisions, identity edges, reports, export/import, team, providers, benchmarks, diagnostics.
 - **Full local web UI** (`/` served by `scout serve`):
-  - case creation, local bundle import/export
-  - research-map views: Board, Entity graph (SVG), Timeline, Open questions, Evidence table
-  - evidence drawer with provenance metadata/raw snapshot
-  - approvals & review queue, identity-match candidates
-  - runs & replay, pause/cancel/resume, steering, fork/merge branches
-  - report viewer/downloads (JSON/Markdown/HTML/PDF)
-  - benchmark results tab
-  - team & roles tab (create local members, show token once, update/remove roles)
-  - system & diagnostics modal
-- **Python SDK** (`scout.sdk.ScoutClient`): sync client covering config, team, cases, maps, evidence, runs, approvals, decisions, reports, export/import, benchmarks, diagnostics.
-- **CLI** (`scout`): `serve`, `demo`, `benchmark`, `mcp-server`, `export-schemas`, plus client automation commands `status`, `cases`, `case-create`, `case-map`, `run`, `approve`, `case-report`, `diagnostics`, `team`, `team-add`.
+  - harness-style chat sessions with **New chat**, follow-up messages, collapsible investigation steps, inline approval cards and composer controls (provider profile, autonomy mode, playbook, budgets)
+  - per-session artifact tabs: **Dossier** (default), Research map (Board / Entity graph SVG / Timeline / Open questions / Evidence), Evidence drawer, Approvals & review, Runs & replay, Report, Benchmark, Team
+  - sessions search, local bundle import/export, attachment step rendering
+  - identity-match candidates, runs pause/cancel/resume/steer/fork/merge, report downloads (JSON/Markdown/HTML/PDF), team & roles, system diagnostics, MCP manager, Connect AI provider manager
+- **Python SDK** (`scout.sdk.ScoutClient`): sync client covering config, team, providers, cases, maps, evidence, attachments, runs (including `message`), approvals, decisions, reports, export/import, benchmarks, diagnostics.
+- **CLI** (`scout`): `serve`, `demo`, `benchmark`, `mcp-server`, `export-schemas`, `attachment-upload`, `attachment-analyze`, plus client automation commands `status`, `cases`, `case-create`, `case-map`, `run`, `approve`, `case-report`, `diagnostics`, `team`, `team-add`.
 - **Local team roles:** admin/analyst/viewer with hashed local tokens in `<data_dir>/team.json` (mode 0600); owner implicit via local API token; event/audit records include operator IDs.
 - **Docker packaging:** `Dockerfile` and `docker-compose.yml` with non-root user and localhost-only port mapping.
 
@@ -144,6 +142,11 @@ with ScoutClient() as client:
 | `SCOUT_REDACTION_PATTERNS` | Optional JSON list `[{"name": "...", "pattern": "regex"}]` merged with preset rules. |
 | `SCOUT_RETENTION_POLICY` / `SCOUT_RETENTION_DAYS` | Retention label recorded on evidence / default TTL days for new evidence (also per-case `retention_ttl_days`). |
 | `SCOUT_PLANNER_MAX_REPAIR` | Automatic invalid-JSON planner repair attempts (default `2`). |
+| `SCOUT_CLAIM_VERIFICATION` | Set to `0` to disable the deterministic semantic claim-evidence verifier (default on). |
+| `SCOUT_TRUSTED_URL_DOMAINS` | Comma-separated trusted domains for URL risk assessment (default `wikipedia.org,wikidata.org,github.com,githubusercontent.com`). |
+| `SCOUT_BANK_ALLOWLIST_PATH` | Optional local JSON bank-domain allowlist for `bank_domain_check` (default `<data_dir>/bank_allowlist.json`). |
+| `SCOUT_ATTACHMENT_MAX_BYTES` | Maximum attachment upload size (default `10000000`). |
+| `SCOUT_ATTACHMENT_SANDBOX_IMAGE` | Docker image used for explicit attachment sandbox commands (default `python:3.12-slim`). |
 | `SCOUT_LLM_MAX_RETRIES` / `SCOUT_LLM_RETRY_BACKOFF` | Provider transient-error retries/backoff (default `2` / `0.1s`). |
 | `SCOUT_IDENTITY_MATCHER` | `heuristic` (default) or `embedding` with `SCOUT_EMBEDDING_BASE_URL` / `SCOUT_EMBEDDING_MODEL` / optional `SCOUT_EMBEDDING_API_KEY`. |
 | `SCOUT_RUN_REAL_PROVIDER_SMOKE` | Set to `1` to run the opt-in real-provider pytest smoke test. |
@@ -157,9 +160,15 @@ src/scout/
   domain/       # Pydantic contracts: research map, evidence, events, tools, policy, case
   store/        # SQLite event/case store, content-addressed blobs, export/import, run/approval models
   policy/       # deterministic policy engine
-  providers/    # provider adapters (OpenAI-compatible, Anthropic, command/OpenCode, Demo, Scripted) + factory
+  providers/    # provider adapters (OpenAI-compatible, Anthropic, command/OpenCode, Demo, web-local, Scripted) + profiles
   tools/        # MCP stdio gateway + tool registry/manifests + output validation
   mcp_fixture/  # synthetic fixture MCP server (person/company/domain tools + active probe)
+  web_tools/    # public web search/fetch/Wikipedia/Wikidata/GitHub tools + SSRF-safe fetcher
+  web_mcp/      # public web tools MCP server
+  dns_tools/    # passive DoH DNS, SPF/DKIM/DMARC, RDAP WHOIS, bank-domain allowlist
+  dns_mcp/      # passive DNS/email-auth/WHOIS MCP server
+  security/     # URL risk assessment helpers
+  attachment_sandbox.py  # attachment static analysis + Docker/bubblewrap sandbox runner
   mcp_server/   # Scout-as-MCP-server for other MCP clients
   runtime/      # playbooks, prompts, planner loop, verifier, reporter, PDF, redaction, service layer
   api/          # FastAPI local API, RBAC auth, request models
@@ -182,7 +191,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 158 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 241 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 
