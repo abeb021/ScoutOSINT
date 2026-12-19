@@ -111,7 +111,7 @@ Commands run in `/home/agent-nix/Programming/ScoutOSINT`:
 
 | Check | Result |
 |---|---|
-| `uv run pytest` | **70 passed** (1 third-party Starlette deprecation warning) |
+| `uv run pytest` | **70 passed** at v0.1 audit; **93 passed, 1 skipped** after Next MVP A (v0.2) implementation |
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 72 files already formatted |
 | `uv run mypy src tests` | Success: no issues found in 65 source files |

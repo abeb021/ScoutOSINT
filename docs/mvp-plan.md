@@ -26,7 +26,7 @@ Extended after the initial M0–M3 slice (all committed to the private repo):
 - Configurable redaction/retention metadata, local JSONL diagnostics + diagnostics endpoints, PDF report export.
 - Web UI additions: map views (Board, SVG Entity graph, Timeline, Open questions, Evidence table), team tab, steering, fork/merge, import UI, PDF download, diagnostics/system modal.
 
-Checks at time of writing: `uv run pytest` (70 passed), `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, `node --check src/scout/web/static/app.js` all clean.
+Checks after Next MVP A (v0.2): `uv run pytest` (93 passed, 1 skipped opt-in real-provider smoke test), `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, `node --check src/scout/web/static/app.js` all clean.
 
 Still open/deferred: final product name (D6), license choice, real-world MCP server presets/live-web benchmark tasks, executable plugin API, TUI/desktop surfaces, hosted accounts/cloud sync/enterprise SSO (intentionally absent from local-first design), and ML-based identity resolution beyond candidate edges + analyst review.
 
