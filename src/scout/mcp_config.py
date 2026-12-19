@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,55 @@ def mcp_templates() -> list[MCPTemplate]:
             ),
             category="demo",
             config=default_mcp_configs()[0],
+            requires_env=[],
+        ),
+        MCPTemplate(
+            id="web-public-sources",
+            name="Public web sources (search, fetch, Wikipedia, Wikidata, GitHub)",
+            description=(
+                "Built-in public-web OSINT source server: web search across public "
+                "providers (DuckDuckGo/Wikipedia/Wikidata by default; optional "
+                "Tavily/Brave/Serper API keys), safe public page fetcher with SSRF "
+                "guards, Wikipedia/Wikidata lookups and GitHub public account/profile "
+                "search. No source data is bundled; queries happen live when a run "
+                "executes."
+            ),
+            category="web",
+            config=MCPServerConfig(
+                id="web",
+                command=sys.executable,
+                args=["-m", "scout.web_mcp.server"],
+                env={},
+                sandbox=SandboxMode.DIRECT,
+                allow_network=True,
+                timeout_seconds=25,
+                tool_overrides={
+                    "web_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "fetch_public_page": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=30, per_seconds=60),
+                    ),
+                    "wikipedia_search": ToolOverride(tool_class="passive", noise_level="none"),
+                    "wikipedia_summary": ToolOverride(tool_class="passive", noise_level="none"),
+                    "wikidata_search": ToolOverride(tool_class="passive", noise_level="none"),
+                    "wikidata_entity": ToolOverride(tool_class="passive", noise_level="none"),
+                    "github_user_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "github_user_profile": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                },
+            ),
             requires_env=[],
         ),
         MCPTemplate(
