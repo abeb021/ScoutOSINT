@@ -3,6 +3,7 @@ const TOKEN = document.querySelector('meta[name="scout-token"]').content;
 const state = {
   config: null,
   cases: [],
+  caseSearch: "",
   activeCaseId: null,
   activeCase: null,
   map: null,
@@ -42,15 +43,15 @@ const NODE_KINDS = [
 ];
 
 const NODE_COLORS = {
-  question: "#8b8b84",
-  hypothesis: "#bdbdb4",
-  lead: "#d4ff3f",
-  entity: "#e8e8e2",
-  evidence: "#d4ff3f",
-  finding: "#d4ff3f",
-  contradiction: "#ff7a68",
-  gap: "#ffc46b",
-  report: "#f4f4f0",
+  question: "#2f6fed",
+  hypothesis: "#7254c8",
+  lead: "#b7791f",
+  entity: "#0f8a8a",
+  evidence: "#ef5b2a",
+  finding: "#268f63",
+  contradiction: "#d24a4a",
+  gap: "#b7791f",
+  report: "#5f6670",
 };
 
 function esc(value) {
@@ -111,11 +112,22 @@ async function api(path, options = {}) {
 
 function renderCaseList() {
   const container = document.getElementById("case-list");
+  const count = document.getElementById("case-count");
+  if (count) count.textContent = state.cases.length;
+  const query = (state.caseSearch || "").trim().toLowerCase();
+  const items = state.cases.filter((item) => {
+    if (!query) return true;
+    return `${item.title} ${item.selector} ${item.question || ""}`.toLowerCase().includes(query);
+  });
   if (!state.cases.length) {
     container.innerHTML = `<div class="empty-note">No local cases yet.</div>`;
     return;
   }
-  container.innerHTML = state.cases
+  if (!items.length) {
+    container.innerHTML = `<div class="empty-note">No cases match “${esc(state.caseSearch)}”.</div>`;
+    return;
+  }
+  container.innerHTML = items
     .map((item) => `
       <button class="case-item ${item.id === state.activeCaseId ? "active" : ""}" data-case-id="${esc(item.id)}">
         <div class="case-item-title">${esc(item.title)}</div>
@@ -131,6 +143,8 @@ function renderCaseList() {
 function renderHeader() {
   const c = state.activeCase;
   if (!c) return;
+  const topbarLabel = document.getElementById("topbar-case-label");
+  if (topbarLabel) topbarLabel.textContent = c.title;
   document.getElementById("case-id").textContent = `CASE · ${c.id}`;
   document.getElementById("case-title").textContent = c.title;
   document.getElementById("case-meta").innerHTML = `
@@ -2165,6 +2179,10 @@ async function init() {
     });
   });
   document.getElementById("steer-btn").addEventListener("click", steerActiveRun);
+  document.getElementById("case-search").addEventListener("input", (event) => {
+    state.caseSearch = event.target.value || "";
+    renderCaseList();
+  });
   document.getElementById("import-file").addEventListener("change", (event) => {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
