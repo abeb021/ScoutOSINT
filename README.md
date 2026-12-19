@@ -8,13 +8,13 @@
 
 ## Documentation
 
-- [`docs/gap-and-goals.md`](docs/gap-and-goals.md) — canonical product intent, gap, goals, principles, open decisions
-- [`docs/mvp-plan.md`](docs/mvp-plan.md) — MVP scope, stack, architecture, milestones, acceptance criteria, and next MVP plan (v0.2/v0.3)
-- [`docs/harness-landscape.md`](docs/harness-landscape.md) — engineering research from other agent harnesses and adopted adjustments
-- [`docs/research.md`](docs/research.md) — wider market/competitor scan
-- [`docs/deployment.md`](docs/deployment.md) — local/Docker deployment, providers, MCP config, team roles, OPSEC settings
-- [`docs/benchmark.md`](docs/benchmark.md) — hermetic and live-web benchmark methodology, metrics, and baselines
-- [`docs/completion-report.md`](docs/completion-report.md) — actual implementation audit against the product concept (v0.2 MVP A implementation notes in [`mvp-plan.md`](docs/mvp-plan.md) §11.1)
+- [`.agents/gap-and-goals.md`](.agents/gap-and-goals.md) — canonical product intent, gap, goals, principles, open decisions
+- [`.agents/mvp-plan.md`](.agents/mvp-plan.md) — MVP scope, stack, architecture, milestones, acceptance criteria, and next MVP plan (v0.2/v0.3)
+- [`.agents/harness-landscape.md`](.agents/harness-landscape.md) — engineering research from other agent harnesses and adopted adjustments
+- [`.agents/research.md`](.agents/research.md) — wider market/competitor scan
+- [`.agents/deployment.md`](.agents/deployment.md) — local/Docker deployment, providers, MCP config, team roles, OPSEC settings
+- [`.agents/benchmark.md`](.agents/benchmark.md) — hermetic and live-web benchmark methodology, metrics, and baselines
+- [`.agents/completion-report.md`](.agents/completion-report.md) — actual implementation audit against the product concept (v0.2 MVP A implementation notes in [`mvp-plan.md`](.agents/mvp-plan.md) §11.1)
 - [`AGENTS.md`](AGENTS.md) — workspace and agent-box context
 
 ## Real web agent + Dossier workspace
@@ -48,7 +48,7 @@ The default web UI view is **Dossier**: a person/subject dossier with target ide
 ### Playbooks, reports, evaluation, diagnostics
 - **Declarative versioned playbooks:** `person_username`, `company_registry`, `domain_infrastructure`.
 - **Reports:** JSON, Markdown, self-contained HTML, and minimal pure-Python PDF with source appendix, identity candidates, and run/event log; only evidence-backed findings appear as confirmed claims.
-- **Benchmark suites:** hermetic synthetic tasks across all three playbooks plus explicit policy-blocking/prompt-injection checks; **live-web suite** over configured tools with response caching, snapshot manifests/case bundles, and metrics for citation accuracy, false positives, completeness, identity P/R/F1, policy adherence, injection resistance, tool error rate, cached-call ratio, reproducibility, time, cost, and tool calls. See [`docs/benchmark.md`](docs/benchmark.md).
+- **Benchmark suites:** hermetic synthetic tasks across all three playbooks plus explicit policy-blocking/prompt-injection checks; **live-web suite** over configured tools with response caching, snapshot manifests/case bundles, and metrics for citation accuracy, false positives, completeness, identity P/R/F1, policy adherence, injection resistance, tool error rate, cached-call ratio, reproducibility, time, cost, and tool calls. See [`.agents/benchmark.md`](.agents/benchmark.md).
 - **Local diagnostics:** structured JSONL log in `<data_dir>/logs/scout.jsonl` plus `/api/diagnostics` and per-case diagnostics (events, chain validity, model tokens/cost/latency, tool counts/durations, evidence stats, approval states).
 
 ### Interfaces
@@ -148,7 +148,7 @@ with ScoutClient() as client:
 | `SCOUT_IDENTITY_MATCHER` | `heuristic` (default) or `embedding` with `SCOUT_EMBEDDING_BASE_URL` / `SCOUT_EMBEDDING_MODEL` / optional `SCOUT_EMBEDDING_API_KEY`. |
 | `SCOUT_RUN_REAL_PROVIDER_SMOKE` | Set to `1` to run the opt-in real-provider pytest smoke test. |
 
-See [`docs/deployment.md`](docs/deployment.md) for Docker, providers, MCP server config, and team/OPSEC setup.
+See [`.agents/deployment.md`](.agents/deployment.md) for Docker, providers, MCP server config, and team/OPSEC setup.
 
 ## Project layout
 
