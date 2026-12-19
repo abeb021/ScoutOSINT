@@ -17,6 +17,10 @@ const state = {
   benchmark: null,
   benchmarkAvailable: false,
   activeTab: "map",
+  mapView: "board",
+  team: null,
+  actor: null,
+  newMemberToken: null,
   pollTimer: null,
   modalMode: null,
 };
@@ -32,6 +36,18 @@ const NODE_KINDS = [
   "gap",
   "report",
 ];
+
+const NODE_COLORS = {
+  question: "#7dd3fc",
+  hypothesis: "#c4b5fd",
+  lead: "#f0abfc",
+  entity: "#67e8f9",
+  evidence: "#5eead4",
+  finding: "#34d399",
+  contradiction: "#f87171",
+  gap: "#fbbf24",
+  report: "#e2e8f0",
+};
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -161,8 +177,50 @@ function nodeMeta(node) {
 function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
   document.getElementById("map-stats").textContent = `${map.nodes.length} nodes · ${map.edges.length} edges`;
+  document.querySelectorAll("[data-map-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mapView === state.mapView);
+  });
   const board = document.getElementById("map-board");
-  board.innerHTML = NODE_KINDS.map((kind) => {
+  board.classList.toggle("map-board", state.mapView === "board");
+  if (state.mapView === "graph") {
+    board.innerHTML = renderGraphView(map);
+    board.querySelectorAll("[data-node-id]").forEach((node) => {
+      node.addEventListener("click", () => handleNodeClick(node.dataset.nodeId));
+    });
+  } else if (state.mapView === "timeline") {
+    board.innerHTML = renderTimelineView(map);
+  } else if (state.mapView === "questions") {
+    board.innerHTML = renderQuestionsView(map);
+  } else if (state.mapView === "evidence") {
+    board.innerHTML = renderEvidenceTableView();
+    board.querySelectorAll("[data-open-evidence]").forEach((link) => {
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        switchTab("evidence");
+        selectEvidence(link.dataset.openEvidence);
+      });
+    });
+  } else {
+    board.innerHTML = renderBoardView(map);
+    board.querySelectorAll("[data-node-id]").forEach((card) => {
+      card.addEventListener("click", () => handleNodeClick(card.dataset.nodeId));
+    });
+  }
+  const edges = document.getElementById("edge-list");
+  if (!map.edges.length) {
+    edges.innerHTML = `<div class="empty-note">No edges yet.</div>`;
+  } else {
+    edges.innerHTML = map.edges.map((edge) => `
+      <div class="edge-item">
+        <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
+        <br>${esc(edge.source_id)} → ${esc(edge.target_id)}
+      </div>
+    `).join("");
+  }
+}
+
+function renderBoardView(map) {
+  return NODE_KINDS.map((kind) => {
     const nodes = map.nodes.filter((node) => node.kind === kind);
     const cards = nodes.map((node) => `
       <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}">
@@ -182,20 +240,158 @@ function renderMap() {
       </div>
     `;
   }).join("");
-  board.querySelectorAll("[data-node-id]").forEach((card) => {
-    card.addEventListener("click", () => handleNodeClick(card.dataset.nodeId));
+}
+
+function renderGraphView(map) {
+  if (!map.nodes.length) return `<div class="empty-note">No nodes to graph yet.</div>`;
+  const width = 1000;
+  const height = 560;
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = map.nodes.length === 1 ? 0 : Math.min(245, 150 + map.nodes.length * 8);
+  const positions = {};
+  map.nodes.forEach((node, index) => {
+    const angle = (2 * Math.PI * index) / map.nodes.length - Math.PI / 2;
+    positions[node.id] = {
+      x: cx + radius * Math.cos(angle),
+      y: cy + radius * Math.sin(angle),
+    };
   });
-  const edges = document.getElementById("edge-list");
-  if (!map.edges.length) {
-    edges.innerHTML = `<div class="empty-note">No edges yet.</div>`;
-  } else {
-    edges.innerHTML = map.edges.map((edge) => `
-      <div class="edge-item">
-        <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
-        <br>${esc(edge.source_id)} → ${esc(edge.target_id)}
-      </div>
-    `).join("");
-  }
+  const edgeSvg = map.edges
+    .filter((edge) => positions[edge.source_id] && positions[edge.target_id])
+    .map((edge) => {
+      const source = positions[edge.source_id];
+      const target = positions[edge.target_id];
+      const mx = (source.x + target.x) / 2;
+      const my = (source.y + target.y) / 2;
+      return `
+        <line class="g-edge" x1="${source.x}" y1="${source.y}" x2="${target.x}" y2="${target.y}"></line>
+        <text class="g-edge-label" x="${mx}" y="${my - 3}" text-anchor="middle">${esc(edge.kind)}</text>
+      `;
+    })
+    .join("");
+  const nodeSvg = map.nodes
+    .map((node) => {
+      const position = positions[node.id];
+      const label = nodeTitle(node);
+      const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
+      const color = NODE_COLORS[node.kind] || "#8aa3a0";
+      return `
+        <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})">
+          <title>${esc(label)}</title>
+          <circle r="24" fill="${color}" fill-opacity="0.22" stroke="${color}"></circle>
+          <text class="g-kind" y="-4" text-anchor="middle">${esc(node.kind)}</text>
+          <text y="10" text-anchor="middle">${esc(short)}</text>
+        </g>
+      `;
+    })
+    .join("");
+  const legend = NODE_KINDS.map((kind) => `
+    <span class="legend-item"><span class="legend-dot" style="background:${NODE_COLORS[kind]}"></span>${esc(kind)}</span>
+  `).join("");
+  return `
+    <div class="graph-wrap">
+      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Research map entity graph">
+        ${edgeSvg}
+        ${nodeSvg}
+      </svg>
+    </div>
+    <div class="graph-legend">${legend}</div>
+  `;
+}
+
+function renderTimelineView(map) {
+  const entries = [];
+  map.nodes.forEach((node) => {
+    entries.push({
+      at: node.created_at || "",
+      type: node.kind,
+      id: node.id,
+      label: nodeTitle(node),
+      actor: node.created_by || "",
+      kind: "node",
+    });
+  });
+  map.edges.forEach((edge) => {
+    entries.push({
+      at: edge.created_at || "",
+      type: `edge:${edge.kind}`,
+      id: edge.id,
+      label: `${edge.source_id} → ${edge.target_id}`,
+      actor: edge.created_by || "",
+      kind: "edge",
+    });
+  });
+  entries.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (!entries.length) return `<div class="empty-note">No map events to show in the timeline.</div>`;
+  return `
+    <div class="map-timeline-list">
+      ${entries.map((entry) => `
+        <div class="timeline-item">
+          <div class="timeline-seq">${entry.kind === "edge" ? "↔" : "●"}</div>
+          <div class="timeline-type">${esc(entry.type)}<br><span class="muted">${esc(entry.actor)}</span></div>
+          <div class="timeline-body"><span class="timeline-node-time">${esc(fmtTime(entry.at))}</span>
+${esc(entry.label)}
+<span class="muted"> · ${esc(entry.id)}</span></div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderQuestionsView(map) {
+  const open = map.nodes.filter((node) => {
+    if (node.kind === "question") return node.status === "open";
+    if (node.kind === "hypothesis") return node.status === "open";
+    if (node.kind === "gap") return node.status === "open";
+    if (node.kind === "contradiction") return true;
+    return false;
+  });
+  if (!open.length) return `<div class="empty-note">No open questions, hypotheses, or gaps. The map has no unresolved items.</div>`;
+  const linksFor = (nodeId) => map.edges
+    .filter((edge) => edge.source_id === nodeId || edge.target_id === nodeId)
+    .map((edge) => `<span class="pill">${esc(edge.kind)} · ${esc(edge.source_id)} → ${esc(edge.target_id)}</span>`)
+    .join(" ");
+  return `
+    <div class="question-grid">
+      ${open.map((node) => `
+        <div class="question-card">
+          <div class="row wrap gap-sm" style="margin-bottom:6px">
+            <span class="pill" style="border-color:${NODE_COLORS[node.kind]};color:${NODE_COLORS[node.kind]}">${esc(node.kind)}</span>
+            ${node.status ? `<span class="pill">${esc(node.status)}</span>` : ""}
+          </div>
+          <h4>${esc(nodeTitle(node))}</h4>
+          <div class="item-card-meta">${esc(node.id)}${node.reason ? ` · ${esc(node.reason)}` : ""}</div>
+          <div class="row wrap gap-sm" style="margin-top:9px">${linksFor(node.id) || `<span class="muted small">Unlinked</span>`}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderEvidenceTableView() {
+  if (!state.evidence.length) return `<div class="empty-note">No retained evidence yet.</div>`;
+  return `
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead><tr><th>Evidence</th><th>Source URL</th><th>Retrieved</th><th>SHA-256</th><th>Size</th><th>Tool call</th><th>Parser</th><th>Redactions</th></tr></thead>
+        <tbody>
+          ${state.evidence.map((item) => `
+            <tr>
+              <td class="mono"><a href="#" data-open-evidence="${esc(item.id)}" style="color:var(--accent)">${esc(item.id)}</a></td>
+              <td class="mono">${esc(item.source_url)}</td>
+              <td>${esc(fmtTime(item.retrieved_at))}</td>
+              <td class="mono">${esc(item.sha256.slice(0, 16))}…</td>
+              <td>${esc(item.size_bytes)} B</td>
+              <td class="mono">${esc(item.tool_call_id)}</td>
+              <td class="mono">${esc(item.parser_version)}</td>
+              <td class="mono">${esc((item.redactions || []).join(", ") || "—")}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function handleNodeClick(nodeId) {
@@ -376,6 +572,8 @@ function renderRuns() {
       if (canPause) buttons.push(`<button class="btn btn-amber btn-sm" data-pause="${esc(run.id)}">Pause</button>`);
       if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
       buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect / replay</button>`);
+      buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
+      if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}">Merge branch</button>`);
       return `
         <div class="run-item">
           <div class="run-item-head">
@@ -385,6 +583,8 @@ function renderRuns() {
                 <span class="pill status-${esc(run.status)}">${esc(run.status)}</span>
                 mode ${esc(run.mode)} · playbook ${esc(run.playbook)} · max ${run.max_steps} steps
                 · provider ${esc(run.provider_name || "—")}/${esc(run.model_name || "—")}
+                ${run.branch_id ? ` · branch <span class="mono">${esc(run.branch_id)}</span>` : ""}
+                ${run.parent_run_id ? ` · parent <span class="mono">${esc(run.parent_run_id)}</span>` : ""}
               </div>
               <div class="item-card-meta">created ${esc(fmtTime(run.created_at))}${run.ended_at ? ` · ended ${esc(fmtTime(run.ended_at))}` : ""}</div>
               ${run.error ? `<div class="fail" style="margin-top:5px">${esc(run.error)}</div>` : ""}
@@ -398,6 +598,8 @@ function renderRuns() {
     list.querySelectorAll("[data-resume]").forEach((btn) => btn.addEventListener("click", () => runAction(btn.dataset.resume, "resume")));
     list.querySelectorAll("[data-cancel]").forEach((btn) => btn.addEventListener("click", () => runAction(btn.dataset.cancel, "cancel")));
     list.querySelectorAll("[data-replay]").forEach((btn) => btn.addEventListener("click", () => inspectRun(btn.dataset.replay)));
+    list.querySelectorAll("[data-fork]").forEach((btn) => btn.addEventListener("click", () => forkRun(btn.dataset.fork)));
+    list.querySelectorAll("[data-merge]").forEach((btn) => btn.addEventListener("click", () => mergeRun(btn.dataset.merge)));
   }
   renderReplay();
 }
@@ -746,6 +948,34 @@ async function runAction(runId, action) {
   }
 }
 
+async function forkRun(runId) {
+  try {
+    const run = await api(`/api/cases/${state.activeCaseId}/runs/${runId}/fork`, {
+      method: "POST",
+      body: {},
+    });
+    toast(`Branch forked: ${run.branch_id}. Click Resume to run it in parallel.`);
+    await refreshCaseData(false);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function mergeRun(runId) {
+  try {
+    const result = await api(`/api/cases/${state.activeCaseId}/runs/${runId}/merge`, {
+      method: "POST",
+    });
+    toast(
+      `Branch merged: +${result.added_nodes} nodes, ~${result.updated_nodes} updated, +${result.added_edges} edges`
+    );
+    await refreshCaseData(false);
+    if (state.activeTab === "report") await loadReport(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function inspectRun(runId) {
   try {
     state.selectedRunId = runId;
@@ -892,11 +1122,12 @@ function switchTab(tab) {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   });
-  ["map", "evidence", "review", "runs", "report", "benchmark"].forEach((name) => {
+  ["map", "evidence", "review", "runs", "report", "benchmark", "team"].forEach((name) => {
     document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tab);
   });
   if (tab === "report") loadReport(false);
   if (tab === "benchmark") loadBenchmark();
+  if (tab === "team") loadTeam();
   if (tab === "evidence" && state.selectedEvidenceId && !state.selectedEvidenceDetail) {
     selectEvidence(state.selectedEvidenceId);
   }
@@ -973,36 +1204,321 @@ function openNewCaseModal() {
   });
 }
 
-function openConfigModal() {
+async function loadMe() {
+  try {
+    state.actor = await api("/api/me");
+    const badge = document.getElementById("actor-badge");
+    badge.textContent = `actor: ${state.actor.name} · ${state.actor.role}`;
+    renderTeam();
+  } catch (_) {
+    // ignore; auth errors handled elsewhere
+  }
+}
+
+async function loadTeam() {
+  try {
+    const data = await api("/api/team");
+    state.team = data.members || [];
+    const counter = document.getElementById("tab-count-team");
+    if (counter) counter.textContent = state.team.length;
+    renderTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderTeam() {
+  const box = document.getElementById("team-body");
+  if (!box) return;
+  if (!state.team) {
+    box.innerHTML = `<div class="muted">Loading team…</div>`;
+    return;
+  }
+  const actor = state.actor;
+  const canManage = actor && actor.role === "admin";
+  const membersHtml = state.team.map((member) => {
+    const isOwner = member.owner;
+    const isSelf = actor && actor.id === member.id;
+    const controls = canManage && !isOwner ? `
+      <div class="row wrap gap-sm">
+        <select data-team-role="${esc(member.id)}">
+          ${["viewer", "analyst", "admin"].map((role) => `<option value="${role}" ${member.role === role ? "selected" : ""}>${role}</option>`).join("")}
+        </select>
+        <button class="btn btn-danger btn-sm" data-team-remove="${esc(member.id)}">Remove</button>
+      </div>
+    ` : "";
+    return `
+      <div class="item-card team-member">
+        <div>
+          <div class="item-card-title">${esc(member.name)} ${isOwner ? `<span class="pill">owner</span>` : ""} ${isSelf ? `<span class="pill">you</span>` : ""}</div>
+          <div class="item-card-meta">${esc(member.id)} · ${esc(member.role)} · created ${esc(fmtTime(member.created_at))}</div>
+        </div>
+        ${controls || `<span class="pill">${esc(member.role)}</span>`}
+      </div>
+    `;
+  }).join("");
+  const tokenBox = state.newMemberToken
+    ? `<div class="token-box">
+        <div><strong>Token for ${esc(state.newMemberToken.memberName)}</strong> — shown once; store it safely:</div>
+        <div style="margin-top:6px">${esc(state.newMemberToken.token)}</div>
+        <div class="item-card-actions">
+          <button class="btn btn-ghost btn-sm" id="copy-team-token-btn">Copy token</button>
+          <button class="btn btn-ghost btn-sm" id="dismiss-team-token-btn">Dismiss</button>
+        </div>
+      </div>`
+    : "";
+  const addForm = canManage
+    ? `<div class="item-card">
+        <h3>Add local member</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="team-new-name">Display name</label>
+            <input id="team-new-name" placeholder="e.g. Dana Analyst">
+          </div>
+          <div class="field">
+            <label for="team-new-role">Role</label>
+            <select id="team-new-role">
+              <option value="viewer">viewer · read-only</option>
+              <option value="analyst" selected>analyst · create/run/decide</option>
+              <option value="admin">admin · manage team/import</option>
+            </select>
+          </div>
+          <button class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
+        </div>
+        <p class="hint">Tokens are generated locally and stored only as SHA-256 hashes in team.json.</p>
+      </div>`
+    : `<div class="empty-note">Admin role required to manage team members.</div>`;
+  box.innerHTML = `
+    <div class="kv-table-wrapper" style="margin-bottom:14px">
+      <table class="kv-table">
+        <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "—")}</td></tr>
+        <tr><td>Role</td><td class="mono">${esc(actor ? actor.role : "—")}</td></tr>
+        <tr><td>Access model</td><td>viewer read-only · analyst create/run/approve/decide · admin manage team/import</td></tr>
+      </table>
+    </div>
+    ${tokenBox}
+    <div class="team-grid">
+      <div>
+        <h3>Members (${state.team.length})</h3>
+        <div class="stack">${membersHtml}</div>
+      </div>
+      <div>${addForm}</div>
+    </div>
+  `;
+  box.querySelectorAll("[data-team-role]").forEach((select) => {
+    select.addEventListener("change", () => updateTeamMember(select.dataset.teamRole, select.value));
+  });
+  box.querySelectorAll("[data-team-remove]").forEach((button) => {
+    button.addEventListener("click", () => removeTeamMember(button.dataset.teamRemove));
+  });
+  const addButton = document.getElementById("team-add-btn");
+  if (addButton) addButton.addEventListener("click", addTeamMember);
+  const copyButton = document.getElementById("copy-team-token-btn");
+  if (copyButton) {
+    copyButton.addEventListener("click", async () => {
+      if (!state.newMemberToken) return;
+      try {
+        await navigator.clipboard.writeText(state.newMemberToken.token);
+        toast("Token copied");
+      } catch (_) {
+        toast("Clipboard unavailable; select the token manually", true);
+      }
+    });
+  }
+  const dismissButton = document.getElementById("dismiss-team-token-btn");
+  if (dismissButton) {
+    dismissButton.addEventListener("click", () => {
+      state.newMemberToken = null;
+      renderTeam();
+    });
+  }
+}
+
+async function addTeamMember() {
+  const nameInput = document.getElementById("team-new-name");
+  const roleInput = document.getElementById("team-new-role");
+  const name = nameInput ? nameInput.value.trim() : "";
+  const role = roleInput ? roleInput.value : "viewer";
+  if (!name) {
+    toast("Member name is required", true);
+    return;
+  }
+  try {
+    const result = await api("/api/team/members", {
+      method: "POST",
+      body: { name, role },
+    });
+    state.newMemberToken = { token: result.token, memberName: name };
+    toast(`Member created: ${name} (${role})`);
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function updateTeamMember(memberId, role) {
+  try {
+    await api(`/api/team/members/${memberId}`, {
+      method: "PATCH",
+      body: { role },
+    });
+    toast(`Role updated to ${role}`);
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+    await loadTeam();
+  }
+}
+
+async function removeTeamMember(memberId) {
+  try {
+    await api(`/api/team/members/${memberId}`, { method: "DELETE" });
+    toast("Member removed");
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function steerActiveRun() {
+  const input = document.getElementById("steer-note");
+  const note = input ? input.value.trim() : "";
+  if (!note) {
+    toast("Write a steering note first", true);
+    return;
+  }
+  const activeRun = state.runs.find((run) =>
+    ["running", "awaiting_approval", "paused"].includes(run.status)
+  );
+  if (!activeRun) {
+    toast("No active run to steer", true);
+    return;
+  }
+  try {
+    await api(`/api/cases/${state.activeCaseId}/runs/${activeRun.id}/steer`, {
+      method: "POST",
+      body: { note },
+    });
+    if (input) input.value = "";
+    toast(`Steering note sent to ${activeRun.id.slice(0, 14)}…`);
+    await refreshCaseData(false);
+    if (activeRun.status === "running") schedulePoll();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function importCaseBundle(file) {
+  try {
+    const buffer = await file.arrayBuffer();
+    const response = await fetch("/api/cases/import", {
+      method: "POST",
+      headers: { "X-Scout-Token": TOKEN },
+      body: buffer,
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const parsed = await response.json();
+        detail = parsed.detail ? String(parsed.detail) : detail;
+      } catch (_) {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const imported = await response.json();
+    toast(`Case imported: ${imported.id}`);
+    await loadCases();
+    await selectCase(imported.id);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function openConfigModal() {
   const config = state.config;
   if (!config) {
     openModal("SYSTEM", "Local configuration", `<div class="muted">Loading config failed.</div>`);
     return;
   }
-  openModal("SYSTEM", "Local configuration", `
+  openModal("SYSTEM", "System & diagnostics", `<div class="muted">Loading diagnostics…</div>`);
+  let diagnostics = null;
+  let caseDiagnostics = null;
+  try {
+    diagnostics = await api("/api/diagnostics");
+  } catch (_) {
+    diagnostics = null;
+  }
+  if (state.activeCaseId) {
+    try {
+      caseDiagnostics = await api(`/api/cases/${state.activeCaseId}/diagnostics`);
+    } catch (_) {
+      caseDiagnostics = null;
+    }
+  }
+  const recentLogs = diagnostics && diagnostics.recent_logs
+    ? diagnostics.recent_logs.slice(-8).map((entry) => `
+        <div class="timeline-item">
+          <div class="timeline-seq">${esc(entry.level || "info")}</div>
+          <div class="timeline-type">${esc(entry.event || "log")}</div>
+          <div class="timeline-body">${esc(entry.timestamp || "")}
+${esc(JSON.stringify(entry, null, 2))}</div>
+        </div>
+      `).join("")
+    : `<div class="empty-note">No local diagnostics entries yet.</div>`;
+  const caseBlock = caseDiagnostics
+    ? `<h3 class="mt">Case diagnostics — ${esc(caseDiagnostics.case_id)}</h3>
+      <div class="diag-grid">
+        <div class="stat"><div class="stat-value">${esc(caseDiagnostics.event_count)}</div><div class="stat-label">events</div></div>
+        <div class="stat"><div class="stat-value">${caseDiagnostics.event_chain_valid ? "valid" : "bad"}</div><div class="stat-label">event chain</div></div>
+        <div class="stat"><div class="stat-value">${esc(caseDiagnostics.model.turns)}</div><div class="stat-label">model turns</div></div>
+        <div class="stat"><div class="stat-value">${esc(caseDiagnostics.model.input_tokens + caseDiagnostics.model.output_tokens)}</div><div class="stat-label">tokens</div></div>
+        <div class="stat"><div class="stat-value">${esc(caseDiagnostics.tools.calls)}</div><div class="stat-label">tool calls</div></div>
+        <div class="stat"><div class="stat-value">${esc(caseDiagnostics.evidence.count)}</div><div class="stat-label">evidence items</div></div>
+      </div>`
+    : "";
+  const settingsBlock = diagnostics
+    ? `<h3 class="mt">Local diagnostics & policy settings</h3>
+      <div class="kv-table-wrapper">
+        <table class="kv-table">
+          <tr><td>Log file</td><td class="mono">${esc(diagnostics.log_path)}</td></tr>
+          <tr><td>Log lines</td><td>${esc(diagnostics.log_lines)}</td></tr>
+          <tr><td>Retention policy</td><td class="mono">${esc(diagnostics.settings.retention_policy)}</td></tr>
+          <tr><td>Redaction rules</td><td class="mono">${esc((diagnostics.settings.redaction_rules || []).join(", "))}</td></tr>
+          <tr><td>Local-first / telemetry</td><td>${diagnostics.settings.local_first ? "yes" : "no"} / ${diagnostics.settings.telemetry ? "yes" : "no"}</td></tr>
+          <tr><td>Cases on disk</td><td>${esc(diagnostics.cases)}</td></tr>
+        </table>
+      </div>
+      ${caseBlock}`
+    : "";
+  document.getElementById("modal-content").innerHTML = `
     <div class="kv-table-wrapper">
       <table class="kv-table">
         <tr><td>Provider</td><td class="mono">${esc(config.provider.name)} · ${esc(config.provider.model)} (${esc(config.provider.mode)})</td></tr>
         <tr><td>Capabilities</td><td class="mono">${esc(JSON.stringify(config.provider.capabilities))}</td></tr>
         <tr><td>Data dir</td><td class="mono">${esc(config.data_dir)}</td></tr>
         <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"} · telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>
+        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")} · ${esc((config.redaction_rules || []).join(", "))}</td></tr>
         <tr><td>Playbooks</td><td class="mono">${esc((config.playbooks || []).map((p) => `${p.name}@${p.version}`).join(", "))}</td></tr>
       </table>
     </div>
-    <h3>MCP tools (${(config.tools || []).length})</h3>
+    ${settingsBlock}
+    <h3 class="mt">Recent local logs</h3>
+    <div class="timeline">${recentLogs}</div>
+    <h3 class="mt">MCP tools (${(config.tools || []).length})</h3>
     ${config.tool_error ? `<div class="fail">${esc(config.tool_error)}</div>` : ""}
     <div class="stack">
       ${(config.tools || []).map((tool) => `
         <div class="item-card">
           <div class="mono" style="color:var(--accent)">${esc(tool.id)}</div>
-          <div class="item-card-meta">${esc(tool.tool_class)} · noise ${esc(tool.noise_level)} · parser ${esc(tool.parser_version || "—")}</div>
+          <div class="item-card-meta">${esc(tool.tool_class)} · noise ${esc(tool.noise_level)} · parser ${esc(tool.parser_version || "—")} · validator ${esc(tool.output_validator || "—")}</div>
           <div class="muted small" style="margin-top:4px">${esc(tool.description)}</div>
         </div>
       `).join("") || `<div class="empty-note">No MCP tools connected.</div>`}
     </div>
     <h3 class="mt">Raw config</h3>
     <pre class="raw">${esc(JSON.stringify(config, null, 2))}</pre>
-  `);
+  `;
 }
 
 async function init() {
@@ -1033,8 +1549,23 @@ async function init() {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+  document.querySelectorAll("[data-map-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.mapView = btn.dataset.mapView;
+      renderMap();
+    });
+  });
+  document.getElementById("steer-btn").addEventListener("click", steerActiveRun);
+  document.getElementById("import-file").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    importCaseBundle(file).finally(() => {
+      event.target.value = "";
+    });
+  });
 
   await loadConfig();
+  await loadMe();
   await loadCases();
   await loadBenchmark();
   if (!state.cases.length) {

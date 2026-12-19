@@ -164,6 +164,14 @@ class CaseStore:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                effective_branch = branch_id
+                if effective_branch is None and run_id is not None:
+                    run_row = conn.execute(
+                        "SELECT data_json FROM runs WHERE id = ?", (run_id,)
+                    ).fetchone()
+                    if run_row is not None:
+                        run_record = RunRecord.model_validate_json(run_row["data_json"])
+                        effective_branch = run_record.branch_id
                 last = conn.execute(
                     "SELECT seq, event_hash FROM events WHERE case_id=? ORDER BY seq DESC LIMIT 1",
                     (case.id,),
@@ -174,7 +182,7 @@ class CaseStore:
                     id=new_id("evt"),
                     case_id=case.id,
                     run_id=run_id,
-                    branch_id=branch_id,
+                    branch_id=effective_branch,
                     seq=seq,
                     type=event_type,
                     actor=actor,
@@ -285,12 +293,35 @@ class CaseStore:
             expected_seq += 1
         return True
 
-    def get_map(self, case_id: str | None = None) -> ResearchMap:
+    def get_map(self, case_id: str | None = None, *, branch_id: str | None = None) -> ResearchMap:
         if case_id is None:
             case_id = self.get_case().id
+        all_events = self.list_events()
         nodes: dict[str, ResearchNode] = {}
         edges: dict[str, ResearchEdge] = {}
-        for event in self.list_events():
+        if branch_id is None:
+            selected = [event for event in all_events if event.branch_id is None]
+        else:
+            fork_event = next(
+                (
+                    event
+                    for event in reversed(all_events)
+                    if event.type is EventType.BRANCH_FORKED and event.branch_id == branch_id
+                ),
+                None,
+            )
+            if fork_event is not None:
+                raw_map = fork_event.payload.get("map")
+                if isinstance(raw_map, dict):
+                    snapshot = ResearchMap.model_validate(raw_map)
+                    nodes.update({node.id: node for node in snapshot.nodes})
+                    edges.update({edge.id: edge for edge in snapshot.edges})
+            selected = [
+                event
+                for event in all_events
+                if event.branch_id == branch_id and event.type is not EventType.BRANCH_FORKED
+            ]
+        for event in selected:
             if event.type in {EventType.NODE_ADDED, EventType.NODE_UPDATED}:
                 raw_node = event.payload.get("node")
                 if not isinstance(raw_node, dict):

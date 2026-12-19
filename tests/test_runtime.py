@@ -313,6 +313,68 @@ def test_compaction_summary_event_emitted_when_observations_exceed_window(
         assert payload["retained_observation_count"] == 12
 
 
+def test_branch_fork_isolates_map_and_merge_copies_new_nodes(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {"action": "add_hypothesis", "statement": "Main branch hypothesis"},
+            {"action": "finish", "summary": "Main done."},
+            {"action": "add_hypothesis", "statement": "Fork branch hypothesis"},
+            {"action": "finish", "summary": "Fork done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        main_run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=6, background=False
+        )
+        assert main_run.status is RunStatus.COMPLETED
+        main_map_before = service.get_map(case_id)
+        assert all(node.id != "fork" for node in main_map_before.nodes)
+
+        fork_run = service.fork_run(case_id, main_run.id)
+        assert fork_run.status is RunStatus.PAUSED
+        assert fork_run.parent_run_id == main_run.id
+        assert fork_run.branch_id is not None
+        branch_map_before = service.get_map(case_id, branch_id=fork_run.branch_id)
+        assert {node.id for node in branch_map_before.nodes} == {
+            node.id for node in main_map_before.nodes
+        }
+
+        resumed = service.resume_run(case_id, fork_run.id, background=False)
+        assert resumed.status is RunStatus.COMPLETED
+        main_map_mid = service.get_map(case_id)
+        assert {node.id for node in main_map_mid.nodes} == {
+            node.id for node in main_map_before.nodes
+        }
+        branch_map_after = service.get_map(case_id, branch_id=fork_run.branch_id)
+        assert len(branch_map_after.nodes) == len(branch_map_before.nodes) + 1
+        assert any(
+            getattr(node, "statement", "") == "Fork branch hypothesis"
+            for node in branch_map_after.nodes
+        )
+
+        store = service.manager.get_store(case_id)
+        branch_events = [e for e in store.list_events() if e.run_id == fork_run.id]
+        assert branch_events
+        assert all(event.branch_id == fork_run.branch_id for event in branch_events)
+        assert any(event.type.value == "branch_forked" for event in branch_events)
+
+        branch_report = service.build_report(case_id, branch_id=fork_run.branch_id)
+        assert branch_report["branch_id"] == fork_run.branch_id
+        merged = service.merge_run(case_id, fork_run.id)
+        assert merged["added_nodes"] == 1
+        main_map_merged = service.get_map(case_id)
+        assert len(main_map_merged.nodes) == len(main_map_mid.nodes) + 1
+        assert any(
+            getattr(node, "statement", "") == "Fork branch hypothesis"
+            for node in main_map_merged.nodes
+        )
+        assert store.verify_event_chain() is True
+        assert any(event.type.value == "branch_merged" for event in store.list_events())
+        with pytest.raises(ValueError, match="not a branch"):
+            service.merge_run(case_id, main_run.id)
+
+
 def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [

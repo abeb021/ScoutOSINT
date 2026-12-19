@@ -22,12 +22,13 @@ from .pdf import render_text_pdf
 
 
 class ReportBuilder:
-    def __init__(self, store: CaseStore) -> None:
+    def __init__(self, store: CaseStore, *, branch_id: str | None = None) -> None:
         self.store = store
+        self.branch_id = branch_id
 
     def build(self, *, report_id: str | None = None) -> dict[str, Any]:
         case = self.store.get_case()
-        research_map = self.store.get_map(case.id)
+        research_map = self.store.get_map(case.id, branch_id=self.branch_id)
         evidence = {item.id: item for item in self.store.list_evidence()}
         confirmed: list[dict[str, Any]] = []
         needs_review: list[dict[str, Any]] = []
@@ -123,6 +124,7 @@ class ReportBuilder:
         return {
             "id": report_id or new_id("report"),
             "case": case.model_dump(mode="json"),
+            "branch_id": self.branch_id,
             "generated_at": utc_now().isoformat(),
             "summary": {
                 "confirmed_findings": len(confirmed),

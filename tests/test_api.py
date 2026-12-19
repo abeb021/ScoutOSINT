@@ -419,6 +419,71 @@ def test_api_team_roles_and_operator_audit(tmp_path: Path) -> None:
         assert any(member["id"] == "owner" for member in team.json()["members"])
 
 
+def test_api_fork_and_merge_branch(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {"action": "add_hypothesis", "statement": "API main hypothesis"},
+            {"action": "finish", "summary": "Main done."},
+            {"action": "add_hypothesis", "statement": "API branch hypothesis"},
+            {"action": "finish", "summary": "Branch done."},
+        ]
+    )
+    with make_client(tmp_path, provider=provider) as client:
+        case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        case_id = case["id"]
+        main_start = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 6},
+        )
+        main_run = wait_for_run(client, case_id, main_start.json()["id"])
+        assert main_run["status"] == "completed"
+        main_nodes_before = len(
+            client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()["nodes"]
+        )
+
+        fork = client.post(
+            f"/api/cases/{case_id}/runs/{main_run['id']}/fork",
+            headers=HEADERS,
+            json={},
+        )
+        assert fork.status_code == 200
+        fork_run = fork.json()
+        assert fork_run["status"] == "paused"
+        assert fork_run["branch_id"]
+        assert fork_run["parent_run_id"] == main_run["id"]
+        branch_map_before = client.get(
+            f"/api/cases/{case_id}/map?branch_id={fork_run['branch_id']}",
+            headers=HEADERS,
+        ).json()
+        assert len(branch_map_before["nodes"]) == main_nodes_before
+
+        resumed = client.post(f"/api/cases/{case_id}/runs/{fork_run['id']}/resume", headers=HEADERS)
+        assert resumed.status_code == 200
+        fork_done = wait_for_run(client, case_id, fork_run["id"])
+        assert fork_done["status"] == "completed"
+
+        main_map_mid = client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()
+        assert len(main_map_mid["nodes"]) == main_nodes_before
+        branch_map_after = client.get(
+            f"/api/cases/{case_id}/map?branch_id={fork_run['branch_id']}",
+            headers=HEADERS,
+        ).json()
+        assert len(branch_map_after["nodes"]) == main_nodes_before + 1
+        branch_report = client.get(
+            f"/api/cases/{case_id}/report?branch_id={fork_run['branch_id']}",
+            headers=HEADERS,
+        )
+        assert branch_report.status_code == 200
+        assert branch_report.json()["branch_id"] == fork_run["branch_id"]
+
+        merged = client.post(f"/api/cases/{case_id}/runs/{fork_run['id']}/merge", headers=HEADERS)
+        assert merged.status_code == 200
+        assert merged.json()["added_nodes"] == 1
+        main_map_after = client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()
+        assert len(main_map_after["nodes"]) == main_nodes_before + 1
+
+
 def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         missing = client.get("/api/cases/case_missing", headers=HEADERS)

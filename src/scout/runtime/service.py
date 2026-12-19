@@ -158,8 +158,8 @@ class ScoutService:
     def get_case(self, case_id: str) -> CaseRecord:
         return self.manager.get_store(case_id).get_case()
 
-    def get_map(self, case_id: str) -> ResearchMap:
-        return self.manager.get_store(case_id).get_map(case_id)
+    def get_map(self, case_id: str, *, branch_id: str | None = None) -> ResearchMap:
+        return self.manager.get_store(case_id).get_map(case_id, branch_id=branch_id)
 
     def list_evidence_details(self, case_id: str) -> list[dict[str, Any]]:
         store = self.manager.get_store(case_id)
@@ -520,12 +520,144 @@ class ScoutService:
         )
         return run
 
+    def fork_run(
+        self,
+        case_id: str,
+        parent_run_id: str,
+        *,
+        mode: AutonomyMode | None = None,
+        playbook: str | None = None,
+        max_steps: int | None = None,
+    ) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        parent = self.get_run(case_id, parent_run_id)
+        parent_map = store.get_map(case_id, branch_id=parent.branch_id)
+        branch_id = new_id("branch")
+        run = RunRecord(
+            id=new_id("run"),
+            case_id=case_id,
+            playbook=playbook or parent.playbook,
+            mode=mode or parent.mode,
+            status=RunStatus.PAUSED,
+            max_steps=max_steps or parent.max_steps,
+            rules=parent.rules,
+            parent_run_id=parent.id,
+            branch_id=branch_id,
+            provider_name=self.provider.name,
+            model_name=self.provider.model,
+        )
+        store.save_run(run)
+        store.append_event(
+            EventType.BRANCH_FORKED,
+            Actor.ANALYST,
+            {
+                "branch_id": branch_id,
+                "parent_run_id": parent.id,
+                "parent_branch_id": parent.branch_id,
+                "map": parent_map.model_dump(mode="json"),
+            },
+            run_id=run.id,
+            branch_id=branch_id,
+        )
+        self.diagnostics.log(
+            "info",
+            "run_forked",
+            case_id=case_id,
+            parent_run_id=parent.id,
+            run_id=run.id,
+            branch_id=branch_id,
+        )
+        return run
+
+    def merge_run(self, case_id: str, branch_run_id: str) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        branch_run = self.get_run(case_id, branch_run_id)
+        if branch_run.branch_id is None:
+            raise ValueError("run is not a branch run")
+        branch_map = store.get_map(case_id, branch_id=branch_run.branch_id)
+        main_map = store.get_map(case_id)
+        main_nodes = {node.id: node for node in main_map.nodes}
+        main_edges = {edge.id: edge for edge in main_map.edges}
+        added_nodes = 0
+        updated_nodes = 0
+        added_edges = 0
+        updated_edges = 0
+        for node in branch_map.nodes:
+            existing = main_nodes.get(node.id)
+            node_data = node.model_dump(mode="json")
+            if existing is None:
+                store.append_event(
+                    EventType.NODE_ADDED,
+                    Actor.ANALYST,
+                    {
+                        "node": node_data,
+                        "source_branch_id": branch_run.branch_id,
+                    },
+                )
+                added_nodes += 1
+            elif existing.model_dump(mode="json") != node_data:
+                store.append_event(
+                    EventType.NODE_UPDATED,
+                    Actor.ANALYST,
+                    {
+                        "node": node_data,
+                        "source_branch_id": branch_run.branch_id,
+                    },
+                )
+                updated_nodes += 1
+        for edge in branch_map.edges:
+            existing_edge = main_edges.get(edge.id)
+            edge_data = edge.model_dump(mode="json")
+            if existing_edge is None:
+                store.append_event(
+                    EventType.EDGE_ADDED,
+                    Actor.ANALYST,
+                    {
+                        "edge": edge_data,
+                        "source_branch_id": branch_run.branch_id,
+                    },
+                )
+                added_edges += 1
+            elif existing_edge.model_dump(mode="json") != edge_data:
+                store.append_event(
+                    EventType.EDGE_ADDED,
+                    Actor.ANALYST,
+                    {
+                        "edge": edge_data,
+                        "source_branch_id": branch_run.branch_id,
+                    },
+                )
+                updated_edges += 1
+        summary: dict[str, Any] = {
+            "branch_run_id": branch_run.id,
+            "branch_id": branch_run.branch_id,
+            "parent_run_id": branch_run.parent_run_id,
+            "added_nodes": added_nodes,
+            "updated_nodes": updated_nodes,
+            "added_edges": added_edges,
+            "updated_edges": updated_edges,
+        }
+        store.append_event(EventType.BRANCH_MERGED, Actor.ANALYST, summary)
+        self.diagnostics.log(
+            "info",
+            "run_merged",
+            case_id=case_id,
+            branch_run_id=branch_run.id,
+            branch_id=branch_run.branch_id,
+            added_nodes=added_nodes,
+            updated_nodes=updated_nodes,
+        )
+        return {
+            **summary,
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
     def replay_run(self, case_id: str, run_id: str) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
         run = self.get_run(case_id, run_id)
         replay = store.replay_run(run_id)
         replay["run"] = run.model_dump(mode="json")
-        replay["map"] = store.get_map(case_id).model_dump(mode="json")
+        replay["map"] = store.get_map(case_id, branch_id=run.branch_id).model_dump(mode="json")
         return replay
 
     def diff_runs(self, case_id: str, run_a: str, run_b: str) -> dict[str, Any]:
@@ -633,9 +765,15 @@ class ScoutService:
 
     # ------------------------------------------------------------------ report
 
-    def build_report(self, case_id: str, *, record_event: bool = False) -> dict[str, Any]:
+    def build_report(
+        self,
+        case_id: str,
+        *,
+        record_event: bool = False,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
-        builder = ReportBuilder(store)
+        builder = ReportBuilder(store, branch_id=branch_id)
         report = builder.build()
         if record_event:
             store.append_event(

@@ -20,6 +20,7 @@ from .models import (
     ApprovalResolveRequest,
     CaseCreateRequest,
     DecisionRequest,
+    ForkRunRequest,
     RunCreateRequest,
     SteerRequest,
     TeamMemberCreate,
@@ -253,8 +254,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         return current_service(request).get_case(case_id).model_dump(mode="json")
 
     @app.get("/api/cases/{case_id}/map", dependencies=[Depends(require_token)])
-    def get_map(case_id: str, request: Request) -> dict[str, Any]:
-        return current_service(request).get_map(case_id).model_dump(mode="json")
+    def get_map(
+        case_id: str,
+        request: Request,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
+        return (
+            current_service(request).get_map(case_id, branch_id=branch_id).model_dump(mode="json")
+        )
 
     @app.get("/api/cases/{case_id}/diagnostics", dependencies=[Depends(require_token)])
     def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:
@@ -356,6 +363,35 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             .model_dump(mode="json")
         )
 
+    @app.post("/api/cases/{case_id}/runs/{run_id}/fork")
+    def fork_run(
+        case_id: str,
+        run_id: str,
+        body: ForkRunRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return (
+            current_service(request)
+            .fork_run(
+                case_id,
+                run_id,
+                mode=body.mode,
+                playbook=body.playbook,
+                max_steps=body.max_steps,
+            )
+            .model_dump(mode="json")
+        )
+
+    @app.post("/api/cases/{case_id}/runs/{run_id}/merge")
+    def merge_run(
+        case_id: str,
+        run_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).merge_run(case_id, run_id)
+
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/replay",
         dependencies=[Depends(require_token)],
@@ -430,8 +466,9 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         case_id: str,
         request: Request,
         format: str = "json",
+        branch_id: str | None = None,
     ) -> Response:
-        report = current_service(request).build_report(case_id)
+        report = current_service(request).build_report(case_id, branch_id=branch_id)
         if format == "markdown" or format == "md":
             return PlainTextResponse(
                 ReportBuilder.to_markdown(report), media_type="text/markdown; charset=utf-8"

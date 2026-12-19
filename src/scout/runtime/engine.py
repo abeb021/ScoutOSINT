@@ -63,6 +63,7 @@ class RunEngine:
             raise KeyError(f"run not found: {run_id}")
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
             return run
+        self.reporter = ReportBuilder(self.store, branch_id=run.branch_id)
         try:
             playbook = load_playbook(run.playbook)
         except (KeyError, ValueError) as exc:
@@ -133,7 +134,7 @@ class RunEngine:
                         stop_reason="max_steps",
                     )
 
-                research_map = self.store.get_map(self.case.id)
+                research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
                 manifests = self.gateway.list_manifests()
                 state = self._build_state(
                     research_map=research_map,
@@ -543,7 +544,7 @@ class RunEngine:
         raw_ids = action.get("evidence_ids")
         evidence_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
         rationale = str(action.get("rationale") or "")
-        verification_error = self._verify_finding_evidence(evidence_ids)
+        verification_error = self._verify_finding_evidence(evidence_ids, run)
         if not claim or verification_error is not None:
             reason = verification_error or "claim is empty"
             gap = GapNode(
@@ -629,10 +630,10 @@ class RunEngine:
             }
         )
 
-    def _verify_finding_evidence(self, evidence_ids: list[str]) -> str | None:
+    def _verify_finding_evidence(self, evidence_ids: list[str], run: RunRecord) -> str | None:
         if not evidence_ids:
             return "no evidence ids supplied"
-        research_map = self.store.get_map(self.case.id)
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
         nodes_by_id = {node.id: node for node in research_map.nodes}
         for evidence_id in evidence_ids:
             node = nodes_by_id.get(evidence_id)

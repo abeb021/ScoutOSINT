@@ -22,6 +22,7 @@
       <span class="badge badge-green">● LOCAL ONLY</span>
       <span class="badge">NO TELEMETRY</span>
       <span class="badge" id="provider-badge">provider: …</span>
+      <span class="badge" id="actor-badge">role: …</span>
       <button class="btn btn-ghost btn-sm" id="open-config-btn">System</button>
     </div>
   </header>
@@ -30,7 +31,13 @@
     <aside class="sidebar">
       <div class="sidebar-head">
         <span class="eyebrow">CASES</span>
-        <button class="btn btn-primary btn-sm" id="new-case-btn">+ New case</button>
+        <div class="row gap-sm">
+          <label class="btn btn-ghost btn-sm import-btn">
+            Import
+            <input type="file" id="import-file" accept=".zip,application/zip" hidden>
+          </label>
+          <button class="btn btn-primary btn-sm" id="new-case-btn">+ New case</button>
+        </div>
       </div>
       <div id="case-list" class="case-list"></div>
       <div class="sidebar-foot">
@@ -101,6 +108,7 @@
           <button class="tab" data-tab="runs">Runs &amp; replay <span class="count" id="tab-count-runs">0</span></button>
           <button class="tab" data-tab="report">Report</button>
           <button class="tab" data-tab="benchmark">Benchmark</button>
+          <button class="tab" data-tab="team">Team <span class="count" id="tab-count-team">0</span></button>
         </nav>
 
         <section id="tab-map" class="tab-panel card">
@@ -109,7 +117,16 @@
               <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
               <h2>Research map</h2>
             </div>
-            <div class="muted small" id="map-stats">—</div>
+            <div class="row wrap gap-sm">
+              <div class="view-switch" id="map-views">
+                <button class="view-btn active" data-map-view="board">Board</button>
+                <button class="view-btn" data-map-view="graph">Entity graph</button>
+                <button class="view-btn" data-map-view="timeline">Timeline</button>
+                <button class="view-btn" data-map-view="questions">Open questions</button>
+                <button class="view-btn" data-map-view="evidence">Evidence table</button>
+              </div>
+              <div class="muted small" id="map-stats">—</div>
+            </div>
           </div>
           <div id="map-board" class="map-board"></div>
           <div class="split-grid">
@@ -172,6 +189,10 @@
             </div>
             <div class="muted small">append-only · hash-chained events</div>
           </div>
+          <div class="steer-row">
+            <input id="steer-note" placeholder="Steer an active run with an analyst note…">
+            <button class="btn btn-ghost btn-sm" id="steer-btn">Send steer</button>
+          </div>
           <div id="run-list" class="run-list"></div>
           <div id="replay-panel" class="replay-panel hidden">
             <div class="panel-head">
@@ -198,6 +219,7 @@
               <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
               <button class="btn btn-ghost btn-sm" data-download-report="markdown">Markdown</button>
               <button class="btn btn-ghost btn-sm" data-download-report="html">HTML</button>
+              <button class="btn btn-ghost btn-sm" data-download-report="pdf">PDF</button>
             </div>
           </div>
           <div id="report-body"></div>
@@ -212,6 +234,17 @@
             <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
           </div>
           <div id="benchmark-body"><div class="muted">Loading…</div></div>
+        </section>
+
+        <section id="tab-team" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">LOCAL TEAM · ROLES · TOKENS</div>
+              <h2>Team &amp; access control</h2>
+            </div>
+            <div class="muted small">hashed local tokens · no hosted accounts</div>
+          </div>
+          <div id="team-body"><div class="muted">Loading team…</div></div>
         </section>
       </section>
     </main>

@@ -48,3 +48,9 @@ class TeamMemberCreate(ScoutModel):
 
 class TeamMemberUpdate(ScoutModel):
     role: Role
+
+
+class ForkRunRequest(ScoutModel):
+    mode: AutonomyMode | None = None
+    playbook: NonEmptyStr | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)

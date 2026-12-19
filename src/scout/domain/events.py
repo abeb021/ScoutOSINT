@@ -17,6 +17,8 @@ class EventType(StrEnum):
     RUN_RESUMED = "run_resumed"
     RUN_CANCELLED = "run_cancelled"
     RUN_STEERED = "run_steered"
+    BRANCH_FORKED = "branch_forked"
+    BRANCH_MERGED = "branch_merged"
     PLAN_UPDATED = "plan_updated"
     MODEL_TURN = "model_turn"
     CONTEXT_COMPACTED = "context_compacted"

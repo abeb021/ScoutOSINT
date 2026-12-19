@@ -28,6 +28,8 @@ class RunRecord(ScoutModel):
     max_steps: int = Field(default=12, ge=1, le=100)
     rules: list[ToolPolicyRule] = Field(default_factory=list)
     checkpoint: dict[str, JsonValue] = Field(default_factory=dict)
+    parent_run_id: NonEmptyStr | None = None
+    branch_id: NonEmptyStr | None = None
     provider_name: str | None = None
     model_name: str | None = None
     error: str | None = None
