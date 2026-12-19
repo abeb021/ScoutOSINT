@@ -58,7 +58,7 @@ function renderHeader() {
 
 // ------------------------------------------------------------------ chat session UI
 
-const PRIMARY_ARTIFACT_TABS = ["dossier", "map", "evidence", "review", "runs", "report"];
+const PRIMARY_ARTIFACT_TABS = ["dossier", "map", "diagram", "evidence", "review", "runs", "report"];
 const SECONDARY_ARTIFACT_TABS = ["benchmark", "team"];
 const ALL_ARTIFACT_TABS = [...PRIMARY_ARTIFACT_TABS, ...SECONDARY_ARTIFACT_TABS];
 
@@ -132,6 +132,7 @@ function artifactAvailability() {
   return {
     dossier: dossierHasContent(state.dossier) || evidence.length > 0,
     map: Boolean(map) && (nodes.length > 1 || edges.length > 0),
+    diagram: Boolean(map) && (nodes.length > 1 || edges.length > 0),
     evidence: evidence.length > 0,
     review: approvals.length > 0 || hasFindingNode || candidates.length > 0 || hasSameAsEdge,
     runs: runs.length > 0,
@@ -244,6 +245,7 @@ function renderCaseData() {
   renderHeader();
   renderChat();
   renderMap();
+  if (typeof renderDiagram === "function") renderDiagram();
   renderEvidenceList();
   if (state.selectedEvidenceDetail && state.selectedEvidenceId) renderEvidenceDetail();
   renderReview();
@@ -258,6 +260,11 @@ function renderCaseData() {
 function updateCounts() {
   const map = state.map || { nodes: [] };
   document.getElementById("tab-count-map").textContent = map.nodes.length;
+  const diagramCount = document.getElementById("tab-count-diagram");
+  if (diagramCount) {
+    const summary = state.diagram && typeof state.diagram.summary === "object" ? state.diagram.summary : {};
+    diagramCount.textContent = summary.entities || 0;
+  }
   document.getElementById("tab-count-evidence").textContent = state.evidence.length;
   const pendingApprovals = state.approvals.filter((a) => a.status === "pending").length;
   const reviewFindings = map.nodes.filter((n) => n.kind === "finding" && !["confirmed", "rejected"].includes(n.status)).length;
@@ -329,6 +336,7 @@ async function selectCase(caseId) {
   state.identityCandidates = [];
   state.report = null;
   state.dossier = null;
+  state.diagram = null;
   state.dossierLoading = false;
   state.chatEvents = [];
   state.chatSignature = "";
@@ -382,7 +390,7 @@ async function refreshCaseData(silent = false) {
   const caseId = state.activeCaseId;
   if (!caseId) return;
   try {
-    const [activeCase, map, evidence, approvals, runs, identityResult, dossier, events] = await Promise.all([
+    const [activeCase, map, evidence, approvals, runs, identityResult, dossier, diagram, events] = await Promise.all([
       api(`/api/cases/${caseId}`),
       api(`/api/cases/${caseId}/map`),
       api(`/api/cases/${caseId}/evidence`),
@@ -390,6 +398,7 @@ async function refreshCaseData(silent = false) {
       api(`/api/cases/${caseId}/runs`),
       api(`/api/cases/${caseId}/identity/candidates`).catch(() => ({ candidates: [] })),
       api(`/api/cases/${caseId}/dossier`).catch(() => null),
+      api(`/api/cases/${caseId}/diagram`).catch(() => null),
       api(`/api/cases/${caseId}/events`).catch(() => []),
     ]);
     if (state.activeCaseId !== caseId) return;
@@ -401,6 +410,7 @@ async function refreshCaseData(silent = false) {
     state.runs = runs;
     state.identityCandidates = (identityResult && identityResult.candidates) || [];
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
+    state.diagram = diagram && typeof diagram === "object" ? diagram : null;
     state.chatEvents = Array.isArray(events) ? events : (events && Array.isArray(events.events) ? events.events : []);
     if (state.selectedEvidenceId && !evidence.some((item) => item.id === state.selectedEvidenceId)) {
       state.selectedEvidenceId = null;
@@ -461,6 +471,7 @@ function switchTab(tab) {
     renderDossier();
     if (state.activeCaseId && !state.dossier && !state.dossierLoading) loadDossier(true);
   }
+  if (tab === "diagram" && typeof renderDiagram === "function") renderDiagram();
   if (tab === "report") loadReport(false);
   if (tab === "benchmark") loadBenchmark();
   if (tab === "team") loadTeam();

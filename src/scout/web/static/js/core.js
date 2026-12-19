@@ -20,6 +20,7 @@ const state = {
   benchmarkSuite: "hermetic",
   identityCandidates: [],
   dossier: null,
+  diagram: null,
   dossierLoading: false,
   mcpConfig: null,
   mcpEditingId: null,

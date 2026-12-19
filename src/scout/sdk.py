@@ -261,6 +261,74 @@ class ScoutClient:
             self._request("GET", f"/api/cases/{case_id}/dossier", params=params),
         )
 
+    def get_dossier_markdown(self, case_id: str, *, branch_id: str | None = None) -> str:
+        params: dict[str, Any] = {"format": "markdown"}
+        if branch_id:
+            params["branch_id"] = branch_id
+        return cast(
+            str,
+            self._request("GET", f"/api/cases/{case_id}/dossier", params=params),
+        )
+
+    def add_entity(
+        self,
+        case_id: str,
+        *,
+        name: str,
+        entity_type: str = "other",
+        identifiers: list[str] | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "name": name,
+            "entity_type": entity_type,
+            "identifiers": identifiers or [],
+        }
+        if notes is not None:
+            body["notes"] = notes
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/entities", json_body=body),
+        )
+
+    def add_relationship(
+        self,
+        case_id: str,
+        *,
+        source_id: str,
+        target_id: str,
+        kind: str,
+        note: str | None = None,
+        evidence_ids: list[str] | None = None,
+        confidence: float | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "source_id": source_id,
+            "target_id": target_id,
+            "kind": kind,
+            "evidence_ids": evidence_ids or [],
+        }
+        if note is not None:
+            body["note"] = note
+        if confidence is not None:
+            body["confidence"] = confidence
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/relationships", json_body=body),
+        )
+
+    def get_diagram(
+        self,
+        case_id: str,
+        *,
+        format: str = "json",
+        branch_id: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {"format": format}
+        if branch_id:
+            params["branch_id"] = branch_id
+        return self._request("GET", f"/api/cases/{case_id}/diagram", params=params)
+
     def case_diagnostics(self, case_id: str) -> dict[str, Any]:
         return cast(
             dict[str, Any],

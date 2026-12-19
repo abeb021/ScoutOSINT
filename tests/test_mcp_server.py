@@ -62,5 +62,39 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         assert isinstance(report.parsed_json, dict)
         assert "## Confirmed findings" in report.parsed_json["content"]
 
+        dossier = gateway.call_tool(
+            "scout.scout_get_dossier", {"case_id": case_id, "format": "markdown"}
+        )
+        assert isinstance(dossier.parsed_json, dict)
+        assert "# Dossier" in dossier.parsed_json["content"]
+
+        entity_a = gateway.call_tool(
+            "scout.scout_add_entity",
+            {"case_id": case_id, "name": "Demo Person", "entity_type": "person"},
+        )
+        entity_b = gateway.call_tool(
+            "scout.scout_add_entity",
+            {"case_id": case_id, "name": "demo.example", "entity_type": "domain"},
+        )
+        assert isinstance(entity_a.parsed_json, dict)
+        assert isinstance(entity_b.parsed_json, dict)
+        relation = gateway.call_tool(
+            "scout.scout_add_relationship",
+            {
+                "case_id": case_id,
+                "source_id": entity_a.parsed_json["node"]["id"],
+                "target_id": entity_b.parsed_json["node"]["id"],
+                "kind": "uses",
+                "note": "MCP relationship",
+            },
+        )
+        assert isinstance(relation.parsed_json, dict)
+        assert relation.parsed_json["edge"]["kind"] == "uses"
+        diagram = gateway.call_tool(
+            "scout.scout_get_diagram", {"case_id": case_id, "format": "mermaid"}
+        )
+        assert isinstance(diagram.parsed_json, dict)
+        assert "flowchart LR" in diagram.parsed_json["content"]
+
         with pytest.raises(ToolGatewayError, match="case_missing"):
             gateway.call_tool("scout.scout_get_case", {"case_id": "case_missing"})

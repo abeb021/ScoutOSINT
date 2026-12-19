@@ -643,6 +643,26 @@ def build_dossier(
         }
         for node in entities_nodes
     ]
+    entity_ids = {node.id for node in entities_nodes}
+    entity_names = {node.id: node.name for node in entities_nodes}
+    relationships = [
+        {
+            "id": edge.id,
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "source_name": entity_names.get(edge.source_id, edge.source_id),
+            "target_name": entity_names.get(edge.target_id, edge.target_id),
+            "kind": edge.kind.value,
+            "label": edge.kind.value.replace("_", " "),
+            "status": edge.same_as_status.value if edge.same_as_status is not None else None,
+            "confidence": edge.confidence,
+            "note": edge.note,
+            "evidence_ids": list(edge.evidence_ids),
+        }
+        for edge in research_map.edges
+        if edge.kind is EdgeKind.SAME_AS
+        or (edge.source_id in entity_ids and edge.target_id in entity_ids)
+    ]
     profiles = _extract_profiles(evidence, parsed_contents, case)
     queries = _extract_queries(events)
     sources, source_index = _build_sources(evidence, parsed_contents, raw_texts)
@@ -658,7 +678,6 @@ def build_dossier(
         for node in research_map.nodes
         if isinstance(node, GapNode)
     ]
-    entity_names = {node.id: node.name for node in entities_nodes}
     identities = [
         {
             "id": edge.id,
@@ -719,6 +738,7 @@ def build_dossier(
         "sources": sources,
         "gaps": gaps,
         "identities": identities,
+        "relationships": relationships,
         "navigation": navigation,
     }
 
@@ -754,6 +774,26 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
         lines += ["## Summary", ""]
         for key, value in summary.items():
             lines.append(f"- **{str(key).replace('_', ' ')}:** {value}")
+        lines.append("")
+
+    relationships = [
+        item for item in (dossier.get("relationships") or []) if isinstance(item, dict)
+    ]
+    if relationships:
+        lines += ["## Relationships", ""]
+        for edge in relationships:
+            line = (
+                f"- **{edge.get('source_name', edge.get('source_id', ''))}** → "
+                f"**{edge.get('target_name', edge.get('target_id', ''))}** — "
+                f"`{edge.get('kind', 'related')}`"
+            )
+            if edge.get("status"):
+                line += f" ({edge['status']})"
+            if edge.get("note"):
+                line += f" — {edge['note']}"
+            if edge.get("evidence_ids"):
+                line += " — evidence: " + ", ".join(f"`{item}`" for item in edge["evidence_ids"])
+            lines.append(line)
         lines.append("")
 
     profiles = dossier.get("profiles") or []

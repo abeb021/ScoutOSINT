@@ -608,6 +608,7 @@ function resetToNewChat() {
   state.runs = [];
   state.report = null;
   state.dossier = null;
+  state.diagram = null;
   state.identityCandidates = [];
   state.chatEvents = [];
   state.chatSignature = "";

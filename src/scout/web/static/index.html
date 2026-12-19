@@ -32,6 +32,7 @@
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.2 7 10 4-1.8 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5.5a3 3 0 0 1 0 5.8M18 20a6 6 0 0 0-3-5.2"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="8" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="m8 6.3 8 1.4M7.2 7.8l3.7 8.2M16.7 9.8l-3.6 6.4"/></symbol>
   </svg>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
@@ -172,6 +173,7 @@
               <nav class="tabs" id="tabs" role="tablist" aria-label="Artifacts">
                 <button class="tab hidden" data-tab="dossier" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Dossier <span class="count" id="tab-count-dossier">0</span></button>
                 <button class="tab hidden" data-tab="map" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map"></use></svg> Map <span class="count" id="tab-count-map">0</span></button>
+                <button class="tab hidden" data-tab="diagram" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-network"></use></svg> Link chart <span class="count" id="tab-count-diagram">0</span></button>
                 <button class="tab hidden" data-tab="evidence" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-evidence"></use></svg> Evidence <span class="count" id="tab-count-evidence">0</span></button>
                 <button class="tab hidden" data-tab="review" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg> Review <span class="count" id="tab-count-review">0</span></button>
                 <button class="tab hidden" data-tab="runs" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-history"></use></svg> Runs <span class="count" id="tab-count-runs">0</span></button>
@@ -186,9 +188,32 @@
                       <h2>Dossier</h2>
                       <p class="hint">A human-readable view of the subject, public accounts, linked findings, sources and open questions — every claim points back to retained evidence.</p>
                     </div>
-                    <div class="dossier-generated muted small" id="dossier-generated"></div>
+                    <div class="row wrap gap-sm">
+                      <button class="btn btn-ghost btn-sm" id="dossier-copy-ai-btn" type="button" title="Copy AI-friendly Markdown dossier">Copy AI brief</button>
+                      <div class="dossier-generated muted small" id="dossier-generated"></div>
+                    </div>
                   </div>
                   <div id="dossier-body"></div>
+                </section>
+
+                <section id="tab-diagram" class="tab-panel card hidden">
+                  <div class="panel-head">
+                    <div>
+                      <div class="eyebrow accent">DETECTIVE LINK CHART</div>
+                      <h2>Relationship graph</h2>
+                      <p class="hint">Build an evidence-linked relationship graph: add entities, connect them with typed relationships, inspect evidence, and export SVG / Mermaid / AI-ready Markdown.</p>
+                    </div>
+                    <div class="row wrap gap-sm diagram-toolbar">
+                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">+ Entity</button>
+                      <button class="btn btn-primary btn-sm" id="diagram-add-relationship-btn" type="button">+ Relationship</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-copy-ai-btn" type="button">Copy AI brief</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-svg-btn" type="button">SVG</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-mermaid-btn" type="button">Mermaid</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-json-btn" type="button">JSON</button>
+                    </div>
+                  </div>
+                  <div id="diagram-stats" class="muted small"></div>
+                  <div id="diagram-body"></div>
                 </section>
 
                 <section id="tab-map" class="tab-panel card hidden">
@@ -300,6 +325,7 @@
                     </div>
                     <div class="row gap-sm wrap">
                       <button class="btn btn-ghost btn-sm" id="refresh-report-btn">Refresh</button>
+                      <button class="btn btn-ghost btn-sm" id="report-copy-ai-btn" type="button">Copy for AI</button>
                       <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report event</button>
                       <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
                       <button class="btn btn-ghost btn-sm" data-download-report="markdown">Markdown</button>
@@ -360,6 +386,7 @@
   <script src="/static/js/markdown.js"></script>
   <script src="/static/js/chat.js"></script>
   <script src="/static/js/map.js"></script>
+  <script src="/static/js/diagram.js"></script>
   <script src="/static/js/evidence.js"></script>
   <script src="/static/js/review.js"></script>
   <script src="/static/js/runs.js"></script>

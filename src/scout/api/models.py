@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
+from ..domain.research_map import EdgeKind, EntityType
 from ..providers.profiles import ProviderProfile
 from ..store.models import RunBudget
 from ..team import Role
@@ -104,3 +105,20 @@ class AttachmentAnalyzeRequest(ScoutModel):
     sandbox: Literal["static", "auto", "docker", "bubblewrap"] = "static"
     command: list[NonEmptyStr] | None = None
     timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
+
+
+class EntityCreateRequest(ScoutModel):
+    name: NonEmptyStr
+    entity_type: EntityType = EntityType.OTHER
+    identifiers: list[NonEmptyStr] = Field(default_factory=list)
+    notes: str | None = None
+    attributes: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class RelationshipCreateRequest(ScoutModel):
+    source_id: NonEmptyStr
+    target_id: NonEmptyStr
+    kind: EdgeKind
+    note: str | None = None
+    evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)

@@ -1,5 +1,6 @@
 async function init() {
   initResizableLayout();
+  initDiagramControls();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
   const artifactsToggle = document.getElementById("artifacts-toggle-btn");

@@ -26,8 +26,11 @@ from ..domain.case import CaseRecord
 from ..domain.events import EventType
 from ..domain.policy import AutonomyMode, ToolPolicyRule
 from ..domain.research_map import (
+    RELATIONSHIP_EDGE_KINDS,
     EdgeKind,
     EntityNode,
+    EntityType,
+    EvidenceNode,
     FindingNode,
     FindingStatus,
     ResearchEdge,
@@ -56,6 +59,7 @@ from ..tools.gateway import (
     MCPServerConfig,
     ToolGatewayError,
 )
+from .diagram import build_link_chart as build_link_chart_data
 from .engine import RunEngine
 from .playbooks import list_playbooks, load_playbook
 from .redaction import Redactor
@@ -1408,6 +1412,150 @@ class ScoutService:
             "edge": updated.model_dump(mode="json"),
             "map": store.get_map(case_id).model_dump(mode="json"),
         }
+
+    # ------------------------------------------------------------ link chart
+
+    def add_entity(
+        self,
+        case_id: str,
+        *,
+        name: str,
+        entity_type: str | EntityType = EntityType.OTHER,
+        identifiers: list[str] | None = None,
+        notes: str | None = None,
+        attributes: dict[str, JsonValue] | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise ValueError("entity name must not be empty")
+        try:
+            parsed_type = (
+                entity_type if isinstance(entity_type, EntityType) else EntityType(str(entity_type))
+            )
+        except ValueError as exc:
+            raise ValueError(f"unknown entity_type: {entity_type}") from exc
+        clean_identifiers: list[str] = []
+        for item in identifiers or []:
+            value = str(item).strip()
+            if value and value not in clean_identifiers:
+                clean_identifiers.append(value)
+        node = EntityNode(
+            id=new_id("ent"),
+            case_id=case_id,
+            created_by=Actor.ANALYST,
+            kind="entity",
+            entity_type=parsed_type,
+            name=cleaned_name,
+            identifiers=clean_identifiers,
+            attributes=dict(attributes or {}),
+            notes=notes.strip() if isinstance(notes, str) and notes.strip() else None,
+        )
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.ANALYST,
+            {
+                "node": node.model_dump(mode="json"),
+                "operator": operator or "analyst",
+                "origin": "link_chart",
+            },
+        )
+        self.diagnostics.log(
+            "info",
+            "link_chart_entity_added",
+            case_id=case_id,
+            entity_id=node.id,
+            entity_type=parsed_type.value,
+        )
+        return {
+            "node": node.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    def add_relationship(
+        self,
+        case_id: str,
+        *,
+        source_id: str,
+        target_id: str,
+        kind: str | EdgeKind,
+        note: str | None = None,
+        evidence_ids: list[str] | None = None,
+        confidence: float | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        if source_id not in nodes_by_id:
+            raise KeyError(f"source node not found: {source_id}")
+        if target_id not in nodes_by_id:
+            raise KeyError(f"target node not found: {target_id}")
+        if source_id == target_id:
+            raise ValueError("cannot relate a node to itself")
+        try:
+            parsed_kind = kind if isinstance(kind, EdgeKind) else EdgeKind(str(kind))
+        except ValueError as exc:
+            raise ValueError(f"unknown relationship kind: {kind}") from exc
+        if parsed_kind not in RELATIONSHIP_EDGE_KINDS:
+            raise ValueError(f"edge kind {parsed_kind.value!r} is not a relationship kind")
+        clean_evidence: list[str] = []
+        for item in evidence_ids or []:
+            evidence_id = str(item).strip()
+            if not evidence_id or evidence_id in clean_evidence:
+                continue
+            node = nodes_by_id.get(evidence_id)
+            if not isinstance(node, EvidenceNode):
+                raise ValueError(f"evidence node not found: {evidence_id}")
+            clean_evidence.append(evidence_id)
+        same_as_status = SameAsStatus.CANDIDATE if parsed_kind is EdgeKind.SAME_AS else None
+        edge = ResearchEdge(
+            id=new_id("edge"),
+            case_id=case_id,
+            created_by=Actor.ANALYST,
+            kind=parsed_kind,
+            source_id=source_id,
+            target_id=target_id,
+            note=note.strip() if isinstance(note, str) and note.strip() else None,
+            same_as_status=same_as_status,
+            confidence=confidence,
+            evidence_ids=clean_evidence,
+        )
+        store.append_event(
+            EventType.EDGE_ADDED,
+            Actor.ANALYST,
+            {
+                "edge": edge.model_dump(mode="json"),
+                "operator": operator or "analyst",
+                "origin": "link_chart",
+            },
+        )
+        self.diagnostics.log(
+            "info",
+            "link_chart_relationship_added",
+            case_id=case_id,
+            edge_id=edge.id,
+            kind=parsed_kind.value,
+            source_id=source_id,
+            target_id=target_id,
+        )
+        return {
+            "edge": edge.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    def build_link_chart(
+        self,
+        case_id: str,
+        *,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        case = store.get_case()
+        research_map = store.get_map(case_id, branch_id=branch_id)
+        evidence = store.list_evidence()
+        return build_link_chart_data(case, research_map, evidence)
 
     def build_report(
         self,

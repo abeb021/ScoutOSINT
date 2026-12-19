@@ -463,6 +463,52 @@
 .artifacts-body .panel-head .muted.small { display: none; }
 .artifacts-body .panel-head h2 { margin-top: 0; }
 
+/* Detective link chart */
+.diagram-toolbar { align-items: center; }
+.diagram-hint { margin: 0 0 8px; }
+.link-chart-wrap {
+  width: 100%;
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 6px;
+  margin-bottom: 12px;
+}
+.link-chart-svg { display: block; min-width: 720px; max-width: 100%; height: auto; }
+.lc-node { cursor: grab; touch-action: none; outline: none; }
+.lc-node:active { cursor: grabbing; }
+.lc-node:hover rect:first-of-type, .lc-node:focus-visible rect:first-of-type { filter: brightness(1.16); }
+.lc-node:focus-visible rect:first-of-type { stroke-width: 2.2; }
+.lc-edge { cursor: pointer; }
+.lc-edge:hover path { stroke: var(--accent); stroke-width: 2.1; }
+.diagram-relationship-list { display: flex; flex-direction: column; gap: 8px; }
+.diagram-relationship-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.diagram-relationship-card:hover { border-color: var(--border-strong); }
+.diagram-rel-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.diagram-rel-nodes { font-weight: 600; font-size: 13px; color: var(--text); }
+.diagram-rel-note { margin-top: 4px; }
+.diagram-rel-evidence { margin-top: 6px; }
+.diagram-evidence-options {
+  max-height: 170px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.diagram-evidence-option { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.diagram-empty { padding: 16px 4px; }
+
 /* Modal — resizable dialog on desktop. */
 .modal { resize: both; }
 

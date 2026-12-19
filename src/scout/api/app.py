@@ -13,6 +13,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 
 from ..attachment_sandbox import sanitize_filename
+from ..dossier import format_dossier_markdown
+from ..runtime.diagram import (
+    LINK_CHART_SCHEMA,
+    diagram_download_filename,
+    render_link_chart_markdown,
+    render_link_chart_mermaid,
+    render_link_chart_svg,
+)
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
 from ..store.case_store import StoreManager
@@ -25,12 +33,14 @@ from .models import (
     CaseCreateRequest,
     DecisionRequest,
     EdgeDecisionRequest,
+    EntityCreateRequest,
     ForkRunRequest,
     IdentityProposeRequest,
     MCPTestRequest,
     ProviderProfileSaveRequest,
     ProviderTestRequest,
     PruneRequest,
+    RelationshipCreateRequest,
     RunCreateRequest,
     SteerRequest,
     TeamMemberCreate,
@@ -390,8 +400,90 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         case_id: str,
         request: Request,
         branch_id: str | None = None,
+        format: str = "json",
+    ) -> Response:
+        dossier = current_service(request).build_dossier(case_id, branch_id=branch_id)
+        if format in {"markdown", "md"}:
+            return PlainTextResponse(
+                format_dossier_markdown(dossier), media_type="text/markdown; charset=utf-8"
+            )
+        if format != "json":
+            raise ValueError(f"unknown dossier format: {format}")
+        return JSONResponse(content=dossier)
+
+    @app.get("/api/cases/{case_id}/diagram", dependencies=[Depends(require_token)])
+    def get_diagram(
+        case_id: str,
+        request: Request,
+        format: str = "json",
+        branch_id: str | None = None,
+    ) -> Response:
+        chart = current_service(request).build_link_chart(case_id, branch_id=branch_id)
+        fmt = format.lower()
+        if fmt in {"markdown", "md"}:
+            return PlainTextResponse(
+                render_link_chart_markdown(chart),
+                media_type="text/markdown; charset=utf-8",
+            )
+        if fmt == "mermaid":
+            return PlainTextResponse(
+                render_link_chart_mermaid(chart),
+                media_type="text/plain; charset=utf-8",
+            )
+        if fmt == "svg":
+            return Response(
+                content=render_link_chart_svg(chart),
+                media_type="image/svg+xml; charset=utf-8",
+                headers={
+                    "Content-Disposition": (
+                        f'inline; filename="{diagram_download_filename(case_id, "svg")}"'
+                    )
+                },
+            )
+        if fmt != "json":
+            raise ValueError(f"unknown diagram format: {format}")
+        chart["renderers"] = {
+            "markdown": f"/api/cases/{case_id}/diagram?format=markdown",
+            "mermaid": f"/api/cases/{case_id}/diagram?format=mermaid",
+            "svg": f"/api/cases/{case_id}/diagram?format=svg",
+            "schema": LINK_CHART_SCHEMA,
+        }
+        return JSONResponse(content=chart)
+
+    @app.post("/api/cases/{case_id}/entities")
+    def create_entity(
+        case_id: str,
+        body: EntityCreateRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
     ) -> dict[str, Any]:
-        return current_service(request).build_dossier(case_id, branch_id=branch_id)
+        return current_service(request).add_entity(
+            case_id,
+            name=body.name,
+            entity_type=body.entity_type,
+            identifiers=list(body.identifiers),
+            notes=body.notes,
+            attributes=dict(body.attributes),
+            operator=actor.id,
+        )
+
+    @app.post("/api/cases/{case_id}/relationships")
+    def create_relationship(
+        case_id: str,
+        body: RelationshipCreateRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).add_relationship(
+            case_id,
+            source_id=body.source_id,
+            target_id=body.target_id,
+            kind=body.kind,
+            note=body.note,
+            evidence_ids=list(body.evidence_ids),
+            confidence=body.confidence,
+            operator=actor.id,
+        )
 
     @app.get("/api/cases/{case_id}/diagnostics", dependencies=[Depends(require_token)])
     def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:

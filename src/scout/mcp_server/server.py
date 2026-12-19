@@ -12,6 +12,8 @@ import sys
 from typing import Any
 
 from ..domain.policy import AutonomyMode
+from ..dossier import format_dossier_markdown
+from ..runtime.diagram import render_link_chart_markdown, render_link_chart_mermaid
 from ..runtime.playbooks import list_playbooks
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
@@ -169,6 +171,86 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": READ_ANNOTATIONS,
     },
     {
+        "name": "scout_get_dossier",
+        "description": (
+            "Get the case dossier as structured JSON or AI-friendly Markdown. "
+            "Includes target, profiles, findings, sources, timeline, gaps and relationships."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "format": {"type": "string", "enum": ["json", "markdown"]},
+            },
+            ["case_id"],
+        ),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_diagram",
+        "description": (
+            "Get the entity relationship link chart (relationship graph) as structured "
+            "JSON, Markdown brief, or Mermaid diagram source."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "format": {"type": "string", "enum": ["json", "markdown", "mermaid"]},
+            },
+            ["case_id"],
+        ),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_add_entity",
+        "description": (
+            "Add an entity node (person, username, email, phone, organization, domain, other) "
+            "to a case link chart."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "name": _STR,
+                "entity_type": {
+                    "type": "string",
+                    "enum": [
+                        "person",
+                        "username",
+                        "email",
+                        "phone",
+                        "organization",
+                        "domain",
+                        "other",
+                    ],
+                },
+                "identifiers": {"type": "array", "items": _STR},
+                "notes": {"type": "string"},
+            },
+            ["case_id", "name"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_add_relationship",
+        "description": (
+            "Create an evidence-linkable relationship edge between two nodes in a case. "
+            "Kinds include same_as, associated_with, owns, operates, uses, works_at, "
+            "member_of, contacted_via, located_in, related_to, alias_of and others."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "source_id": _STR,
+                "target_id": _STR,
+                "kind": _STR,
+                "note": {"type": "string"},
+                "evidence_ids": {"type": "array", "items": _STR},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            ["case_id", "source_id", "target_id", "kind"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
         "name": "scout_run_benchmark",
         "description": "Run the hermetic starter benchmark and return metrics.",
         "inputSchema": _schema({}, []),
@@ -259,6 +341,47 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 }
             else:
                 payload = {"report": report}
+        elif name == "scout_get_dossier":
+            case_id = str(arguments["case_id"])
+            dossier = service.build_dossier(case_id)
+            if str(arguments.get("format", "json")).lower() in {"markdown", "md"}:
+                payload = {"format": "markdown", "content": format_dossier_markdown(dossier)}
+            else:
+                payload = {"dossier": dossier}
+        elif name == "scout_get_diagram":
+            case_id = str(arguments["case_id"])
+            chart = service.build_link_chart(case_id)
+            fmt = str(arguments.get("format", "json")).lower()
+            if fmt in {"markdown", "md"}:
+                payload = {"format": "markdown", "content": render_link_chart_markdown(chart)}
+            elif fmt == "mermaid":
+                payload = {"format": "mermaid", "content": render_link_chart_mermaid(chart)}
+            else:
+                payload = {"diagram": chart}
+        elif name == "scout_add_entity":
+            payload = service.add_entity(
+                str(arguments["case_id"]),
+                name=str(arguments["name"]),
+                entity_type=str(arguments.get("entity_type", "other")),
+                identifiers=[str(item) for item in arguments.get("identifiers") or []],
+                notes=str(arguments["notes"]) if arguments.get("notes") is not None else None,
+                operator="mcp-client",
+            )
+        elif name == "scout_add_relationship":
+            payload = service.add_relationship(
+                str(arguments["case_id"]),
+                source_id=str(arguments["source_id"]),
+                target_id=str(arguments["target_id"]),
+                kind=str(arguments["kind"]),
+                note=str(arguments["note"]) if arguments.get("note") is not None else None,
+                evidence_ids=[str(item) for item in arguments.get("evidence_ids") or []],
+                confidence=(
+                    float(arguments["confidence"])
+                    if arguments.get("confidence") is not None
+                    else None
+                ),
+                operator="mcp-client",
+            )
         elif name == "scout_run_benchmark":
             payload = service.run_benchmark()
         else:

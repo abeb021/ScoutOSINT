@@ -36,6 +36,12 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="artifact-discovery"' in text
         assert 'id="artifacts-pane" class="artifacts-pane hidden"' in text
         assert 'class="session-workspace"' in text
+        assert 'id="tab-diagram"' in text
+        assert 'id="diagram-body"' in text
+        assert 'id="diagram-add-entity-btn"' in text
+        assert 'id="dossier-copy-ai-btn"' in text
+        assert "/static/js/diagram.js" in text
+        assert text.index("/static/js/diagram.js") < text.index("/static/js/app.js")
         assert 'id="sidebar-resizer"' in text
         assert 'id="workspace-resizer"' in text
         assert 'id="sidebar-toggle-btn"' in text

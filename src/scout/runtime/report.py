@@ -115,6 +115,22 @@ class ReportBuilder:
             for edge in research_map.edges
             if edge.kind is EdgeKind.SAME_AS
         ]
+        entity_ids = {item["id"] for item in entities}
+        relationships = [
+            {
+                "id": edge.id,
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "kind": edge.kind.value,
+                "status": edge.same_as_status.value if edge.same_as_status else None,
+                "confidence": edge.confidence,
+                "note": edge.note,
+                "evidence_ids": list(edge.evidence_ids),
+            }
+            for edge in research_map.edges
+            if edge.kind is EdgeKind.SAME_AS
+            or (edge.source_id in entity_ids and edge.target_id in entity_ids)
+        ]
 
         source_appendix = [
             self._evidence_summary(record)
@@ -159,6 +175,7 @@ class ReportBuilder:
             "contradictions": contradictions,
             "gaps": gaps,
             "identity_candidates": identity_candidates,
+            "relationships": relationships,
             "source_appendix": source_appendix,
             "runs": runs,
             "event_log": event_log,
@@ -236,6 +253,24 @@ class ReportBuilder:
             for item in report["contradictions"]:
                 lines.append(f"- {item['description']}")
             lines.append("")
+        if report.get("relationships"):
+            lines += ["## Relationships", ""]
+            for edge in report["relationships"]:
+                line = (
+                    f"- `{edge.get('source_id')}` → `{edge.get('target_id')}` — "
+                    f"`{edge.get('kind')}`"
+                )
+                if edge.get("status"):
+                    line += f" ({edge['status']})"
+                if edge.get("note"):
+                    line += f" — {edge['note']}"
+                if edge.get("evidence_ids"):
+                    line += " — evidence: " + ", ".join(
+                        f"`{item}`" for item in edge["evidence_ids"]
+                    )
+                lines.append(line)
+            lines.append("")
+
         if report.get("identity_candidates"):
             lines += ["## Identity match candidates", ""]
             for edge in report["identity_candidates"]:

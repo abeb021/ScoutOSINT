@@ -177,6 +177,42 @@ class EdgeKind(StrEnum):
     SAME_AS = "same_as"
     ANSWERS = "answers"
     RAISES = "raises"
+    # Link-chart / detective-board relationship types
+    RELATED_TO = "related_to"
+    ASSOCIATED_WITH = "associated_with"
+    OWNS = "owns"
+    OPERATES = "operates"
+    CONTROLS = "controls"
+    USES = "uses"
+    WORKS_AT = "works_at"
+    MEMBER_OF = "member_of"
+    LOCATED_IN = "located_in"
+    CONTACTED_VIA = "contacted_via"
+    COMMUNICATES_WITH = "communicates_with"
+    ALIAS_OF = "alias_of"
+    FOUNDED = "founded"
+    LED_BY = "led_by"
+
+
+RELATIONSHIP_EDGE_KINDS = frozenset(
+    {
+        EdgeKind.SAME_AS,
+        EdgeKind.RELATED_TO,
+        EdgeKind.ASSOCIATED_WITH,
+        EdgeKind.OWNS,
+        EdgeKind.OPERATES,
+        EdgeKind.CONTROLS,
+        EdgeKind.USES,
+        EdgeKind.WORKS_AT,
+        EdgeKind.MEMBER_OF,
+        EdgeKind.LOCATED_IN,
+        EdgeKind.CONTACTED_VIA,
+        EdgeKind.COMMUNICATES_WITH,
+        EdgeKind.ALIAS_OF,
+        EdgeKind.FOUNDED,
+        EdgeKind.LED_BY,
+    }
+)
 
 
 class SameAsStatus(StrEnum):
@@ -195,6 +231,15 @@ class ResearchEdge(ScoutModel):
     target_id: NonEmptyStr
     note: str | None = None
     same_as_status: SameAsStatus | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
+
+    @field_validator("evidence_ids")
+    @classmethod
+    def _unique_edge_evidence_ids(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("edge evidence_ids must not contain duplicates")
+        return value
 
     @model_validator(mode="after")
     def _validate_same_as_status(self) -> Self:
@@ -232,6 +277,12 @@ class ResearchMap(ScoutModel):
             for endpoint in (edge.source_id, edge.target_id):
                 if endpoint not in nodes_by_id:
                     raise ValueError(f"edge {edge.id} references missing node {endpoint}")
+            for evidence_id in edge.evidence_ids:
+                target = nodes_by_id.get(evidence_id)
+                if not isinstance(target, EvidenceNode):
+                    raise ValueError(
+                        f"edge {edge.id} references missing Evidence node {evidence_id}"
+                    )
 
         for node in self.nodes:
             if isinstance(node, FindingNode):
