@@ -51,12 +51,21 @@
         </div>
         <div class="topbar-badges">
           <span class="badge badge-green"><span class="dot dot-green"></span>LOCAL</span>
-          <span class="badge" id="provider-badge">provider: …</span>
+          <span class="badge badge-clickable" id="provider-badge" role="button" tabindex="0" title="Connect your AI">provider: …</span>
           <span class="badge" id="actor-badge">role: …</span>
+          <button class="btn btn-primary btn-sm" id="open-providers-btn" title="Connect your AI provider">Connect AI</button>
           <button class="btn btn-ghost btn-sm" id="open-mcp-btn">MCP tools</button>
           <button class="btn btn-ghost btn-sm" id="open-config-btn">Settings</button>
         </div>
       </header>
+
+      <div id="ai-fallback-banner" class="ai-banner hidden" role="status">
+        <div class="ai-banner-copy">
+          <span class="ai-banner-dot" aria-hidden="true">!</span>
+          <p>No external AI connected — Scout is using the local deterministic planner. Connect your AI (OpenAI-compatible, DeepSeek, Anthropic, OpenCode) to let your own model drive the harness.</p>
+        </div>
+        <button class="btn btn-sm btn-amber" id="open-providers-banner-btn">Connect your AI →</button>
+      </div>
 
       <main class="main">
         <section id="empty-state" class="empty-state">
@@ -123,6 +132,7 @@
                 <label class="field-inline">
                   <span class="eyebrow">PROVIDER</span>
                   <select id="run-provider"></select>
+                  <span class="hint provider-select-hint">Your model plans; Scout supplies real tools, map, evidence &amp; policy.</span>
                 </label>
                 <label class="field-inline">
                   <span class="eyebrow">PLAYBOOK</span>
