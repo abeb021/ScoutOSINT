@@ -15,6 +15,7 @@ from ..domain.events import EventType
 from ..domain.evidence import EvidenceRecord
 from ..domain.policy import AutonomyMode, PolicyDecisionType
 from ..domain.research_map import (
+    RELATIONSHIP_EDGE_KINDS,
     ContradictionNode,
     EdgeKind,
     EntityNode,
@@ -312,6 +313,8 @@ class RunEngine:
                     self._handle_record_contradiction(run, action, observations)
                 elif action_name == "add_entity":
                     self._handle_add_entity(run, action, observations)
+                elif action_name == "add_relationship":
+                    self._handle_add_relationship(run, action, observations)
                 elif action_name == "propose_same_as":
                     self._handle_propose_same_as(run, action, observations)
                 elif action_name == "finish":
@@ -1097,6 +1100,179 @@ class RunEngine:
                 "tool_name": "add_entity",
                 "evidence_id": None,
                 "result_text": f"Entity {entity.id} recorded ({entity.name}).",
+                "status": "ok",
+            }
+        )
+
+    @staticmethod
+    def _resolve_entity_node_id(value: str, research_map: Any) -> tuple[str | None, str | None]:
+        """Resolve an entity node id (or exact name/identifier) to its node."""
+
+        raw = value.strip()
+        if not raw:
+            return None, None
+        entities = [node for node in research_map.nodes if isinstance(node, EntityNode)]
+        for node in entities:
+            if node.id == raw:
+                return node.id, node.name
+        lowered = raw.lower()
+        for node in entities:
+            if node.name.strip().lower() == lowered:
+                return node.id, node.name
+            if any(str(item).strip().lower() == lowered for item in node.identifiers):
+                return node.id, node.name
+        return None, None
+
+    def _handle_add_relationship(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        raw_source = str(action.get("source_id") or "").strip()
+        raw_target = str(action.get("target_id") or "").strip()
+        raw_kind = str(action.get("kind") or action.get("relationship") or "").strip().lower()
+        rationale = str(action.get("note") or action.get("rationale") or "").strip()
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        source_id, source_name = self._resolve_entity_node_id(raw_source, research_map)
+        target_id, target_name = self._resolve_entity_node_id(raw_target, research_map)
+        if source_id is None or target_id is None:
+            observations.append(
+                {
+                    "tool_id": "internal.add_relationship",
+                    "tool_name": "add_relationship",
+                    "evidence_id": None,
+                    "result_text": (
+                        "add_relationship requires two existing entity node ids "
+                        "(source_id and target_id). Create entities with add_entity first."
+                    ),
+                    "status": "error",
+                }
+            )
+            return
+        if source_id == target_id:
+            observations.append(
+                {
+                    "tool_id": "internal.add_relationship",
+                    "tool_name": "add_relationship",
+                    "evidence_id": None,
+                    "result_text": "Cannot connect an entity to itself.",
+                    "status": "error",
+                }
+            )
+            return
+        try:
+            kind = EdgeKind(raw_kind)
+        except ValueError:
+            observations.append(
+                {
+                    "tool_id": "internal.add_relationship",
+                    "tool_name": "add_relationship",
+                    "evidence_id": None,
+                    "result_text": (
+                        f"Unknown relationship kind: {raw_kind or '(empty)'}. "
+                        "Use one of: "
+                        + ", ".join(sorted(item.value for item in RELATIONSHIP_EDGE_KINDS))
+                    ),
+                    "status": "error",
+                }
+            )
+            return
+        if kind not in RELATIONSHIP_EDGE_KINDS:
+            observations.append(
+                {
+                    "tool_id": "internal.add_relationship",
+                    "tool_name": "add_relationship",
+                    "evidence_id": None,
+                    "result_text": (
+                        f"Edge kind {kind.value!r} is not a relationship kind. Use one of: "
+                        + ", ".join(sorted(item.value for item in RELATIONSHIP_EDGE_KINDS))
+                    ),
+                    "status": "error",
+                }
+            )
+            return
+        raw_evidence_ids = action.get("evidence_ids")
+        evidence_ids: list[str] = []
+        if isinstance(raw_evidence_ids, list):
+            for item in raw_evidence_ids:
+                value = str(item).strip()
+                if not value or value in evidence_ids:
+                    continue
+                target = next(
+                    (node for node in research_map.nodes if node.id == value),
+                    None,
+                )
+                if not isinstance(target, EvidenceNode):
+                    observations.append(
+                        {
+                            "tool_id": "internal.add_relationship",
+                            "tool_name": "add_relationship",
+                            "evidence_id": None,
+                            "result_text": (
+                                f"Unknown evidence node id {value!r} on relationship. "
+                                "Use evidence node ids present in state.map.nodes."
+                            ),
+                            "status": "error",
+                        }
+                    )
+                    return
+                evidence_ids.append(value)
+        confidence: float | None = None
+        raw_confidence = action.get("confidence")
+        if raw_confidence is not None and str(raw_confidence).strip() != "":
+            try:
+                confidence = float(cast(Any, raw_confidence))
+            except (TypeError, ValueError):
+                observations.append(
+                    {
+                        "tool_id": "internal.add_relationship",
+                        "tool_name": "add_relationship",
+                        "evidence_id": None,
+                        "result_text": "confidence must be a number between 0 and 1.",
+                        "status": "error",
+                    }
+                )
+                return
+        try:
+            edge = ResearchEdge(
+                id=new_id("edge"),
+                case_id=self.case.id,
+                created_by=Actor.AGENT,
+                kind=kind,
+                source_id=source_id,
+                target_id=target_id,
+                note=rationale or None,
+                same_as_status=SameAsStatus.CANDIDATE if kind is EdgeKind.SAME_AS else None,
+                confidence=confidence,
+                evidence_ids=evidence_ids,
+            )
+        except Exception as exc:
+            observations.append(
+                {
+                    "tool_id": "internal.add_relationship",
+                    "tool_name": "add_relationship",
+                    "evidence_id": None,
+                    "result_text": f"Rejected relationship: {exc}",
+                    "status": "error",
+                }
+            )
+            return
+        self.store.append_event(
+            EventType.EDGE_ADDED,
+            Actor.AGENT,
+            {"edge": edge.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        evidence_suffix = (
+            f" with evidence {', '.join(evidence_ids)}" if evidence_ids else " (no evidence linked)"
+        )
+        observations.append(
+            {
+                "tool_id": "internal.add_relationship",
+                "tool_name": "add_relationship",
+                "evidence_id": None,
+                "result_text": (
+                    f"Relationship {edge.id} recorded: {source_name or source_id} → "
+                    f"{target_name or target_id} ({kind.value}){evidence_suffix}."
+                ),
                 "status": "ok",
             }
         )

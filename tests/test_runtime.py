@@ -15,6 +15,7 @@ from scout.domain.research_map import (
     EdgeKind,
     EntityNode,
     EntityType,
+    EvidenceNode,
     FindingNode,
     FindingStatus,
     GapNode,
@@ -414,6 +415,75 @@ def test_add_entity_action_creates_entity_node(tmp_path: Path) -> None:
         assert entities[0].name == "@demo"
         assert entities[0].entity_type is EntityType.USERNAME
         assert entities[0].identifiers == ["@demo"]
+
+
+def test_add_relationship_action_connects_entities_with_evidence(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "add_relationship",
+                "source_id": "ent_a",
+                "target_id": "@demo",
+                "kind": "owns",
+                "note": "Profile points to the domain",
+                "evidence_ids": ["ev_node_1"],
+                "confidence": 0.85,
+            },
+            {"action": "finish", "summary": "Relationship recorded."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        store = service.manager.get_store(case_id)
+        nodes = [
+            EntityNode(
+                id="ent_a",
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="entity",
+                entity_type=EntityType.USERNAME,
+                name="demo.example",
+                identifiers=["demo.example"],
+            ),
+            EntityNode(
+                id="ent_b",
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="entity",
+                entity_type=EntityType.USERNAME,
+                name="@demo",
+                identifiers=["@demo"],
+            ),
+            EvidenceNode(
+                id="ev_node_1",
+                evidence_id="ev_node_1",
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="evidence",
+            ),
+        ]
+        for node in nodes:
+            store.append_event(
+                EventType.NODE_ADDED,
+                Actor.ANALYST,
+                {"node": node.model_dump(mode="json")},
+            )
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        owns_edges = [edge for edge in research_map.edges if edge.kind is EdgeKind.OWNS]
+        assert len(owns_edges) == 1
+        edge = owns_edges[0]
+        assert edge.source_id == "ent_a"
+        assert edge.target_id == "ent_b"
+        assert edge.note == "Profile points to the domain"
+        assert edge.evidence_ids == ["ev_node_1"]
+        assert edge.confidence == 0.85
+        chart = service.build_link_chart(case_id)
+        assert chart["summary"]["relationships"] == 1
+        assert chart["summary"]["evidence_links"] == 1
 
 
 def test_identity_same_as_edge_created_and_decided(tmp_path: Path) -> None:

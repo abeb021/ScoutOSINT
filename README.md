@@ -38,7 +38,7 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
 - **Run lifecycle:** pause, cancel, resume, steering notes, context-compaction summaries, event cursor pagination, replay, and run diff.
 - **Parallel run branches:** fork a run into an isolated branch snapshot, run it independently, inspect branch map/report, and merge new/updated nodes and edges back into the main map.
 - **Identity workflow:** entity nodes, candidate `same_as` edges, analyst confirm/reject decisions, identity candidates in reports, plus candidate **suggestions** with transparent score/confidence/reasons from the built-in heuristic matcher or optional OpenAI-compatible embeddings adapter (`SCOUT_IDENTITY_MATCHER=embedding`); side-by-side entity review in the web UI.
-- **Link chart / relationship graph:** add person/username/email/phone/organization/domain entities and typed, evidence-linked relationships (`owns`, `operates`, `uses`, `works_at`, `member_of`, `contacted_via`, `same_as`, etc.) with optional confidence notes; drag-to-arrange SVG board, clickable relationship/evidence inspection, and `scout.link_chart.v1` JSON plus Markdown, Mermaid and standalone SVG export.
+- **Link chart / relationship graph:** add person/username/email/phone/organization/domain entities and typed, evidence-linked relationships (`owns`, `operates`, `uses`, `works_at`, `member_of`, `contacted_via`, `same_as`, etc.) with optional confidence notes; the planner agent can create entities and connect them with the internal `add_entity` / `add_relationship` actions, and external agents can use the Scout MCP tools. Drag-to-arrange SVG board, clickable relationship/evidence inspection, and `scout.link_chart.v1` JSON plus Markdown, Mermaid and standalone SVG export.
 - **MCP gateway:** stdio JSON-RPC client with tool registry/manifests, output JSON Schema validation (`jsonschema`), timeouts, output caps, per-tool rate-limit enforcement, failure circuit breakers, env scrubbing, optional `bubblewrap`/Docker sandbox launch modes, response-caching wrapper, and built-in public-web and passive DNS/email-auth/WHOIS servers. Configurable through the topbar **MCP** manager UI, API, `scout connect`, or `<data_dir>/mcp_servers.json`; the MCP manager also offers installable templates (built-in web/DNS plus user-supplied search/DNS/internal examples) without bundling proprietary data.
 - **MCP preflight:** `scout doctor` validates data dir, SQLite, provider, redaction, MCP servers/sandbox availability, cases integrity; `scout connect --list/--test/--file/--templates` manages MCP configs.
 - **Scout MCP server:** expose Scout itself to other MCP clients (`scout mcp-server` / `python -m scout.mcp_server.server`), including AI-friendly `scout_get_dossier` (JSON/Markdown), `scout_get_diagram` (JSON/Markdown/Mermaid), `scout_add_entity` and `scout_add_relationship` tools.
@@ -197,7 +197,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 251 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 252 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 

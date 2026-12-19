@@ -17,6 +17,7 @@ PLANNER_ACTIONS = (
     "record_gap",
     "record_contradiction",
     "add_entity",
+    "add_relationship",
     "propose_same_as",
     "finish",
 )
@@ -43,6 +44,9 @@ PLANNER_ACTION_SCHEMA: dict[str, Any] = {
         "notes": _PERMISSIVE_FIELD,
         "source_id": _PERMISSIVE_FIELD,
         "target_id": _PERMISSIVE_FIELD,
+        "kind": _PERMISSIVE_FIELD,
+        "confidence": _PERMISSIVE_FIELD,
+        "note": _PERMISSIVE_FIELD,
         "question": _PERMISSIVE_FIELD,
         "reason": _PERMISSIVE_FIELD,
         "description": _PERMISSIVE_FIELD,
@@ -75,8 +79,17 @@ How to work:
   clarity. Findings are optional.
 - A finding must cite existing evidence ids and mention only facts, numbers, dates, IDs and
   strings exactly as they appear in the cited evidence. Do not add extra claims.
-- Do not add entities/hypotheses unless needed to answer. Active/noisy tools go through
+- Do not add entities, hypotheses or relationships unless needed to answer or the user
+  explicitly asks to build/connect the relationship graph. Active/noisy tools go through
   policy; prefer passive tools. Record a gap only when evidence is missing.
+- The Link chart / relationship graph / detective diagram is derived directly from
+  `state.map`: entity nodes (`kind="entity"`) are cards and relationship edges are
+  connections. There is no separate diagram object or image. Do not ask the user to paste
+  the diagram or its nodes/edges.
+- To connect entities on the Link chart: create entities with `add_entity` (its observation
+  returns the new entity id), then call `add_relationship` with existing entity node ids
+  from `state.map.nodes` (or the add_entity observation). Link evidence ids from existing
+  evidence nodes when available. Never invent node ids.
 - Output ONE JSON object matching the schema, no prose or markdown.
 
 Allowed actions:
@@ -85,12 +98,15 @@ Allowed actions:
 3. {"action":"add_hypothesis","statement":"...","rationale":"..."}
 4. {"action":"add_entity","entity_type":"username|person|organization|domain|email|phone|other",
     "name":"...","identifiers":["..."],"notes":"..."}
-5. {"action":"propose_same_as","source_id":"<entity id>","target_id":"<entity id>",
+5. {"action":"add_relationship","source_id":"<entity id>","target_id":"<entity id>",
+    "kind":"owns|operates|controls|uses|works_at|member_of|located_in|contacted_via|communicates_with|related_to|associated_with|alias_of|founded|led_by|same_as",
+    "note":"...","evidence_ids":["evi_..."],"confidence":0.8}
+6. {"action":"propose_same_as","source_id":"<entity id>","target_id":"<entity id>",
     "rationale":"..."}
-6. {"action":"record_gap","question":"...","reason":"..."}
-7. {"action":"record_contradiction","description":"...","finding_ids":["..."],
+7. {"action":"record_gap","question":"...","reason":"..."}
+8. {"action":"record_contradiction","description":"...","finding_ids":["..."],
     "evidence_ids":["..."],"rationale":"..."}
-8. {"action":"finish","summary":"..."}
+9. {"action":"finish","summary":"..."}
 """
 
 

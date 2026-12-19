@@ -22,6 +22,7 @@ from scout.store.models import RunStatus
 def test_planner_action_schema_rejects_unknown_and_missing_actions() -> None:
     assert PLANNER_ACTION_SCHEMA["required"] == ["action"]
     assert "finish" in PLANNER_ACTION_SCHEMA["properties"]["action"]["enum"]
+    assert "add_relationship" in PLANNER_ACTION_SCHEMA["properties"]["action"]["enum"]
     validate_action({"action": "finish", "summary": "ok", "extra_field": {"any": "value"}})
     with pytest.raises(ValueError, match="schema validation"):
         validate_action({"action": "unknown_action"})
