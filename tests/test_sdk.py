@@ -48,6 +48,10 @@ def test_sdk_client_end_to_end(tmp_path: Path) -> None:
             assert len(client.list_run_events(case_id, str(run["id"]))) > 0
 
             research_map = client.get_map(case_id)
+            dossier = client.get_dossier(case_id)
+            assert dossier["case_id"] == case_id
+            assert dossier["summary"]["evidence"] == 2
+            assert len(dossier["sources"]) == 2
             finding = next(n for n in research_map["nodes"] if n["kind"] == "finding")
             assert finding["status"] == "needs_review"
             decision = client.decide_finding(

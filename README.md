@@ -15,7 +15,11 @@ Open-source agentic harness for OSINT investigations: an investigation environme
 - [`docs/completion-report.md`](docs/completion-report.md) — actual implementation audit against the product concept (v0.2 MVP A implementation notes in [`mvp-plan.md`](docs/mvp-plan.md) §11.1)
 - [`AGENTS.md`](AGENTS.md) — workspace and agent-box context
 
-## What is implemented
+## Real web agent + Dossier workspace
+
+Out of the box the running instance is configured with the **public web sources** MCP template (`web`: `web_search`, `fetch_public_page`, `wikipedia_search`, `wikipedia_summary`, `wikidata_search`, `wikidata_entity`, `github_user_search`, `github_user_profile`). With no external LLM key, Scout uses the deterministic **`web-local` planner**: it runs real internet searches/fetches against Wikipedia, Wikidata, DuckDuckGo HTML and GitHub public APIs (plus optional Tavily/Brave/Serper keys), retains every raw response as evidence, and records an evidence-backed summary finding (or gap) without inventing details.
+
+The default web UI view is **Dossier**: a person/subject dossier with target identity, accounts/profiles/web hits (clickable public URLs), linked entities, queries/search trail, findings with citations, retained source cards, timeline, gaps and identity candidates. **Research map** keeps Board / Entity graph / Timeline / Open questions / Evidence table navigation. `fetch_public_page` enforces SSRF protection (http/https only, blocks private/loopback/link-local/reserved IPs including redirect targets), timeouts, size caps and text/link extraction. Optional real LLM providers can plan over the same web tools via provider profiles.
 
 ### Core harness and storage
 - **Pydantic domain contracts** for the research map (`Question`, `Hypothesis`, `Lead`, `Entity`, `Evidence`, `Finding`, `Contradiction`, `Gap`, `Report`), edges, evidence provenance, tool manifests, policy decisions, events, cases, and runs; JSON Schema export.
@@ -175,7 +179,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 93 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 123 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 

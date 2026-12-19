@@ -218,7 +218,12 @@ class ScoutService:
         except ToolGatewayError as exc:
             tools = []
             tool_error = str(exc)
-        provider_mode = "demo" if isinstance(self.provider, DemoProvider) else "configured"
+        if self.provider.name == "demo" and isinstance(self.provider, DemoProvider):
+            provider_mode = "demo"
+        elif self.provider.name == "web-local":
+            provider_mode = "local-web-planner"
+        else:
+            provider_mode = "configured"
         return {
             "project": {"name": "Scout AI / ScoutOSINT", "schema_version": SCHEMA_VERSION},
             "provider": {

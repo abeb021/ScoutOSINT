@@ -77,6 +77,8 @@ def test_api_ui_auth_and_config(tmp_path: Path) -> None:
         assert "AI / OSINT HARNESS" in index.text
         assert 'name="scout-token" content="test-token"' in index.text
         for feature_marker in [
+            'data-tab="dossier"',
+            'id="tab-dossier"',
             'data-map-view="graph"',
             'data-map-view="timeline"',
             'data-map-view="questions"',

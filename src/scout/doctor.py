@@ -67,10 +67,15 @@ def run_doctor(
     provider_info: dict[str, Any] = {"name": None, "model": None, "mode": None}
     try:
         provider = provider_from_env()
+        provider_mode = (
+            "demo"
+            if provider.name == "demo"
+            else ("local-web-planner" if provider.name == "web-local" else "configured")
+        )
         provider_info = {
             "name": provider.name,
             "model": provider.model,
-            "mode": "demo" if provider.name == "demo" else "configured",
+            "mode": provider_mode,
             "capabilities": provider.capabilities.model_dump(mode="json"),
         }
         if provider.name == "demo":
@@ -79,6 +84,14 @@ def run_doctor(
                     "provider",
                     "warn",
                     "using offline DemoProvider; configure SCOUT_LLM_* for a real LLM",
+                )
+            )
+        elif provider.name == "web-local":
+            checks.append(
+                _check(
+                    "provider",
+                    "ok",
+                    "local web planner (live web tools; set SCOUT_LLM_* for a real LLM)",
                 )
             )
         else:
