@@ -26,6 +26,7 @@ class PolicyEngine:
         budget_exceeded: bool = False,
         rate_limit_exceeded: bool = False,
         run_id: str | None = None,
+        risk_reasons: Sequence[str] = (),
     ) -> PolicyDecision:
         if budget_exceeded:
             return PolicyDecision(
@@ -64,6 +65,17 @@ class PolicyEngine:
                 reason="explicit ask rule requires analyst approval",
                 run_id=run_id,
                 matched_rule_id=tool.id,
+            )
+
+        active_risk_reasons = [
+            str(reason).strip() for reason in risk_reasons if str(reason).strip()
+        ]
+        if active_risk_reasons and mode is AutonomyMode.RESTRICTED:
+            return PolicyDecision(
+                tool_id=tool.id,
+                decision=PolicyDecisionType.NEEDS_APPROVAL,
+                reason="suspicious URL requires approval: " + "; ".join(active_risk_reasons),
+                run_id=run_id,
             )
 
         if mode is AutonomyMode.UNRESTRICTED:

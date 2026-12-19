@@ -30,6 +30,7 @@ from ..domain.research_map import (
 from ..domain.tools import ToolManifest
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider, ProviderError
+from ..security.url_safety import assess_tool_call_risk
 from ..store.case_store import CaseStore
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
@@ -359,6 +360,7 @@ class RunEngine:
             return None
 
         tool_call_id = new_id("call")
+        risk_reasons = assess_tool_call_risk(manifest, arguments)
         self.store.append_event(
             EventType.TOOL_CALL_REQUESTED,
             Actor.AGENT,
@@ -368,6 +370,7 @@ class RunEngine:
                 "tool_name": manifest.name,
                 "arguments": arguments,
                 "rationale": rationale,
+                "risk_reasons": cast(JsonValue, risk_reasons),
             },
             run_id=run.id,
         )
@@ -380,6 +383,7 @@ class RunEngine:
             budget_exceeded=budget_exceeded,
             rate_limit_exceeded=rate_limit_exceeded,
             run_id=run.id,
+            risk_reasons=risk_reasons,
         )
         if decision.decision in {
             PolicyDecisionType.DENY,
@@ -412,6 +416,9 @@ class RunEngine:
             return None
 
         if decision.decision is PolicyDecisionType.NEEDS_APPROVAL:
+            approval_rationale = rationale or decision.reason
+            if rationale and decision.reason not in rationale:
+                approval_rationale = f"{rationale} — {decision.reason}"
             approval = ApprovalRecord(
                 id=new_id("appr"),
                 case_id=self.case.id,
@@ -419,7 +426,7 @@ class RunEngine:
                 tool_id=manifest.id,
                 tool_name=manifest.name,
                 arguments=arguments,
-                rationale=rationale or decision.reason,
+                rationale=approval_rationale,
             )
             self.store.save_approval(approval)
             self.store.append_event(
@@ -442,7 +449,7 @@ class RunEngine:
                 "tool_id": manifest.id,
                 "tool_name": manifest.name,
                 "arguments": arguments,
-                "rationale": rationale,
+                "rationale": approval_rationale,
             }
             self._save_checkpoint(run, checkpoint)
             run.status = RunStatus.AWAITING_APPROVAL
