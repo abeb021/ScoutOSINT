@@ -508,6 +508,35 @@ def test_run_budget_max_tool_calls_denies_excess_call(tmp_path: Path) -> None:
         assert denied[0].payload["decision"] == "budget_exceeded"
 
 
+def test_record_contradiction_action_creates_node_and_report_entry(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "record_contradiction",
+                "description": "Two fixture profiles disagree on the organization name.",
+                "rationale": "Planner noticed conflicting evidence.",
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        contradictions = [
+            node for node in research_map.nodes if getattr(node, "kind", "") == "contradiction"
+        ]
+        assert len(contradictions) == 1
+        report = service.build_report(case_id)
+        assert report["summary"]["contradictions"] == 1
+        assert report["contradictions"][0]["description"].startswith("Two fixture")
+
+
 def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [

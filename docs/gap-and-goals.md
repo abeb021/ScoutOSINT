@@ -1,6 +1,6 @@
 # Scout AI / ScoutOSINT — Gap, Goals & Product Context
 
-> **Status:** Concept + MVP local scaffold implemented 2026-12-19; product name/license still open  
+> **Status:** Concept + local product concept implemented across phases (local harness, UI, MCP server, SDK, playbooks, team roles, branches, benchmark, Docker) 2026-12-19; product name/license still open  
 > **Last updated:** 2026-12-19  
 > **Working directory:** `/home/agent-nix/Programming/ScoutOSINT` (docs only; no code yet)  
 > **Working names:** Scout AI, ScoutOSINT — final name not decided  

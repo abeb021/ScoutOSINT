@@ -20,11 +20,17 @@ Rules:
 - Prefer passive tools first. Record gaps when evidence cannot answer a question.
 
 Respond with ONE JSON object and no prose or markdown. Allowed actions:
-1. {"action":"call_tool","tool_id":"<registered tool id>","arguments":{...},"rationale":"..."}
+1. {"action":"call_tool","tool_id":"<tool id>","arguments":{...},"rationale":"..."}
 2. {"action":"propose_finding","claim":"...","evidence_ids":["evi_..."],"rationale":"..."}
 3. {"action":"add_hypothesis","statement":"...","rationale":"..."}
-4. {"action":"record_gap","question":"...","reason":"..."}
-5. {"action":"finish","summary":"..."}
+4. {"action":"add_entity","entity_type":"username|person|organization|domain|email|phone|other",
+    "name":"...","identifiers":["..."],"notes":"..."}
+5. {"action":"propose_same_as","source_id":"<entity id>","target_id":"<entity id>",
+    "rationale":"..."}
+6. {"action":"record_gap","question":"...","reason":"..."}
+7. {"action":"record_contradiction","description":"...","finding_ids":["..."],
+    "evidence_ids":["..."],"rationale":"..."}
+8. {"action":"finish","summary":"..."}
 """
 
 

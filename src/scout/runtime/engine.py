@@ -13,6 +13,7 @@ from ..domain.events import EventType
 from ..domain.evidence import EvidenceRecord
 from ..domain.policy import AutonomyMode, PolicyDecisionType
 from ..domain.research_map import (
+    ContradictionNode,
     EdgeKind,
     EntityNode,
     EntityType,
@@ -234,6 +235,8 @@ class RunEngine:
                     self._handle_add_hypothesis(run, action, observations)
                 elif action_name == "record_gap":
                     self._handle_record_gap(run, action, observations)
+                elif action_name == "record_contradiction":
+                    self._handle_record_contradiction(run, action, observations)
                 elif action_name == "add_entity":
                     self._handle_add_entity(run, action, observations)
                 elif action_name == "propose_same_as":
@@ -751,6 +754,96 @@ class RunEngine:
                 "tool_name": "record_gap",
                 "evidence_id": None,
                 "result_text": f"Gap {gap.id} recorded.",
+                "status": "ok",
+            }
+        )
+
+    def _handle_record_contradiction(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        description = str(action.get("description") or "").strip()
+        if not description:
+            observations.append(
+                {
+                    "tool_id": "internal.record_contradiction",
+                    "tool_name": "record_contradiction",
+                    "evidence_id": None,
+                    "result_text": "Rejected contradiction with empty description.",
+                    "status": "error",
+                }
+            )
+            return
+        raw_finding_ids = action.get("finding_ids")
+        finding_ids = (
+            [str(item) for item in raw_finding_ids if str(item).strip()]
+            if isinstance(raw_finding_ids, list)
+            else []
+        )
+        raw_evidence_ids = action.get("evidence_ids")
+        evidence_ids = (
+            [str(item) for item in raw_evidence_ids if str(item).strip()]
+            if isinstance(raw_evidence_ids, list)
+            else []
+        )
+        if evidence_ids:
+            verification_error = self._verify_finding_evidence(evidence_ids, run)
+            if verification_error is not None:
+                observations.append(
+                    {
+                        "tool_id": "internal.record_contradiction",
+                        "tool_name": "record_contradiction",
+                        "evidence_id": None,
+                        "result_text": f"Rejected contradiction evidence: {verification_error}",
+                        "status": "error",
+                    }
+                )
+                return
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        finding_node_ids = {node.id for node in research_map.nodes if isinstance(node, FindingNode)}
+        missing_findings = [fid for fid in finding_ids if fid not in finding_node_ids]
+        if missing_findings:
+            observations.append(
+                {
+                    "tool_id": "internal.record_contradiction",
+                    "tool_name": "record_contradiction",
+                    "evidence_id": None,
+                    "result_text": f"Contradiction references missing findings: {missing_findings}",
+                    "status": "error",
+                }
+            )
+            return
+        contradiction = ContradictionNode(
+            id=new_id("ctr"),
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind="contradiction",
+            description=description,
+            finding_ids=finding_ids,
+            evidence_ids=evidence_ids,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": contradiction.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.CONTRADICTION_RECORDED,
+            Actor.AGENT,
+            {
+                "contradiction_id": contradiction.id,
+                "description": description,
+                "finding_ids": cast(JsonValue, finding_ids),
+                "evidence_ids": cast(JsonValue, evidence_ids),
+            },
+            run_id=run.id,
+        )
+        observations.append(
+            {
+                "tool_id": "internal.record_contradiction",
+                "tool_name": "record_contradiction",
+                "evidence_id": None,
+                "result_text": f"Contradiction {contradiction.id} recorded.",
                 "status": "ok",
             }
         )

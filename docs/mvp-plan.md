@@ -1,6 +1,6 @@
 # Scout AI / ScoutOSINT — MVP Plan
 
-> **Status:** MVP scaffold implemented (M0–M3 local foundation)  
+> **Status:** MVP scaffold + extended local product features implemented (M0–M3 + Phase 3 local items)  
 > **Last updated:** 2026-12-19  
 > **Companion docs:** [`gap-and-goals.md`](./gap-and-goals.md), [`harness-landscape.md`](./harness-landscape.md), [`research.md`](./research.md)  
 > **Working names:** Scout AI, ScoutOSINT — final name not decided (D6)
@@ -14,9 +14,21 @@ The current repository implements the MVP local vertical slice:
 - **M2:** Versioned declarative person/username playbook, starter benchmark with metrics, prompt-injection/verifier/policy/evidence tests, case bundle export/import.
 - **M3:** Self-contained local web UI (`src/scout/web/static/`) consuming the local API: case creation, research map, evidence drawer, approval/review queue, runs/replay, report viewer/downloads, benchmark results, system/config modal.
 
-Checks at time of writing: `uv run pytest` (46 passed), `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests` all clean.
+Extended after the initial M0–M3 slice (all committed to the private repo):
 
-Still open/deferred: final product name (D6), license choice, real-world MCP server presets, OpenCode bridge/native provider adapters, executable plugin API, exposing Scout as an MCP server, TUI/desktop surfaces, and live-web benchmark tasks.
+- Additional declarative playbooks (`company_registry`, `domain_infrastructure`) + fixture tools/benchmark tasks for all three verticals.
+- Planner actions for `add_entity`, `propose_same_as`, `record_contradiction`; automatic `supports` evidence→finding edges; identity-edge analyst decisions; report identity-contradiction sections.
+- Steering notes, real compaction summaries, configurable run budgets, entity nodes, candidate `same_as` identity edges with analyst decisions and report identity section.
+- Parallel run branches: fork isolated branch map snapshots, run independently, inspect branch reports/maps, merge new/updated nodes/edges into main.
+- Local team RBAC (owner/admin/analyst/viewer) with hashed local tokens, operator IDs in audit events, mutating-API local diagnostics.
+- MCP output-schema validation (`jsonschema`), Scout-as-MCP-server, Python SDK (`ScoutClient`), expanded CLI client commands.
+- Native Anthropic provider, OpenCode/command provider bridge, provider factory; Dockerfile + docker-compose.
+- Configurable redaction/retention metadata, local JSONL diagnostics + diagnostics endpoints, PDF report export.
+- Web UI additions: map views (Board, SVG Entity graph, Timeline, Open questions, Evidence table), team tab, steering, fork/merge, import UI, PDF download, diagnostics/system modal.
+
+Checks at time of writing: `uv run pytest` (70 passed), `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests`, `node --check src/scout/web/static/app.js` all clean.
+
+Still open/deferred: final product name (D6), license choice, real-world MCP server presets/live-web benchmark tasks, executable plugin API, TUI/desktop surfaces, hosted accounts/cloud sync/enterprise SSO (intentionally absent from local-first design), and ML-based identity resolution beyond candidate edges + analyst review.
 
 This document turns the decided product intent into a buildable first MVP. It is a plan, not a locked specification; update it as implementation findings come in.
 
