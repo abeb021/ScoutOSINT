@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -216,13 +217,15 @@ class MCPConfigStore:
         self.data_dir = Path(data_dir)
         self.path = self.data_dir / "mcp_servers.json"
         self.env_config_path = env_config_path
+        self._lock = threading.RLock()
 
     def load(self) -> list[MCPServerConfig]:
-        if self.path.exists():
-            return self._load_file(self.path)
-        if self.env_config_path is not None and self.env_config_path.exists():
-            return self._load_file(self.env_config_path)
-        return default_mcp_configs()
+        with self._lock:
+            if self.path.exists():
+                return self._load_file(self.path)
+            if self.env_config_path is not None and self.env_config_path.exists():
+                return self._load_file(self.env_config_path)
+            return default_mcp_configs()
 
     @staticmethod
     def _load_file(path: Path) -> list[MCPServerConfig]:
@@ -235,37 +238,44 @@ class MCPConfigStore:
         return configs or default_mcp_configs()
 
     def save(self, configs: list[MCPServerConfig]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = [config.model_dump(mode="json") for config in configs]
-        self.path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        try:
-            self.path.chmod(0o600)
-        except OSError:
-            pass
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = [config.model_dump(mode="json") for config in configs]
+            tmp_path = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp_path.write_text(
+                json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            tmp_path.replace(self.path)
+            try:
+                self.path.chmod(0o600)
+            except OSError:
+                pass
 
     def upsert(self, config: MCPServerConfig) -> list[MCPServerConfig]:
         validate_config_for_api(config)
-        configs = self.load()
-        updated = False
-        for index, existing in enumerate(configs):
-            if existing.id == config.id:
-                configs[index] = config
-                updated = True
-                break
-        if not updated:
-            configs.append(config)
-        self.save(configs)
-        return configs
+        with self._lock:
+            configs = self.load()
+            updated = False
+            for index, existing in enumerate(configs):
+                if existing.id == config.id:
+                    configs[index] = config
+                    updated = True
+                    break
+            if not updated:
+                configs.append(config)
+            self.save(configs)
+            return configs
 
     def delete(self, server_id: str) -> list[MCPServerConfig]:
-        configs = self.load()
-        filtered = [config for config in configs if config.id != server_id]
-        if len(filtered) == len(configs):
-            raise KeyError(f"MCP server not found: {server_id}")
-        if not filtered:
-            raise ValueError("cannot delete the last MCP server")
-        self.save(filtered)
-        return filtered
+        with self._lock:
+            configs = self.load()
+            filtered = [config for config in configs if config.id != server_id]
+            if len(filtered) == len(configs):
+                raise KeyError(f"MCP server not found: {server_id}")
+            if not filtered:
+                raise ValueError("cannot delete the last MCP server")
+            self.save(filtered)
+            return filtered
 
     def public_configs(self) -> list[dict[str, Any]]:
         return [mask_server_config(config) for config in self.load()]

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ class CachingMCPGateway:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.use_cache = use_cache
+        self._lock = threading.Lock()
 
     def _cache_path(self, tool_id: str, arguments: dict[str, Any]) -> Path:
         key_payload = json.dumps(
@@ -51,11 +54,14 @@ class CachingMCPGateway:
 
     def call_tool(self, tool_id: str, arguments: dict[str, Any]) -> ToolCallResult:
         path = self._cache_path(tool_id, arguments)
-        if self.use_cache and path.exists():
-            try:
-                cached = json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+        if self.use_cache:
+            with self._lock:
                 cached = None
+                if path.exists():
+                    try:
+                        cached = json.loads(path.read_text(encoding="utf-8"))
+                    except (json.JSONDecodeError, OSError):
+                        cached = None
             if isinstance(cached, dict) and "raw_text" in cached:
                 raw_text = str(cached["raw_text"])
                 parsed: Any | None = None
@@ -85,9 +91,10 @@ class CachingMCPGateway:
             "duration_ms": result.duration_ms,
             "cached_at": time.time(),
         }
-        tmp_path = path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(path)
+        tmp_path = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        with self._lock:
+            tmp_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            tmp_path.replace(path)
         return result
 
     def close(self) -> None:

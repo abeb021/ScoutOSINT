@@ -310,6 +310,12 @@ def test_ddg_parser_and_search_via_mock_transport() -> None:
     with pytest.raises(ValueError, match="HTTP 503"):
         duckduckgo_search("q", client=_make_client(error_handler))
 
+    def challenge_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, text="<div class='anomaly-modal'>bots use DuckDuckGo too</div>")
+
+    with pytest.raises(ValueError, match="anti-bot challenge"):
+        duckduckgo_search("q", client=_make_client(challenge_handler))
+
 
 def test_wikipedia_and_wikidata_providers_via_mock_transport() -> None:
     captured: list[httpx.Request] = []

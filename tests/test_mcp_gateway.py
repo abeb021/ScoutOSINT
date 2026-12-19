@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from scout.domain.tools import NoiseLevel, ToolClass
@@ -55,3 +57,22 @@ def test_fixture_mcp_gateway_manifests_and_tool_calls() -> None:
 
         with pytest.raises(ToolNotFoundError):
             gateway.call_tool("fixture.nope", {})
+
+
+def test_mcp_gateway_serializes_concurrent_tool_calls() -> None:
+    with MCPGateway(default_mcp_configs(), timeout=10) as gateway:
+        usernames = ["demo", "ghost", "demo", "ghost", "demo", "ghost", "demo", "ghost"]
+
+        def call(username: str) -> tuple[str, int]:
+            result = gateway.call_tool("fixture.search_username", {"username": username})
+            parsed = result.parsed_json
+            assert isinstance(parsed, dict)
+            matches = parsed.get("matches")
+            assert isinstance(matches, list)
+            return username, len(matches)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(call, usernames))
+        assert all(
+            (count == 2 if username == "demo" else count == 0) for username, count in outcomes
+        )

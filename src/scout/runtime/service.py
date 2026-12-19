@@ -96,6 +96,40 @@ def infer_playbook_name(selector: str, question: str = "") -> str:
     return "person_username"
 
 
+class _ServiceGatewayProxy:
+    """Route engine gateway calls through the service's current gateway under a lock.
+
+    Gateway reloads (MCP settings changes) swap ``service.gateway`` atomically and close
+    the old process set only after in-flight calls finish, so background run threads never
+    talk to a half-closed gateway or a stale process table.
+    """
+
+    def __init__(self, service: ScoutService) -> None:
+        self._service = service
+
+    def _invoke(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        with self._service._gateway_lock:
+            return getattr(self._service.gateway, method)(*args, **kwargs)
+
+    def connect(self) -> None:
+        self._invoke("connect")
+
+    def list_manifests(self) -> Any:
+        return self._invoke("list_manifests")
+
+    def get_manifest(self, tool_id: str) -> Any:
+        return self._invoke("get_manifest", tool_id)
+
+    def call_tool(self, tool_id: str, arguments: dict[str, Any]) -> Any:
+        return self._invoke("call_tool", tool_id, arguments)
+
+    def health_snapshot(self) -> Any:
+        return self._invoke("health_snapshot")
+
+    def close(self) -> None:
+        return None
+
+
 class ScoutService:
     def __init__(
         self,
@@ -120,6 +154,7 @@ class ScoutService:
         else:
             mcp_path = None
         self._gateway_lock = threading.RLock()
+        self._reload_lock = threading.Lock()
         self.mcp_config_store = MCPConfigStore(self.data_dir, env_config_path=mcp_path)
         configs = self.mcp_config_store.load()
         if provider is not None:
@@ -211,24 +246,25 @@ class ScoutService:
         }
 
     def reload_gateway(self) -> dict[str, Any]:
-        configs = self.mcp_config_store.load()
-        new_gateway = MCPGateway(configs)
-        try:
-            new_gateway.connect()
-        except ToolGatewayError as exc:
-            new_gateway.close()
-            raise ValueError(f"MCP reload failed: {exc}") from exc
-        with self._gateway_lock:
-            old_gateway = self.gateway
-            self.gateway = new_gateway
-        old_gateway.close()
-        self.diagnostics.log(
-            "info",
-            "mcp_gateway_reloaded",
-            server_count=len(configs),
-            tool_count=len(new_gateway.list_manifests()),
-        )
-        return self.get_mcp_config()
+        with self._reload_lock:
+            configs = self.mcp_config_store.load()
+            new_gateway = MCPGateway(configs)
+            try:
+                new_gateway.connect()
+            except ToolGatewayError as exc:
+                new_gateway.close()
+                raise ValueError(f"MCP reload failed: {exc}") from exc
+            with self._gateway_lock:
+                old_gateway = self.gateway
+                self.gateway = new_gateway
+            old_gateway.close()
+            self.diagnostics.log(
+                "info",
+                "mcp_gateway_reloaded",
+                server_count=len(configs),
+                tool_count=len(new_gateway.list_manifests()),
+            )
+            return self.get_mcp_config()
 
     def save_mcp_server(self, config: MCPServerConfig) -> dict[str, Any]:
         validate_config_for_api(config)
@@ -817,7 +853,7 @@ class ScoutService:
         engine = RunEngine(
             store,
             provider,
-            self.gateway,
+            cast(Any, _ServiceGatewayProxy(self)),
             self.policy,
             redactor=self.redactor,
             retention_policy=self.retention_policy,

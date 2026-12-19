@@ -239,6 +239,8 @@ class _MCPServerProcess:
         self.config = resolved
         self.timeout = resolved.timeout_seconds or timeout
         self._next_id = 1
+        self._lock = threading.Lock()
+        self._closed = False
         env: dict[str, str] = {}
         for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV"):
             value = os.environ.get(key)
@@ -268,65 +270,81 @@ class _MCPServerProcess:
         *,
         notification: bool = False,
     ) -> dict[str, Any]:
-        if self.proc.stdin is None or self.proc.stdout is None:
-            raise ToolGatewayError(f"MCP server {self.config.id} has closed pipes")
-        request_id = self._next_id
-        self._next_id += 1
-        message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            message["params"] = params
-        if not notification:
-            message["id"] = request_id
-        try:
-            self.proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
-            self.proc.stdin.flush()
-        except OSError as exc:
-            raise ToolGatewayError(
-                f"failed to write to MCP server {self.config.id}: {exc}"
-            ) from exc
-        if notification:
-            return {}
-
-        deadline = time.monotonic() + self.timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
-            readable, _, _ = select.select([self.proc.stdout], [], [], remaining)
-            if not readable:
-                raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
-            line = self.proc.stdout.readline()
-            if not line:
-                raise ToolGatewayError(
-                    f"MCP server {self.config.id} exited during {method} (code={self.proc.poll()})"
-                )
-            line = line.strip()
-            if not line:
-                continue
+        # A stdio JSON-RPC pipe is a single ordered stream: serialize request/response
+        # pairs so concurrent runs cannot steal each other's responses.
+        with self._lock:
+            if self._closed:
+                raise ToolGatewayError(f"MCP server {self.config.id} is closed")
+            if self.proc.stdin is None or self.proc.stdout is None:
+                raise ToolGatewayError(f"MCP server {self.config.id} has closed pipes")
+            request_id = self._next_id
+            self._next_id += 1
+            message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                message["params"] = params
+            if not notification:
+                message["id"] = request_id
             try:
-                response = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if response.get("id") != request_id:
-                continue
-            if "error" in response:
-                error = response["error"]
+                self.proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
+                self.proc.stdin.flush()
+            except OSError as exc:
                 raise ToolGatewayError(
-                    f"MCP server {self.config.id} error: {error.get('message', error)}"
-                )
-            result = response.get("result", {})
-            return result if isinstance(result, dict) else {"result": result}
+                    f"failed to write to MCP server {self.config.id}: {exc}"
+                ) from exc
+            if notification:
+                return {}
+
+            deadline = time.monotonic() + self.timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
+                readable, _, _ = select.select([self.proc.stdout], [], [], remaining)
+                if not readable:
+                    raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
+                line = self.proc.stdout.readline()
+                if not line:
+                    raise ToolGatewayError(
+                        f"MCP server {self.config.id} exited during {method} "
+                        f"(code={self.proc.poll()})"
+                    )
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    response = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if response.get("id") != request_id:
+                    continue
+                if "error" in response:
+                    error = response["error"]
+                    raise ToolGatewayError(
+                        f"MCP server {self.config.id} error: {error.get('message', error)}"
+                    )
+                result = response.get("result", {})
+                return result if isinstance(result, dict) else {"result": result}
 
     def close(self) -> None:
-        if self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=2)
-            except Exception:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            process = self.proc
+        try:
+            if process.poll() is None:
+                process.terminate()
                 try:
-                    self.proc.kill()
+                    process.wait(timeout=2)
                 except Exception:
-                    pass
+                    process.kill()
+        finally:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 class MCPGateway:
@@ -346,37 +364,51 @@ class MCPGateway:
         self._server_configs: dict[str, MCPServerConfig] = {}
         self._health: dict[str, ToolHealthState] = {}
         self._health_lock = threading.Lock()
+        self._lock = threading.RLock()
         self._connected = False
 
     def connect(self) -> None:
-        if self._connected:
-            return
-        for config in self.configs:
-            self._server_configs[config.id] = config
-            process = _MCPServerProcess(config, timeout=self.timeout)
-            self._processes[config.id] = process
-            process.request(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "scout", "version": "0.1.0"},
-                },
-            )
-            process.request("notifications/initialized", notification=True)
-            tools_result = process.request("tools/list", {})
-            raw_tools = tools_result.get("tools", [])
-            if not isinstance(raw_tools, list):
-                raw_tools = []
-            for raw_tool in raw_tools:
-                if not isinstance(raw_tool, dict):
-                    continue
-                manifest = self._manifest_from_tool(config, raw_tool)
-                self._manifests[manifest.id] = manifest
-                self._tool_routes[manifest.id] = (config.id, manifest.name)
-                with self._health_lock:
-                    self._health.setdefault(manifest.id, ToolHealthState())
-        self._connected = True
+        with self._lock:
+            if self._connected:
+                return
+            started: list[_MCPServerProcess] = []
+            try:
+                for config in self.configs:
+                    self._server_configs[config.id] = config
+                    process = _MCPServerProcess(config, timeout=self.timeout)
+                    started.append(process)
+                    self._processes[config.id] = process
+                    process.request(
+                        "initialize",
+                        {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {},
+                            "clientInfo": {"name": "scout", "version": "0.1.0"},
+                        },
+                    )
+                    process.request("notifications/initialized", notification=True)
+                    tools_result = process.request("tools/list", {})
+                    raw_tools = tools_result.get("tools", [])
+                    if not isinstance(raw_tools, list):
+                        raw_tools = []
+                    for raw_tool in raw_tools:
+                        if not isinstance(raw_tool, dict):
+                            continue
+                        manifest = self._manifest_from_tool(config, raw_tool)
+                        self._manifests[manifest.id] = manifest
+                        self._tool_routes[manifest.id] = (config.id, manifest.name)
+                        with self._health_lock:
+                            self._health.setdefault(manifest.id, ToolHealthState())
+                self._connected = True
+            except Exception:
+                for process in started:
+                    process.close()
+                self._processes.clear()
+                self._manifests.clear()
+                self._tool_routes.clear()
+                self._server_configs.clear()
+                self._connected = False
+                raise
 
     def _manifest_from_tool(
         self, config: MCPServerConfig, raw_tool: dict[str, Any]
@@ -435,13 +467,15 @@ class MCPGateway:
 
     def list_manifests(self) -> list[ToolManifest]:
         self.connect()
-        return list(self._manifests.values())
+        with self._lock:
+            return list(self._manifests.values())
 
     def get_manifest(self, tool_id: str) -> ToolManifest:
         self.connect()
-        if tool_id not in self._manifests:
-            raise ToolNotFoundError(f"unknown tool: {tool_id}")
-        return self._manifests[tool_id]
+        with self._lock:
+            if tool_id not in self._manifests:
+                raise ToolNotFoundError(f"unknown tool: {tool_id}")
+            return self._manifests[tool_id]
 
     def _check_circuit(self, tool_id: str) -> None:
         with self._health_lock:
@@ -466,8 +500,9 @@ class MCPGateway:
             state.circuit_open_until = None
 
     def _record_failure(self, tool_id: str, error: Exception) -> None:
-        manifest = self._manifests.get(tool_id)
-        config = self._server_configs.get(manifest.server_id) if manifest is not None else None
+        with self._lock:
+            manifest = self._manifests.get(tool_id)
+            config = self._server_configs.get(manifest.server_id) if manifest is not None else None
         max_failures = config.max_failures if config is not None else 3
         cooldown = config.cooldown_seconds if config is not None else 30.0
         now = time.time()
@@ -485,24 +520,34 @@ class MCPGateway:
                 self.connect()
             except ToolGatewayError:
                 pass
-        with self._health_lock:
-            return [
-                {
-                    **state.as_dict(tool_id),
-                    "server_id": (
-                        self._manifests[tool_id].server_id if tool_id in self._manifests else None
-                    ),
-                }
-                for tool_id, state in sorted(self._health.items())
-            ]
+        with self._lock:
+            with self._health_lock:
+                return [
+                    {
+                        **state.as_dict(tool_id),
+                        "server_id": (
+                            self._manifests[tool_id].server_id
+                            if tool_id in self._manifests
+                            else None
+                        ),
+                    }
+                    for tool_id, state in sorted(self._health.items())
+                ]
 
     def call_tool(self, tool_id: str, arguments: dict[str, Any]) -> ToolCallResult:
         self.connect()
-        if tool_id not in self._manifests:
-            raise ToolNotFoundError(f"unknown tool: {tool_id}")
+        with self._lock:
+            manifest = self._manifests.get(tool_id)
+            if manifest is None:
+                raise ToolNotFoundError(f"unknown tool: {tool_id}")
+            route = self._tool_routes.get(tool_id)
+            if route is None:
+                raise ToolNotFoundError(f"unknown tool: {tool_id}")
+            server_id, tool_name = route
+            process = self._processes.get(server_id)
+            if process is None:
+                raise ToolGatewayError(f"MCP server {server_id} is not running")
         self._check_circuit(tool_id)
-        server_id, tool_name = self._tool_routes[tool_id]
-        process = self._processes[server_id]
         started = time.monotonic()
         try:
             result = process.request(
@@ -520,7 +565,7 @@ class MCPGateway:
                 content_type = "application/json"
             except (json.JSONDecodeError, TypeError):
                 parsed = None
-            validate_tool_output(self._manifests[tool_id], parsed)
+            validate_tool_output(manifest, parsed)
         except ToolGatewayError as exc:
             self._record_failure(tool_id, exc)
             raise
@@ -536,13 +581,15 @@ class MCPGateway:
         )
 
     def close(self) -> None:
-        for process in self._processes.values():
+        with self._lock:
+            processes = list(self._processes.values())
+            self._processes.clear()
+            self._manifests.clear()
+            self._tool_routes.clear()
+            self._server_configs.clear()
+            self._connected = False
+        for process in processes:
             process.close()
-        self._processes.clear()
-        self._manifests.clear()
-        self._tool_routes.clear()
-        self._server_configs.clear()
-        self._connected = False
 
     def __enter__(self) -> MCPGateway:
         self.connect()

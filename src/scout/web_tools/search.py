@@ -319,6 +319,15 @@ def duckduckgo_search(
         except httpx.HTTPError as exc:
             raise ValueError(f"DuckDuckGo request failed: {exc}") from exc
     if response.status_code != 200:
+        body_lower = response.text.lower()
+        if response.status_code == 202 and (
+            "anomaly" in body_lower or "bots use duckduckgo" in body_lower
+        ):
+            raise ValueError(
+                "DuckDuckGo returned an anti-bot challenge (HTTP 202); automated search "
+                "from this host is blocked — configure TAVILY_API_KEY/BRAVE_SEARCH_API_KEY/"
+                "SERPER_API_KEY or use providers=wikipedia,wikidata"
+            )
         raise ValueError(f"DuckDuckGo returned HTTP {response.status_code}")
     return parse_duckduckgo_html(response.text)[:max_results]
 
