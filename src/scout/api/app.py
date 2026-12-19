@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
+from ..store.case_store import StoreManager
 from ..store.models import ApprovalStatus
 from ..team import ActorContext, Role, role_allows
 from ..tools.gateway import MCPServerConfig
@@ -590,6 +591,52 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             dry_run=body.dry_run,
             operator=actor.id,
         )
+
+    @app.get("/api/backup")
+    def create_backup_archive(
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> Response:
+        import tempfile
+
+        from ..backup import create_backup
+
+        with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
+            archive_path = Path(tmp) / "scout-backup.zip"
+            create_backup(current_service(request).data_dir, archive_path)
+            data = archive_path.read_bytes()
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="scout-backup.zip"'},
+        )
+
+    @app.post("/api/restore")
+    async def restore_backup_archive(
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        import tempfile
+
+        from ..backup import restore_backup
+
+        body = await request.body()
+        if not body:
+            raise ValueError("empty backup archive body")
+        service_obj = current_service(request)
+        with tempfile.TemporaryDirectory(prefix="scout-restore-") as tmp:
+            archive_path = Path(tmp) / "scout-backup.zip"
+            archive_path.write_bytes(body)
+            result = restore_backup(archive_path, service_obj.data_dir, overwrite=overwrite)
+        service_obj.manager = StoreManager(service_obj.data_dir)
+        return result
+
+    @app.get("/api/verify", dependencies=[Depends(require_token)])
+    def verify_data(request: Request) -> dict[str, Any]:
+        from ..backup import verify_data_dir
+
+        return verify_data_dir(current_service(request).data_dir)
 
     # --------------------------------------------------------------- benchmarks
 

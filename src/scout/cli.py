@@ -232,6 +232,42 @@ def _cmd_export_case(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_backup(args: argparse.Namespace) -> int:
+    from .backup import create_backup
+
+    result = create_backup(_resolve_data_dir(args.data_dir), Path(args.output))
+    _print_json(result)
+    return 0
+
+
+def _cmd_restore(args: argparse.Namespace) -> int:
+    from .backup import restore_backup
+
+    result = restore_backup(
+        Path(args.archive),
+        _resolve_data_dir(args.data_dir),
+        overwrite=args.overwrite,
+    )
+    _print_json(result)
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from .backup import verify_data_dir
+
+    result = verify_data_dir(_resolve_data_dir(args.data_dir))
+    if args.json:
+        _print_json(result)
+    else:
+        print(
+            f"verify: {'OK' if result['ok'] else 'FAIL'} — "
+            f"{result['case_count']} case(s), {len(result['errors'])} error(s)"
+        )
+        for error in result["errors"]:
+            print(f"  - {error}")
+    return 0 if result["ok"] else 1
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     with _client(args) as client:
         config = client.config()
@@ -412,6 +448,22 @@ def build_parser() -> argparse.ArgumentParser:
     export_case.add_argument("--output", required=True)
     export_case.add_argument("--redact", action="store_true", help="Omit raw evidence blobs")
     export_case.set_defaults(func=_cmd_export_case)
+
+    backup = sub.add_parser("backup", help="Create a local backup archive of cases/config")
+    backup.add_argument("output", help="Output zip path")
+    backup.add_argument("--data-dir", default=None)
+    backup.set_defaults(func=_cmd_backup)
+
+    restore = sub.add_parser("restore", help="Restore a local backup archive")
+    restore.add_argument("archive", help="Backup zip path")
+    restore.add_argument("--data-dir", default=None)
+    restore.add_argument("--overwrite", action="store_true")
+    restore.set_defaults(func=_cmd_restore)
+
+    verify = sub.add_parser("verify", help="Verify event chains and blob integrity")
+    verify.add_argument("--data-dir", default=None)
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=_cmd_verify)
 
     status = sub.add_parser("status", help="Show local API status via client SDK")
     _add_client_args(status)
