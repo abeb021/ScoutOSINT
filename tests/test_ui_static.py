@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from scout.api.app import create_app
+from scout.providers.scripted import ScriptedProvider
+from scout.runtime.service import ScoutService
+
+
+@contextmanager
+def make_client(tmp_path: Path) -> Iterator[TestClient]:
+    service = ScoutService(
+        data_dir=tmp_path / f"ui-static-{uuid4().hex}",
+        provider=ScriptedProvider([]),
+        token="test-token",
+    )
+    client = TestClient(create_app(service))
+    try:
+        yield client
+    finally:
+        client.close()
+        service.close()
+
+
+def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        index = client.get("/")
+        assert index.status_code == 200
+        text = index.text
+        assert 'id="artifact-discovery"' in text
+        assert 'id="artifacts-pane" class="artifacts-pane hidden"' in text
+        assert 'class="session-workspace"' in text
+        assert "/static/js/providers.js" in text
+        assert "/static/js/chat.js" in text
+
+        assets = sorted(set(re.findall(r'(?:src|href)="(/static/[^"]+)"', text)))
+        assert any(asset.endswith("/styles.css") for asset in assets)
+        assert any(asset.endswith("/js/app.js") for asset in assets)
+        for asset in assets:
+            response = client.get(asset)
+            assert response.status_code == 200, asset
+
+        # Product-facing UI must not advertise demo/fixture/synthetic content.
+        static_text = "\n".join(client.get(asset).text for asset in assets) + text
+        lowered = static_text.lower()
+        for forbidden in ("@demo", "synthetic", "fixture", "demo"):
+            assert forbidden not in lowered, forbidden
+
+
+def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        providers_js = client.get("/static/js/providers.js").text
+        assert "PROVIDER_PRESETS" in providers_js
+        assert 'id="provider-model"' in providers_js
+        assert 'id="provider-api-key"' in providers_js
+        assert '<details class="provider-advanced">' in providers_js
