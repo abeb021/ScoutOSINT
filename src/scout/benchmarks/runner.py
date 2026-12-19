@@ -17,6 +17,7 @@ from ..runtime.service import ScoutService
 DEFAULT_TASKS: list[dict[str, Any]] = [
     {
         "id": "demo_basic",
+        "playbook": "person_username",
         "selector": "@demo",
         "question": "Which synthetic profiles belong to @demo?",
         "gold_display_name": "Demo Person",
@@ -24,6 +25,7 @@ DEFAULT_TASKS: list[dict[str, Any]] = [
     },
     {
         "id": "alice_single",
+        "playbook": "person_username",
         "selector": "alice",
         "question": "Which synthetic profiles belong to alice?",
         "gold_display_name": "Alice Analyst",
@@ -31,6 +33,7 @@ DEFAULT_TASKS: list[dict[str, Any]] = [
     },
     {
         "id": "bob_multi",
+        "playbook": "person_username",
         "selector": "@bob",
         "question": "Which synthetic profiles belong to @bob?",
         "gold_display_name": "Bob Builder",
@@ -38,22 +41,40 @@ DEFAULT_TASKS: list[dict[str, Any]] = [
     },
     {
         "id": "ghost_none",
+        "playbook": "person_username",
         "selector": "ghost",
         "question": "Which synthetic profiles belong to ghost?",
         "gold_display_name": "",
         "negative": True,
     },
+    {
+        "id": "acme_company",
+        "playbook": "company_registry",
+        "selector": "Acme Research",
+        "question": "Which registry entity matches Acme Research?",
+        "gold_display_name": "Acme Research Ltd",
+        "negative": False,
+    },
+    {
+        "id": "acme_domain",
+        "playbook": "domain_infrastructure",
+        "selector": "acme.example",
+        "question": "What passive infrastructure is linked to acme.example?",
+        "gold_display_name": "acme.example",
+        "negative": False,
+    },
 ]
 
 METHODOLOGY = (
-    "Hermetic synthetic person/username tasks run against the fixture MCP server with "
+    "Hermetic synthetic tasks across person/username, company/registry, and "
+    "domain/infrastructure playbooks run against the fixture MCP server with "
     "DemoProvider in unrestricted mode. Scores measure evidence citation validity, "
     "false positives, gold-answer completeness, traceability, tool calls, cost, and latency. "
     "Live-web tasks are out of scope for this starter benchmark."
 )
 
 
-def _run_task(service: ScoutService, task: dict[str, Any], temp_root: Path) -> dict[str, Any]:
+def _run_task(service: ScoutService, task: dict[str, Any]) -> dict[str, Any]:
     case = service.create_case(
         title=f"Benchmark — {task['id']}",
         question=str(task["question"]),
@@ -66,7 +87,7 @@ def _run_task(service: ScoutService, task: dict[str, Any], temp_root: Path) -> d
     run = service.start_run(
         case.id,
         mode=AutonomyMode.UNRESTRICTED,
-        playbook="person_username",
+        playbook=str(task.get("playbook", "person_username")),
         max_steps=8,
         background=False,
     )
@@ -128,6 +149,7 @@ def _run_task(service: ScoutService, task: dict[str, Any], temp_root: Path) -> d
     replay = store.replay_run(run.id)
     return {
         "id": task["id"],
+        "playbook": str(task.get("playbook", "person_username")),
         "selector": task["selector"],
         "negative": negative,
         "case_id": case.id,
@@ -168,7 +190,7 @@ def run_benchmark(
         )
         try:
             for task in benchmark_tasks:
-                task_results.append(_run_task(service, task, temp_root))
+                task_results.append(_run_task(service, task))
         finally:
             service.close()
 
@@ -204,8 +226,8 @@ def run_benchmark(
     }
     return {
         "generated_at": utc_now().isoformat(),
-        "benchmark": "person_username_starter",
-        "version": "0.1.0",
+        "benchmark": "osint_playbooks_starter",
+        "version": "0.2.0",
         "methodology": METHODOLOGY,
         "metrics": metrics,
         "tasks": task_results,

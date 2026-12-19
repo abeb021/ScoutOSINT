@@ -550,7 +550,7 @@ function renderBenchmark() {
   `).join("");
   const rows = (result.tasks || []).map((task) => `
     <tr>
-      <td class="mono">${esc(task.id)}</td>
+      <td class="mono">${esc(task.id)}<br><span class="muted">${esc(task.playbook || "")}</span></td>
       <td>${esc(task.selector)}${task.negative ? ` <span class="pill">negative</span>` : ""}</td>
       <td class="${task.passed ? "pass" : "fail"}">${task.passed ? "PASS" : "FAIL"}</td>
       <td>${esc(task.run_status)}</td>
@@ -611,6 +611,13 @@ async function loadConfig() {
     state.config = await api("/api/config");
     const provider = state.config.provider;
     document.getElementById("provider-badge").textContent = `provider: ${provider.name} · ${provider.mode}`;
+    const playbookSelect = document.getElementById("run-playbook");
+    playbookSelect.innerHTML = (state.config.playbooks || [])
+      .map((playbook) => `<option value="${esc(playbook.name)}">${esc(playbook.name)} v${esc(playbook.version)}</option>`)
+      .join("");
+    if ((state.config.playbooks || []).some((playbook) => playbook.name === "person_username")) {
+      playbookSelect.value = "person_username";
+    }
   } catch (error) {
     document.getElementById("provider-badge").textContent = "provider: error";
     toast(error.message, true);
@@ -711,10 +718,11 @@ async function startRun() {
   button.disabled = true;
   try {
     const mode = document.getElementById("run-mode").value;
+    const playbook = document.getElementById("run-playbook").value || "person_username";
     const maxSteps = Number(document.getElementById("run-max-steps").value) || 12;
     const run = await api(`/api/cases/${state.activeCaseId}/runs`, {
       method: "POST",
-      body: { mode, playbook: "person_username", max_steps: maxSteps },
+      body: { mode, playbook, max_steps: maxSteps },
     });
     toast(`Run started: ${run.id}`);
     switchTab("runs");

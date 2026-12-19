@@ -1,0 +1,19 @@
+{
+  "name": "company_registry",
+  "version": "0.1.0",
+  "title": "Company / Registry Investigation",
+  "description": "Investigate a company or organization using passive registry and profile tools, resolving candidate entities, officers, and evidence-backed affiliations.",
+  "selector_examples": ["Acme Research", "Synthetic Widgets LLC"],
+  "questions": [
+    "Which registry entity matches the selector?",
+    "Who are the listed officers or affiliated people?",
+    "Which domains, addresses, or organizations are linked to the entity?",
+    "What contradictions or unanswered gaps remain?"
+  ],
+  "default_policy": {
+    "passive_tools": "allow",
+    "active_or_noisy_tools": "ask",
+    "identity_matches": "analyst_review"
+  },
+  "report_template": "company_registry_report"
+}

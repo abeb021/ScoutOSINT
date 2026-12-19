@@ -1,7 +1,8 @@
 """Minimal stdio MCP server exposing synthetic fixture tools.
 
 Protocol: newline-delimited JSON-RPC 2.0 over stdin/stdout.
-Tools: search_username / fetch_profile (passive) and active_probe (active/noisy).
+Passive tools cover person/username, company/registry, and domain/infrastructure
+playbooks; active_probe is active/noisy and used for policy testing.
 """
 
 from __future__ import annotations
@@ -10,7 +11,32 @@ import json
 import sys
 from typing import Any
 
-from .data import active_probe, fetch_profile, search_username
+from .data import (
+    active_probe,
+    dns_lookup,
+    fetch_profile,
+    lookup_company,
+    passive_dns,
+    search_company,
+    search_username,
+    whois_domain,
+)
+
+
+def _string_schema(key: str, description: str) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {key: {"type": "string", "minLength": 1, "description": description}},
+        "required": [key],
+        "additionalProperties": False,
+    }
+
+
+PASSIVE_ANNOTATIONS: dict[str, Any] = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "openWorldHint": False,
+}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -19,37 +45,56 @@ TOOLS: list[dict[str, Any]] = [
             "Search the synthetic local fixture corpus for profiles matching a username. "
             "Passive and offline."
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"username": {"type": "string", "minLength": 1}},
-            "required": ["username"],
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+        "inputSchema": _string_schema("username", "Username or @handle to search"),
+        "annotations": PASSIVE_ANNOTATIONS,
     },
     {
         "name": "fetch_profile",
-        "description": ("Fetch details for a synthetic fixture profile id. Passive and offline."),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"profile_id": {"type": "string", "minLength": 1}},
-            "required": ["profile_id"],
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+        "description": "Fetch details for a synthetic fixture profile id. Passive and offline.",
+        "inputSchema": _string_schema("profile_id", "Fixture profile id"),
+        "annotations": PASSIVE_ANNOTATIONS,
+    },
+    {
+        "name": "search_company",
+        "description": "Search the synthetic company registry fixture. Passive and offline.",
+        "inputSchema": _string_schema("query", "Company name or alias"),
+        "annotations": PASSIVE_ANNOTATIONS,
+    },
+    {
+        "name": "lookup_company",
+        "description": "Look up a synthetic company registry record by id. Passive and offline.",
+        "inputSchema": _string_schema("company_id", "Fixture company id"),
+        "annotations": PASSIVE_ANNOTATIONS,
+    },
+    {
+        "name": "whois_domain",
+        "description": "Look up synthetic passive WHOIS metadata for a domain. Offline.",
+        "inputSchema": _string_schema("domain", "Domain name"),
+        "annotations": PASSIVE_ANNOTATIONS,
+    },
+    {
+        "name": "dns_lookup",
+        "description": "Resolve synthetic DNS records for a domain. Passive and offline.",
+        "inputSchema": _string_schema("domain", "Domain name"),
+        "annotations": PASSIVE_ANNOTATIONS,
+    },
+    {
+        "name": "passive_dns",
+        "description": "List synthetic passive-DNS hostnames for a domain. Passive and offline.",
+        "inputSchema": _string_schema("domain", "Domain name"),
+        "annotations": PASSIVE_ANNOTATIONS,
     },
     {
         "name": "active_probe",
         "description": (
             "Simulated active network probe against a target. Noisy and used for policy testing."
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"target": {"type": "string", "minLength": 1}},
-            "required": ["target"],
-            "additionalProperties": False,
+        "inputSchema": _string_schema("target", "Target identifier"),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "openWorldHint": True,
         },
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
     },
 ]
 
@@ -67,6 +112,16 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _tool_result(search_username(str(arguments["username"])))
         if name == "fetch_profile":
             return _tool_result(fetch_profile(str(arguments["profile_id"])))
+        if name == "search_company":
+            return _tool_result(search_company(str(arguments["query"])))
+        if name == "lookup_company":
+            return _tool_result(lookup_company(str(arguments["company_id"])))
+        if name == "whois_domain":
+            return _tool_result(whois_domain(str(arguments["domain"])))
+        if name == "dns_lookup":
+            return _tool_result(dns_lookup(str(arguments["domain"])))
+        if name == "passive_dns":
+            return _tool_result(passive_dns(str(arguments["domain"])))
         if name == "active_probe":
             return _tool_result(active_probe(str(arguments["target"])))
         return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)

@@ -87,8 +87,12 @@ def test_api_ui_auth_and_config(tmp_path: Path) -> None:
         assert body["provider"]["mode"] == "demo"
         assert body["local_first"] is True
         assert body["telemetry"] is False
-        assert len(body["tools"]) == 3
-        assert body["playbooks"][0]["name"] == "person_username"
+        assert len(body["tools"]) == 8
+        assert {pb["name"] for pb in body["playbooks"]} >= {
+            "person_username",
+            "company_registry",
+            "domain_infrastructure",
+        }
 
 
 def test_api_case_run_report_decisions_replay_diff_export_import(tmp_path: Path) -> None:
@@ -311,7 +315,7 @@ def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
         result = benchmark.json()
         assert result["metrics"]["task_pass_rate"] == 1.0
         assert result["metrics"]["citation_accuracy"] == 1.0
-        assert len(result["tasks"]) == 4
+        assert len(result["tasks"]) == 6
         latest = client.get("/api/benchmarks/latest", headers=HEADERS).json()
         assert latest["available"] is True
         assert latest["metrics"]["completeness"] == 1.0

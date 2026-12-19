@@ -9,6 +9,14 @@ from typing import Any
 from .base import LLMProvider, LLMResponse, ProviderCapabilities, ProviderError, ProviderUsage
 
 
+def _parse_result(observation: dict[str, Any]) -> dict[str, Any]:
+    try:
+        parsed = json.loads(str(observation.get("result_text", "")))
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 class DemoProvider(LLMProvider):
     name = "demo"
     model = "scout-demo-planner-v1"
@@ -52,7 +60,12 @@ class DemoProvider(LLMProvider):
     def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
         case = state.get("case", {})
         selector = str(case.get("selector", "")).strip()
-        username = selector.lstrip("@").lower()
+        playbook = state.get("playbook", {})
+        playbook_name = (
+            str(playbook.get("name", "person_username"))
+            if isinstance(playbook, dict)
+            else "person_username"
+        )
         tools = [item for item in state.get("tools", []) if isinstance(item, dict)]
         tools_by_name = {str(tool.get("name")): tool for tool in tools}
         observations = [item for item in state.get("observations", []) if isinstance(item, dict)]
@@ -61,6 +74,32 @@ class DemoProvider(LLMProvider):
         findings = [node for node in nodes if node.get("kind") == "finding"]
         gaps = [node for node in nodes if node.get("kind") == "gap"]
 
+        if findings:
+            return {
+                "action": "finish",
+                "summary": (
+                    f"Completed investigation for {selector}; {len(findings)} finding(s) present."
+                ),
+            }
+        if gaps:
+            return {
+                "action": "finish",
+                "summary": f"Investigation for {selector} stopped with a recorded gap.",
+            }
+
+        if playbook_name == "company_registry":
+            return self._decide_company(selector, tools_by_name, observations)
+        if playbook_name == "domain_infrastructure":
+            return self._decide_domain(selector, tools_by_name, observations)
+        return self._decide_person(selector, tools_by_name, observations)
+
+    def _decide_person(
+        self,
+        selector: str,
+        tools_by_name: dict[str, dict[str, Any]],
+        observations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        username = selector.lstrip("@").lower()
         search_obs = [obs for obs in observations if obs.get("tool_name") == "search_username"]
         if not search_obs:
             tool = tools_by_name.get("search_username")
@@ -77,35 +116,14 @@ class DemoProvider(LLMProvider):
                 "reason": "No username search tool is configured.",
             }
 
-        if findings:
-            return {
-                "action": "finish",
-                "summary": (
-                    f"Completed fixture investigation for @{username}; "
-                    f"{len(findings)} finding(s) present."
-                ),
-            }
-
         last_search = search_obs[-1]
-        result_text = str(last_search.get("result_text", ""))
-        matches: list[dict[str, Any]] = []
-        try:
-            parsed = json.loads(result_text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("matches"), list):
-                matches = [m for m in parsed["matches"] if isinstance(m, dict)]
-        except json.JSONDecodeError:
-            matches = []
-
+        parsed = _parse_result(last_search)
+        matches = [m for m in parsed.get("matches", []) if isinstance(m, dict)]
         if not matches:
-            if not gaps:
-                return {
-                    "action": "record_gap",
-                    "question": f"Are there profiles matching @{username}?",
-                    "reason": "The fixture search returned no matching profiles.",
-                }
             return {
-                "action": "finish",
-                "summary": f"No fixture profiles found for @{username}; gap recorded.",
+                "action": "record_gap",
+                "question": f"Are there profiles matching @{username}?",
+                "reason": "The fixture search returned no matching profiles.",
             }
 
         first = matches[0]
@@ -122,12 +140,9 @@ class DemoProvider(LLMProvider):
 
         profile = first
         if fetch_obs:
-            try:
-                fetched = json.loads(str(fetch_obs[-1].get("result_text", "")))
-                if isinstance(fetched, dict) and isinstance(fetched.get("profile"), dict):
-                    profile = fetched["profile"]
-            except json.JSONDecodeError:
-                profile = first
+            fetched = _parse_result(fetch_obs[-1])
+            if isinstance(fetched.get("profile"), dict):
+                profile = fetched["profile"]
         display_name = str(profile.get("display_name") or first.get("display_name") or username)
         platform = str(profile.get("platform") or first.get("platform") or "fixture")
         evidence_ids = [
@@ -142,4 +157,136 @@ class DemoProvider(LLMProvider):
             ),
             "evidence_ids": evidence_ids,
             "rationale": "Synthetic fixture match supported by retained profile evidence.",
+        }
+
+    def _decide_company(
+        self,
+        selector: str,
+        tools_by_name: dict[str, dict[str, Any]],
+        observations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        query = selector.lstrip("@").lower()
+        search_obs = [obs for obs in observations if obs.get("tool_name") == "search_company"]
+        if not search_obs:
+            tool = tools_by_name.get("search_company")
+            if tool is not None:
+                return {
+                    "action": "call_tool",
+                    "tool_id": tool.get("id"),
+                    "arguments": {"query": query},
+                    "rationale": "Search the synthetic registry fixture for matching entities.",
+                }
+            return {
+                "action": "record_gap",
+                "question": f"Can we search the registry for {selector}?",
+                "reason": "No company search tool is configured.",
+            }
+
+        parsed = _parse_result(search_obs[-1])
+        matches = [m for m in parsed.get("matches", []) if isinstance(m, dict)]
+        if not matches:
+            return {
+                "action": "record_gap",
+                "question": f"Does a registry entity match {selector}?",
+                "reason": "The fixture company search returned no matching entities.",
+            }
+
+        first = matches[0]
+        company_id = str(first.get("company_id", ""))
+        lookup_obs = [obs for obs in observations if obs.get("tool_name") == "lookup_company"]
+        lookup_tool = tools_by_name.get("lookup_company")
+        if lookup_tool is not None and company_id and not lookup_obs:
+            return {
+                "action": "call_tool",
+                "tool_id": lookup_tool.get("id"),
+                "arguments": {"company_id": company_id},
+                "rationale": "Fetch full synthetic registry details for the candidate entity.",
+            }
+
+        company = first
+        if lookup_obs:
+            looked_up = _parse_result(lookup_obs[-1])
+            if isinstance(looked_up.get("company"), dict):
+                company = looked_up["company"]
+        legal_name = str(company.get("legal_name") or selector)
+        registration = str(company.get("registration_number") or "unknown")
+        jurisdiction = str(company.get("jurisdiction") or "unknown")
+        evidence_ids = [
+            str(obs.get("evidence_id"))
+            for obs in [*search_obs, *lookup_obs]
+            if obs.get("evidence_id")
+        ]
+        return {
+            "action": "propose_finding",
+            "claim": (
+                f"Synthetic registry entity {legal_name} matches selector {selector} "
+                f"(registration {registration}, jurisdiction {jurisdiction})."
+            ),
+            "evidence_ids": evidence_ids,
+            "rationale": "Synthetic registry match supported by retained lookup evidence.",
+        }
+
+    def _decide_domain(
+        self,
+        selector: str,
+        tools_by_name: dict[str, dict[str, Any]],
+        observations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        domain = selector.strip().lower()
+        if "://" in domain:
+            domain = domain.split("://", 1)[1]
+        domain = domain.split("/", 1)[0].split(":", 1)[0].lstrip(".")
+        whois_obs = [obs for obs in observations if obs.get("tool_name") == "whois_domain"]
+        if not whois_obs:
+            tool = tools_by_name.get("whois_domain")
+            if tool is not None:
+                return {
+                    "action": "call_tool",
+                    "tool_id": tool.get("id"),
+                    "arguments": {"domain": domain},
+                    "rationale": "Look up passive WHOIS metadata for the selector domain.",
+                }
+            return {
+                "action": "record_gap",
+                "question": f"Can we resolve registration data for {domain}?",
+                "reason": "No domain WHOIS tool is configured.",
+            }
+
+        whois = _parse_result(whois_obs[-1])
+        if whois.get("found") is False:
+            return {
+                "action": "record_gap",
+                "question": f"Does domain {domain} have a registration record?",
+                "reason": "The fixture WHOIS lookup returned no record.",
+            }
+
+        dns_obs = [obs for obs in observations if obs.get("tool_name") == "dns_lookup"]
+        dns_tool = tools_by_name.get("dns_lookup")
+        if dns_tool is not None and not dns_obs:
+            return {
+                "action": "call_tool",
+                "tool_id": dns_tool.get("id"),
+                "arguments": {"domain": domain},
+                "rationale": "Resolve passive DNS records for the domain.",
+            }
+
+        dns = _parse_result(dns_obs[-1]) if dns_obs else {}
+        raw_records = dns.get("records")
+        records: dict[str, Any] = raw_records if isinstance(raw_records, dict) else {}
+        raw_a = records.get("A")
+        a_records: list[Any] = raw_a if isinstance(raw_a, list) else []
+        ip = str(a_records[0]) if a_records else "unknown"
+        registrant = str(whois.get("registrant") or "unknown")
+        asn = str(dns.get("asn") or "unknown")
+        evidence_ids = [
+            str(obs.get("evidence_id")) for obs in [*whois_obs, *dns_obs] if obs.get("evidence_id")
+        ]
+        return {
+            "action": "propose_finding",
+            "claim": (
+                f"Domain {domain} is registered to {registrant} and resolves to {ip} ({asn}) "
+                "in the synthetic fixture."
+            ),
+            "evidence_ids": evidence_ids,
+            "rationale": "Synthetic domain registration and DNS evidence support the claim.",
         }
