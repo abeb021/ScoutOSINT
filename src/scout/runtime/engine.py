@@ -169,6 +169,11 @@ class RunEngine:
                         if checkpoint.get("compacted_summary") is not None
                         else None
                     ),
+                    user_message=(
+                        str(checkpoint.get("user_message"))
+                        if checkpoint.get("user_message") is not None
+                        else None
+                    ),
                 )
                 messages = build_planner_messages(state, playbook)
                 turn_started = time.monotonic()
@@ -1127,6 +1132,7 @@ class RunEngine:
         playbook: PlaybookDefinition,
         steering: list[Any] | None = None,
         compaction_summary: str | None = None,
+        user_message: str | None = None,
     ) -> dict[str, Any]:
         trimmed_observations: list[dict[str, Any]] = []
         for obs in observations[-PROMPT_OBSERVATION_WINDOW:]:
@@ -1150,6 +1156,8 @@ class RunEngine:
                 "scope": self.case.scope,
                 "authorization": self.case.authorization,
             },
+            "user_message": user_message,
+            "active_request": user_message or self.case.question,
             "playbook": {"name": playbook.name, "version": playbook.version},
             "map": {
                 "nodes": [node.model_dump(mode="json") for node in research_map.nodes],

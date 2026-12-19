@@ -35,6 +35,7 @@ class RunCreateRequest(ScoutModel):
     rules: list[ToolPolicyRule] = Field(default_factory=list)
     budget: RunBudget | None = None
     provider_profile: NonEmptyStr | None = None
+    message: NonEmptyStr | None = None
 
 
 class ApprovalResolveRequest(ScoutModel):
