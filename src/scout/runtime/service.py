@@ -599,6 +599,7 @@ class ScoutService:
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
         provider_profile: str | None = None,
+        message: str | None = None,
         background: bool = False,
     ) -> RunRecord:
         run = self.create_run_record(
@@ -610,6 +611,19 @@ class ScoutService:
             budget=budget,
             provider_profile=provider_profile,
         )
+        cleaned_message = message.strip() if isinstance(message, str) else ""
+        if cleaned_message:
+            store = self.manager.get_store(case_id)
+            checkpoint = dict(run.checkpoint)
+            checkpoint["user_message"] = cleaned_message
+            run.checkpoint = checkpoint
+            store.save_run(run)
+            store.append_event(
+                EventType.USER_MESSAGE,
+                Actor.ANALYST,
+                {"content": cleaned_message, "run_id": run.id},
+                run_id=run.id,
+            )
         self.diagnostics.log(
             "info",
             "run_started",

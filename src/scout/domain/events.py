@@ -11,6 +11,7 @@ from .base import Actor, NonEmptyStr, ScoutModel, Sha256Hex, UtcDatetime, utc_no
 
 class EventType(StrEnum):
     CASE_CREATED = "case_created"
+    USER_MESSAGE = "user_message"
     SCOPE_SET = "scope_set"
     RUN_STARTED = "run_started"
     RUN_PAUSED = "run_paused"

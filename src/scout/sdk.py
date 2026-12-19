@@ -420,6 +420,7 @@ class ScoutClient:
         playbook: str = "person_username",
         max_steps: int = 12,
         provider_profile: str | None = None,
+        message: str | None = None,
         wait: bool = False,
         timeout: float = 120.0,
     ) -> dict[str, Any]:
@@ -430,6 +431,8 @@ class ScoutClient:
         }
         if provider_profile is not None:
             body["provider_profile"] = provider_profile
+        if message is not None:
+            body["message"] = message
         run = cast(
             dict[str, Any],
             self._request(
