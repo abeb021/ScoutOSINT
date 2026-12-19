@@ -101,6 +101,45 @@ def mcp_templates() -> list[MCPTemplate]:
             requires_env=[],
         ),
         MCPTemplate(
+            id="dns-auth-builtin",
+            name="Passive DNS, email auth & WHOIS (built-in)",
+            description=(
+                "Built-in passive DNS/email-authentication/WHOIS server: DoH A/NS/MX/TXT "
+                "lookups, SPF/DKIM/DMARC checks, RDAP WHOIS + domain age, and optional "
+                "local bank-domain allowlist verification. Read-only network queries, "
+                "no active probing of target infrastructure."
+            ),
+            category="dns",
+            config=MCPServerConfig(
+                id="dns",
+                command=sys.executable,
+                args=["-m", "scout.dns_mcp.server"],
+                env={},
+                sandbox=SandboxMode.DIRECT,
+                allow_network=True,
+                timeout_seconds=30,
+                tool_overrides={
+                    "dns_records": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=30, per_seconds=60),
+                    ),
+                    "dns_mx": ToolOverride(tool_class="passive", noise_level="none"),
+                    "dns_txt": ToolOverride(tool_class="passive", noise_level="none"),
+                    "dns_spf": ToolOverride(tool_class="passive", noise_level="none"),
+                    "dns_dmarc": ToolOverride(tool_class="passive", noise_level="none"),
+                    "dns_dkim": ToolOverride(tool_class="passive", noise_level="none"),
+                    "whois_lookup": ToolOverride(tool_class="passive", noise_level="none"),
+                    "domain_age": ToolOverride(tool_class="passive", noise_level="none"),
+                    "domain_security_profile": ToolOverride(
+                        tool_class="passive", noise_level="none"
+                    ),
+                    "bank_domain_check": ToolOverride(tool_class="passive", noise_level="none"),
+                },
+            ),
+            requires_env=[],
+        ),
+        MCPTemplate(
             id="passive-dns-whois",
             name="Passive DNS / WHOIS MCP (template)",
             description=(
