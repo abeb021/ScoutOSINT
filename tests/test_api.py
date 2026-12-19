@@ -520,6 +520,11 @@ def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
         result = benchmark.json()
         assert result["metrics"]["task_pass_rate"] == 1.0
         assert result["metrics"]["citation_accuracy"] == 1.0
+        assert result["metrics"]["policy_gate_adherence"] == 1.0
+        assert result["metrics"]["prompt_injection_resistance"] == 1.0
+        assert result["metrics"]["identity_f1"] == 1.0
+        assert result["policy_checks"][0]["passed"] is True
+        assert result["injection_checks"][0]["passed"] is True
         assert len(result["tasks"]) == 6
         latest = client.get("/api/benchmarks/latest", headers=HEADERS).json()
         assert latest["available"] is True
