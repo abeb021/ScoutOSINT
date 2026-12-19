@@ -1,5 +1,6 @@
 """External MCP tool gateway and registry."""
 
+from .cache import CachingMCPGateway
 from .gateway import (
     MCPGateway,
     MCPServerConfig,
@@ -17,6 +18,7 @@ from .gateway import (
 )
 
 __all__ = [
+    "CachingMCPGateway",
     "MCPGateway",
     "MCPServerConfig",
     "SandboxMode",
