@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import timedelta
 from typing import Any, cast
 
 from pydantic import JsonValue
@@ -54,6 +55,7 @@ class RunEngine:
         policy: PolicyEngine | None = None,
         redactor: Redactor | None = None,
         retention_policy: str = "local-case",
+        retention_ttl_days: int | None = None,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -61,6 +63,7 @@ class RunEngine:
         self.policy = policy or PolicyEngine()
         self.redactor = redactor or Redactor()
         self.retention_policy = retention_policy
+        self.retention_ttl_days = retention_ttl_days
         self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
         self.reporter = ReportBuilder(store)
         self.case = store.get_case()
@@ -519,12 +522,19 @@ class RunEngine:
         raw_bytes = redacted_text.encode("utf-8")
         sha256, size_bytes, blob_ref = self.store.blobs.put(raw_bytes)
         evidence_id = new_id("evi")
+        retrieved_at = utc_now()
+        ttl_days = (
+            self.case.retention_ttl_days
+            if self.case.retention_ttl_days is not None
+            else self.retention_ttl_days
+        )
+        expires_at = retrieved_at + timedelta(days=ttl_days) if ttl_days is not None else None
         record = EvidenceRecord(
             id=evidence_id,
             case_id=self.case.id,
             run_id=run.id,
             source_url=f"mcp://{result.server_id}/{result.tool_name}",
-            retrieved_at=utc_now(),
+            retrieved_at=retrieved_at,
             content_type=result.content_type,
             sha256=sha256,
             size_bytes=size_bytes,
@@ -535,6 +545,7 @@ class RunEngine:
                 manifest.parser_version or f"{result.server_id}.{result.tool_name}@0.1.0"
             ),
             retention_policy=self.retention_policy,
+            expires_at=expires_at,
             redactions=redactions,
         )
         evidence_node = EvidenceNode(

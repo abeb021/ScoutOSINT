@@ -52,6 +52,15 @@ class BlobStore:
     def exists(self, blob_ref: str) -> bool:
         return self.path(blob_ref).exists()
 
+    def delete(self, blob_ref: str) -> bool:
+        """Delete a blob if present; returns True when a file was removed."""
+
+        path = self.path(blob_ref)
+        if path.exists():
+            path.unlink()
+            return True
+        return False
+
     def _digest_from_ref(self, blob_ref: str) -> str:
         prefix = "sha256/"
         if not blob_ref.startswith(prefix):

@@ -19,6 +19,12 @@ class CaseCreateRequest(ScoutModel):
     selector: NonEmptyStr
     scope: NonEmptyStr
     authorization: NonEmptyStr
+    retention_ttl_days: int | None = Field(default=None, ge=0)
+
+
+class PruneRequest(ScoutModel):
+    case_id: NonEmptyStr | None = None
+    dry_run: bool = False
 
 
 class RunCreateRequest(ScoutModel):

@@ -360,6 +360,21 @@ class CaseStore:
             return None
         return EvidenceRecord.model_validate_json(row["data_json"])
 
+    def delete_evidence(self, evidence_id: str) -> EvidenceRecord | None:
+        """Remove evidence metadata row (caller appends EVIDENCE_PRUNED audit event)."""
+
+        with self._lock:
+            record = self.get_evidence(evidence_id)
+            if record is None:
+                return None
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM evidence WHERE id = ?", (evidence_id,))
+                conn.commit()
+            finally:
+                conn.close()
+            return record
+
     # -------------------------------------------------------------------- runs
 
     def save_run(self, run: RunRecord) -> None:
@@ -461,7 +476,7 @@ class CaseStore:
 
     # ------------------------------------------------------------------ export
 
-    def export_bundle(self) -> bytes:
+    def export_bundle(self, *, redact_evidence: bool = False) -> bytes:
         case = self.get_case()
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -494,10 +509,18 @@ class CaseStore:
                 "map.json",
                 self.get_map(case.id).model_dump_json(indent=2),
             )
-            for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
-                if blob_path.is_file():
-                    rel = blob_path.relative_to(self.case_dir).as_posix()
-                    archive.write(blob_path, rel)
+            if redact_evidence:
+                archive.writestr(
+                    "REDACTION_NOTICE.txt",
+                    "Raw evidence blobs were omitted from this bundle by export "
+                    "redaction policy. Evidence metadata, hashes, event log, and audit "
+                    "trail remain present.\n",
+                )
+            else:
+                for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
+                    if blob_path.is_file():
+                        rel = blob_path.relative_to(self.case_dir).as_posix()
+                        archive.write(blob_path, rel)
         return buffer.getvalue()
 
 
@@ -527,6 +550,7 @@ class StoreManager:
         selector: str,
         scope: str,
         authorization: str,
+        retention_ttl_days: int | None = None,
     ) -> CaseRecord:
         case_id = new_id("case")
         case = CaseRecord(
@@ -536,6 +560,7 @@ class StoreManager:
             selector=selector,
             scope=scope,
             authorization=authorization,
+            retention_ttl_days=retention_ttl_days,
         )
         case_dir = self.case_dir(case_id)
         case_dir.mkdir(parents=True, exist_ok=False)
@@ -590,8 +615,8 @@ class StoreManager:
                     continue
         return sorted(cases, key=lambda c: c.created_at, reverse=True)
 
-    def export_case(self, case_id: str) -> bytes:
-        return self.get_store(case_id).export_bundle()
+    def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
+        return self.get_store(case_id).export_bundle(redact_evidence=redact_evidence)
 
     def import_case(self, bundle: bytes) -> CaseRecord:
         with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:

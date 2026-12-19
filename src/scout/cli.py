@@ -196,6 +196,42 @@ def _cmd_connect(args: argparse.Namespace) -> int:
         return 1
 
 
+def _cmd_prune(args: argparse.Namespace) -> int:
+    import os
+
+    from .providers.demo import DemoProvider
+    from .runtime.service import ScoutService
+
+    if not args.dry_run and not args.yes:
+        print("Refusing to prune without --yes (or use --dry-run).", file=sys.stderr)
+        return 2
+    data_dir = Path(
+        args.data_dir
+        or os.environ.get("SCOUT_DATA_DIR")
+        or (Path.home() / ".local" / "share" / "scout")
+    ).expanduser()
+    service = ScoutService(data_dir=data_dir, provider=DemoProvider(), token="cli-prune-token")
+    try:
+        result = service.prune_expired(
+            case_id=args.case_id,
+            dry_run=args.dry_run,
+            operator="cli",
+        )
+    finally:
+        service.close()
+    _print_json(result)
+    return 0
+
+
+def _cmd_export_case(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        data = client.export_case(args.case_id, redact_evidence=args.redact)
+        output = Path(args.output)
+        output.write_bytes(data)
+        print(f"Wrote case bundle to {output}")
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     with _client(args) as client:
         config = client.config()
@@ -362,6 +398,20 @@ def build_parser() -> argparse.ArgumentParser:
     connect.add_argument("--templates", action="store_true", help="Show example templates")
     connect.add_argument("--json", action="store_true")
     connect.set_defaults(func=_cmd_connect)
+
+    prune = sub.add_parser("prune", help="Prune expired evidence according to retention TTL")
+    prune.add_argument("--data-dir", default=None)
+    prune.add_argument("--case-id", default=None)
+    prune.add_argument("--dry-run", action="store_true")
+    prune.add_argument("--yes", action="store_true", help="Confirm actual deletion")
+    prune.set_defaults(func=_cmd_prune)
+
+    export_case = sub.add_parser("export-case", help="Export a case zip bundle")
+    _add_client_args(export_case)
+    export_case.add_argument("case_id")
+    export_case.add_argument("--output", required=True)
+    export_case.add_argument("--redact", action="store_true", help="Omit raw evidence blobs")
+    export_case.set_defaults(func=_cmd_export_case)
 
     status = sub.add_parser("status", help="Show local API status via client SDK")
     _add_client_args(status)

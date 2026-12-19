@@ -183,20 +183,20 @@ class ScoutClient:
         selector: str,
         scope: str,
         authorization: str,
+        retention_ttl_days: int | None = None,
     ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "title": title,
+            "question": question,
+            "selector": selector,
+            "scope": scope,
+            "authorization": authorization,
+        }
+        if retention_ttl_days is not None:
+            body["retention_ttl_days"] = retention_ttl_days
         return cast(
             dict[str, Any],
-            self._request(
-                "POST",
-                "/api/cases",
-                json_body={
-                    "title": title,
-                    "question": question,
-                    "selector": selector,
-                    "scope": scope,
-                    "authorization": authorization,
-                },
-            ),
+            self._request("POST", "/api/cases", json_body=body),
         )
 
     def get_case(self, case_id: str) -> dict[str, Any]:
@@ -233,13 +233,31 @@ class ScoutClient:
             ),
         )
 
-    def export_case(self, case_id: str) -> bytes:
-        return cast(bytes, self._request("GET", f"/api/cases/{case_id}/export", raw=True))
+    def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
+        params = {"redact": "true"} if redact_evidence else None
+        return cast(
+            bytes,
+            self._request("GET", f"/api/cases/{case_id}/export", params=params, raw=True),
+        )
 
     def import_case(self, bundle: bytes) -> dict[str, Any]:
         return cast(
             dict[str, Any],
             self._request("POST", "/api/cases/import", content=bundle),
+        )
+
+    def prune(
+        self,
+        *,
+        case_id: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"dry_run": dry_run}
+        if case_id is not None:
+            body["case_id"] = case_id
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/prune", json_body=body),
         )
 
     # -------------------------------------------------------------------- runs

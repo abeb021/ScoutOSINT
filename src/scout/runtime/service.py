@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -83,6 +84,7 @@ class ScoutService:
         self.retention_policy = (
             os.environ.get("SCOUT_RETENTION_POLICY", "local-case").strip() or "local-case"
         )
+        self.retention_ttl_days = self._optional_int_env("SCOUT_RETENTION_DAYS")
         self.diagnostics = LocalDiagnostics(self.data_dir / "logs" / "scout.jsonl")
         self._threads: dict[str, threading.Thread] = {}
         self._thread_lock = threading.Lock()
@@ -212,6 +214,8 @@ class ScoutService:
             "playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()],
             "data_dir": str(self.data_dir),
             "retention_policy": self.retention_policy,
+            "retention_ttl_days": self.retention_ttl_days,
+            "redaction_presets": self.redactor.presets,
             "redaction_rules": self.redactor.rule_names,
             "local_first": True,
             "telemetry": False,
@@ -227,6 +231,7 @@ class ScoutService:
         selector: str,
         scope: str,
         authorization: str,
+        retention_ttl_days: int | None = None,
     ) -> CaseRecord:
         case = self.manager.create_case(
             title=title,
@@ -234,6 +239,7 @@ class ScoutService:
             selector=selector,
             scope=scope,
             authorization=authorization,
+            retention_ttl_days=retention_ttl_days,
         )
         self.diagnostics.log(
             "info",
@@ -467,6 +473,7 @@ class ScoutService:
             self.policy,
             redactor=self.redactor,
             retention_policy=self.retention_policy,
+            retention_ttl_days=self.retention_ttl_days,
         )
         started = time.monotonic()
         try:
@@ -946,11 +953,110 @@ class ScoutService:
 
     # ---------------------------------------------------------- export/import
 
-    def export_case(self, case_id: str) -> bytes:
-        return self.manager.export_case(case_id)
+    def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
+        return self.manager.export_case(case_id, redact_evidence=redact_evidence)
 
     def import_case(self, bundle: bytes) -> CaseRecord:
         return self.manager.import_case(bundle)
+
+    @staticmethod
+    def _optional_int_env(name: str) -> int | None:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return None
+
+    # --------------------------------------------------------------- retention
+
+    def prune_expired(
+        self,
+        *,
+        case_id: str | None = None,
+        now: datetime | None = None,
+        dry_run: bool = False,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        cutoff = now or datetime.now(UTC)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        if case_id is not None:
+            stores = [(case_id, self.manager.get_store(case_id))]
+        else:
+            stores = []
+            for case in self.manager.list_cases():
+                stores.append((case.id, self.manager.get_store(case.id)))
+        candidates: list[dict[str, Any]] = []
+        pruned = 0
+        blobs_deleted = 0
+        bytes_freed = 0
+        for cid, store in stores:
+            case = store.get_case()
+            ttl_days = (
+                case.retention_ttl_days
+                if case.retention_ttl_days is not None
+                else self.retention_ttl_days
+            )
+            records = store.list_evidence()
+            blob_refs_in_use = Counter(record.blob_ref for record in records)
+            expired: list[Any] = []
+            for record in records:
+                expires_at = record.expires_at
+                if expires_at is None and ttl_days is not None:
+                    expires_at = record.retrieved_at + timedelta(days=ttl_days)
+                if expires_at is not None and expires_at <= cutoff:
+                    expired.append((record, expires_at))
+            for record, expires_at in expired:
+                item = {
+                    "case_id": cid,
+                    "evidence_id": record.id,
+                    "sha256": record.sha256,
+                    "blob_ref": record.blob_ref,
+                    "expires_at": expires_at.isoformat(),
+                    "size_bytes": record.size_bytes,
+                }
+                candidates.append(item)
+                if dry_run:
+                    continue
+                store.append_event(
+                    EventType.EVIDENCE_PRUNED,
+                    Actor.ANALYST,
+                    {
+                        "evidence_id": record.id,
+                        "sha256": record.sha256,
+                        "blob_ref": record.blob_ref,
+                        "expires_at": expires_at.isoformat(),
+                        "reason": "retention_expired",
+                        "operator": operator or "analyst",
+                    },
+                )
+                store.delete_evidence(record.id)
+                pruned += 1
+                blob_refs_in_use[record.blob_ref] -= 1
+                if blob_refs_in_use[record.blob_ref] <= 0:
+                    if store.blobs.delete(record.blob_ref):
+                        blobs_deleted += 1
+                        bytes_freed += record.size_bytes
+        if not dry_run:
+            self.diagnostics.log(
+                "info",
+                "retention_prune",
+                pruned=pruned,
+                blobs_deleted=blobs_deleted,
+                bytes_freed=bytes_freed,
+                operator=operator or "analyst",
+            )
+        return {
+            "dry_run": dry_run,
+            "cutoff": cutoff.isoformat(),
+            "candidate_count": len(candidates),
+            "pruned": pruned,
+            "blobs_deleted": blobs_deleted,
+            "bytes_freed": bytes_freed,
+            "candidates": candidates,
+        }
 
     # --------------------------------------------------------------- benchmarks
 

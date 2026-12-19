@@ -24,6 +24,7 @@ from .models import (
     EdgeDecisionRequest,
     ForkRunRequest,
     MCPTestRequest,
+    PruneRequest,
     RunCreateRequest,
     SteerRequest,
     TeamMemberCreate,
@@ -291,6 +292,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             selector=body.selector,
             scope=body.scope,
             authorization=body.authorization,
+            retention_ttl_days=body.retention_ttl_days,
         )
         return case.model_dump(mode="json")
 
@@ -564,12 +566,29 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     # ---------------------------------------------------------- export/import
 
     @app.get("/api/cases/{case_id}/export", dependencies=[Depends(require_analyst)])
-    def export_case(case_id: str, request: Request) -> Response:
-        bundle = current_service(request).export_case(case_id)
+    def export_case(case_id: str, request: Request, redact: bool = False) -> Response:
+        bundle = current_service(request).export_case(case_id, redact_evidence=redact)
+        suffix = "-redacted" if redact else ""
         return Response(
             content=bundle,
             media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="{case_id}-scout-bundle.zip"'},
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{case_id}{suffix}-scout-bundle.zip"'
+                )
+            },
+        )
+
+    @app.post("/api/prune")
+    def prune_expired(
+        body: PruneRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).prune_expired(
+            case_id=body.case_id,
+            dry_run=body.dry_run,
+            operator=actor.id,
         )
 
     # --------------------------------------------------------------- benchmarks
