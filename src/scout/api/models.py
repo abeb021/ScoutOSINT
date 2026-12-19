@@ -75,3 +75,10 @@ class EdgeDecisionRequest(ScoutModel):
 class MCPTestRequest(ScoutModel):
     config: MCPServerConfig | None = None
     server_id: NonEmptyStr | None = None
+
+
+class IdentityProposeRequest(ScoutModel):
+    source_id: NonEmptyStr
+    target_id: NonEmptyStr
+    rationale: str | None = None
+    score: float | None = Field(default=None, ge=0.0, le=1.0)

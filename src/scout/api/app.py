@@ -24,6 +24,7 @@ from .models import (
     DecisionRequest,
     EdgeDecisionRequest,
     ForkRunRequest,
+    IdentityProposeRequest,
     MCPTestRequest,
     PruneRequest,
     RunCreateRequest,
@@ -529,6 +530,36 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             body.edge_id,
             decision=body.decision,
             note=body.note,
+            operator=actor.id,
+        )
+
+    @app.get(
+        "/api/cases/{case_id}/identity/candidates",
+        dependencies=[Depends(require_token)],
+    )
+    def identity_candidates(
+        case_id: str,
+        request: Request,
+        threshold: float = 0.35,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
+        return current_service(request).suggest_identity_candidates(
+            case_id, threshold=threshold, branch_id=branch_id
+        )
+
+    @app.post("/api/cases/{case_id}/identity/propose")
+    def propose_identity_link(
+        case_id: str,
+        body: IdentityProposeRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).propose_same_as_link(
+            case_id,
+            body.source_id,
+            body.target_id,
+            rationale=body.rationale,
+            score=body.score,
             operator=actor.id,
         )
 

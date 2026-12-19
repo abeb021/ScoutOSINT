@@ -20,12 +20,14 @@ from ..domain.events import EventType
 from ..domain.policy import AutonomyMode, ToolPolicyRule
 from ..domain.research_map import (
     EdgeKind,
+    EntityNode,
     FindingNode,
     FindingStatus,
     ResearchEdge,
     ResearchMap,
     SameAsStatus,
 )
+from ..identity import IdentityMatcher, get_identity_matcher_from_env
 from ..mcp_config import (
     MCPConfigStore,
     mcp_templates,
@@ -868,6 +870,96 @@ class ScoutService:
         }
 
     # ------------------------------------------------------------------ report
+
+    def suggest_identity_candidates(
+        self,
+        case_id: str,
+        *,
+        branch_id: str | None = None,
+        threshold: float = 0.35,
+        matcher: IdentityMatcher | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id, branch_id=branch_id)
+        entities = [node for node in research_map.nodes if isinstance(node, EntityNode)]
+        active_matcher = matcher or get_identity_matcher_from_env()
+        raw_candidates = active_matcher.suggest(entities, threshold=threshold)
+        existing_pairs: set[frozenset[str]] = set()
+        for edge in research_map.edges:
+            if edge.kind is EdgeKind.SAME_AS:
+                existing_pairs.add(frozenset({edge.source_id, edge.target_id}))
+        candidates = [
+            candidate.model_dump(mode="json")
+            for candidate in raw_candidates
+            if frozenset({candidate.source_id, candidate.target_id}) not in existing_pairs
+        ]
+        return {
+            "case_id": case_id,
+            "branch_id": branch_id,
+            "matcher": active_matcher.name,
+            "threshold": threshold,
+            "entity_count": len(entities),
+            "candidates": candidates,
+        }
+
+    def propose_same_as_link(
+        self,
+        case_id: str,
+        source_id: str,
+        target_id: str,
+        *,
+        rationale: str | None = None,
+        score: float | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        source = nodes_by_id.get(source_id)
+        target = nodes_by_id.get(target_id)
+        if not isinstance(source, EntityNode) or not isinstance(target, EntityNode):
+            raise KeyError("same_as requires two existing entity node ids")
+        if source_id == target_id:
+            raise ValueError("cannot link an entity to itself")
+        for edge in research_map.edges:
+            if edge.kind is EdgeKind.SAME_AS and {
+                edge.source_id,
+                edge.target_id,
+            } == {source_id, target_id}:
+                raise ValueError("same_as candidate already exists for these entities")
+        edge = ResearchEdge(
+            id=new_id("edge"),
+            case_id=case_id,
+            created_by=Actor.ANALYST,
+            kind=EdgeKind.SAME_AS,
+            source_id=source_id,
+            target_id=target_id,
+            note=rationale,
+            same_as_status=SameAsStatus.CANDIDATE,
+        )
+        payload: dict[str, Any] = {
+            "edge": edge.model_dump(mode="json"),
+            "operator": operator or "analyst",
+        }
+        if score is not None:
+            payload["score"] = score
+        store.append_event(
+            EventType.EDGE_ADDED,
+            Actor.ANALYST,
+            cast(dict[str, JsonValue], payload),
+        )
+        self.diagnostics.log(
+            "info",
+            "identity_edge_proposed",
+            case_id=case_id,
+            edge_id=edge.id,
+            source_id=source_id,
+            target_id=target_id,
+        )
+        return {
+            "edge": edge.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
 
     def decide_edge(
         self,
