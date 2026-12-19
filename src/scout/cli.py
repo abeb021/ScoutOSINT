@@ -402,6 +402,29 @@ def _cmd_team_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_attachment_upload(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        path = Path(args.file)
+        dataset = path.read_bytes()
+        filename = args.filename or path.name
+        record = client.add_attachment(args.case_id, filename, dataset, source=args.source)
+        _print_json(record)
+    return 0
+
+
+def _cmd_attachment_analyze(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        result = client.analyze_attachment(
+            args.case_id,
+            args.attachment_id,
+            sandbox=args.sandbox,
+            command=args.command,
+            timeout_seconds=args.timeout,
+        )
+        _print_json(result)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scout", description="Scout AI local OSINT harness")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -562,6 +585,31 @@ def build_parser() -> argparse.ArgumentParser:
     team_add.add_argument("name")
     team_add.add_argument("--role", choices=["viewer", "analyst", "admin"], default="viewer")
     team_add.set_defaults(func=_cmd_team_add)
+
+    attachment_upload = sub.add_parser(
+        "attachment-upload", help="Upload a case attachment via client SDK"
+    )
+    _add_client_args(attachment_upload)
+    attachment_upload.add_argument("case_id")
+    attachment_upload.add_argument("file")
+    attachment_upload.add_argument("--filename", default=None)
+    attachment_upload.add_argument("--source", default=None)
+    attachment_upload.set_defaults(func=_cmd_attachment_upload)
+
+    attachment_analyze = sub.add_parser(
+        "attachment-analyze", help="Statically or sandbox-analyze a case attachment"
+    )
+    _add_client_args(attachment_analyze)
+    attachment_analyze.add_argument("case_id")
+    attachment_analyze.add_argument("attachment_id")
+    attachment_analyze.add_argument(
+        "--sandbox",
+        choices=["static", "auto", "docker", "bubblewrap"],
+        default="static",
+    )
+    attachment_analyze.add_argument("--command", nargs="+", default=None)
+    attachment_analyze.add_argument("--timeout", type=float, default=30.0)
+    attachment_analyze.set_defaults(func=_cmd_attachment_analyze)
 
     return parser
 

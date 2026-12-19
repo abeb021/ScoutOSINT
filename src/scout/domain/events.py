@@ -34,6 +34,8 @@ class EventType(StrEnum):
     TOOL_CALL_EXECUTED = "tool_call_executed"
     EVIDENCE_STORED = "evidence_stored"
     EVIDENCE_PRUNED = "evidence_pruned"
+    ATTACHMENT_STORED = "attachment_stored"
+    ATTACHMENT_ANALYZED = "attachment_analyzed"
     FINDING_PROPOSED = "finding_proposed"
     FINDING_CONFIRMED = "finding_confirmed"
     FINDING_REJECTED = "finding_rejected"

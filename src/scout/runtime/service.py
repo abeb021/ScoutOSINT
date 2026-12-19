@@ -14,6 +14,12 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 
+from ..attachment_sandbox import (
+    analyze_attachment_security,
+    guess_content_type,
+    sanitize_filename,
+)
+from ..domain.attachment import AttachmentRecord
 from ..domain.base import Actor, new_id, utc_now
 from ..domain.case import CaseRecord
 from ..domain.events import EventType
@@ -413,6 +419,136 @@ class ScoutService:
         if record is None:
             raise KeyError(f"evidence not found: {evidence_id}")
         return store.blobs.get(record.blob_ref), record.content_type
+
+    # -------------------------------------------------------------- attachments
+
+    @staticmethod
+    def _attachment_max_bytes() -> int:
+        raw = os.environ.get("SCOUT_ATTACHMENT_MAX_BYTES", "").strip()
+        if not raw:
+            return 10_000_000
+        try:
+            value = int(raw)
+        except ValueError:
+            return 10_000_000
+        return value if value > 0 else 10_000_000
+
+    def add_attachment(
+        self,
+        case_id: str,
+        filename: str,
+        data: bytes,
+        *,
+        content_type: str | None = None,
+        source: str | None = None,
+        operator: str | None = None,
+    ) -> AttachmentRecord:
+        store = self.manager.get_store(case_id)
+        max_bytes = self._attachment_max_bytes()
+        if len(data) > max_bytes:
+            raise ValueError(f"attachment exceeds maximum size of {max_bytes} bytes")
+        safe_name = sanitize_filename(filename)
+        sha256, size_bytes, blob_ref = store.blobs.put(data)
+        guessed = guess_content_type(safe_name, data)
+        ctype = (content_type or "").strip() or guessed
+        record = AttachmentRecord(
+            id=new_id("att"),
+            case_id=case_id,
+            filename=safe_name,
+            content_type=ctype,
+            size_bytes=size_bytes,
+            sha256=sha256,
+            blob_ref=blob_ref,
+            created_by=Actor.ANALYST,
+            source=source,
+        )
+        store.save_attachment(record)
+        event_operator = operator or "analyst"
+        payload: dict[str, Any] = {
+            "attachment": record.model_dump(mode="json"),
+            "operator": event_operator,
+        }
+        store.append_event(
+            EventType.ATTACHMENT_STORED,
+            Actor.ANALYST,
+            cast(dict[str, JsonValue], payload),
+        )
+        self.diagnostics.log(
+            "info",
+            "attachment_added",
+            case_id=case_id,
+            attachment_id=record.id,
+            filename=record.filename,
+            size_bytes=record.size_bytes,
+            sha256=record.sha256,
+            operator=event_operator,
+        )
+        return record
+
+    def list_attachments(self, case_id: str) -> list[AttachmentRecord]:
+        return self.manager.get_store(case_id).list_attachments()
+
+    def get_attachment(self, case_id: str, attachment_id: str) -> AttachmentRecord:
+        store = self.manager.get_store(case_id)
+        record = store.get_attachment(attachment_id)
+        if record is None:
+            raise KeyError(f"attachment not found: {attachment_id}")
+        return record
+
+    def get_attachment_raw(
+        self, case_id: str, attachment_id: str
+    ) -> tuple[bytes, AttachmentRecord]:
+        store = self.manager.get_store(case_id)
+        record = self.get_attachment(case_id, attachment_id)
+        return store.blobs.get(record.blob_ref), record
+
+    def analyze_attachment(
+        self,
+        case_id: str,
+        attachment_id: str,
+        *,
+        sandbox_mode: str = "static",
+        command: list[str] | None = None,
+        timeout_seconds: float = 30.0,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        data, record = self.get_attachment_raw(case_id, attachment_id)
+        analysis = analyze_attachment_security(
+            record.filename,
+            data,
+            sandbox_mode=sandbox_mode,
+            command=command,
+            timeout_seconds=timeout_seconds,
+        )
+        event_operator = operator or "analyst"
+        store = self.manager.get_store(case_id)
+        sandbox = analysis["sandbox"]
+        payload: dict[str, Any] = {
+            "attachment_id": record.id,
+            "risk_level": analysis["risk_level"],
+            "flags": analysis["flags"],
+            "sandbox_mode": sandbox["mode"],
+            "sandbox_ran": sandbox["ran"],
+            "sandbox_exit_code": sandbox["exit_code"],
+            "operator": event_operator,
+        }
+        store.append_event(
+            EventType.ATTACHMENT_ANALYZED,
+            Actor.ANALYST,
+            cast(dict[str, JsonValue], payload),
+        )
+        self.diagnostics.log(
+            "info",
+            "attachment_analyzed",
+            case_id=case_id,
+            attachment_id=record.id,
+            risk_level=analysis["risk_level"],
+            flags=analysis["flags"],
+            sandbox_mode=sandbox["mode"],
+            sandbox_ran=sandbox["ran"],
+            operator=event_operator,
+        )
+        return {"attachment": record.model_dump(mode="json"), **analysis}
 
     # -------------------------------------------------------------------- runs
 

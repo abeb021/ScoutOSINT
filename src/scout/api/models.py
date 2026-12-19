@@ -97,3 +97,9 @@ class ProviderTestRequest(ScoutModel):
     profile_id: NonEmptyStr | None = None
     profile: ProviderProfile | None = None
     api_key: str | None = None
+
+
+class AttachmentAnalyzeRequest(ScoutModel):
+    sandbox: Literal["static", "auto", "docker", "bubblewrap"] = "static"
+    command: list[NonEmptyStr] | None = None
+    timeout_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
