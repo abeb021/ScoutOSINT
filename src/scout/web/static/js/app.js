@@ -73,6 +73,28 @@ async function init() {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+  const artifactMoreBtn = document.getElementById("artifact-more-btn");
+  const artifactMoreMenu = document.getElementById("artifact-more-menu");
+  if (artifactMoreBtn && artifactMoreMenu) {
+    const closeArtifactMore = () => {
+      artifactMoreMenu.classList.add("hidden");
+      artifactMoreBtn.setAttribute("aria-expanded", "false");
+    };
+    artifactMoreBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willShow = artifactMoreMenu.classList.contains("hidden");
+      artifactMoreMenu.classList.toggle("hidden", !willShow);
+      artifactMoreBtn.setAttribute("aria-expanded", String(willShow));
+    });
+    artifactMoreMenu.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", closeArtifactMore);
+    });
+    document.addEventListener("click", (event) => {
+      if (artifactMoreMenu.classList.contains("hidden")) return;
+      if (artifactMoreMenu.contains(event.target) || artifactMoreBtn.contains(event.target)) return;
+      closeArtifactMore();
+    });
+  }
   document.querySelectorAll("[data-map-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.mapView = btn.dataset.mapView;

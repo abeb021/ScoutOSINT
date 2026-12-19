@@ -441,6 +441,7 @@ function renderChat(options = {}) {
   });
   bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
+  updateArtifactVisibility();
 }
 
 function bindChatEvents(thread) {
@@ -512,9 +513,12 @@ function resetToNewChat() {
   state.runs = [];
   state.report = null;
   state.dossier = null;
+  state.identityCandidates = [];
   state.chatEvents = [];
   state.chatSignature = "";
   state.activeTab = "dossier";
+  resetArtifactVisibility();
+  updateArtifactVisibility();
   closeModal();
   const statusPill = document.getElementById("active-run-status");
   if (statusPill) statusPill.className = "run-status-pill hidden";

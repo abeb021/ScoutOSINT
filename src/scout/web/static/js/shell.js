@@ -59,6 +59,157 @@ function renderHeader() {
 
 // ------------------------------------------------------------------ chat session UI
 
+const PRIMARY_ARTIFACT_TABS = ["dossier", "map", "evidence", "review", "runs", "report"];
+const SECONDARY_ARTIFACT_TABS = ["benchmark", "team"];
+const ALL_ARTIFACT_TABS = [...PRIMARY_ARTIFACT_TABS, ...SECONDARY_ARTIFACT_TABS];
+
+function dossierHasContent(dossier) {
+  if (!dossier || typeof dossier !== "object") return false;
+  const summary = dossier.summary && typeof dossier.summary === "object" ? dossier.summary : {};
+  const summaryKeys = [
+    "entities",
+    "sources",
+    "findings",
+    "confirmed_findings",
+    "needs_review_findings",
+    "evidence",
+    "domains",
+    "queries",
+    "gaps",
+    "identities",
+  ];
+  if (summaryKeys.some((key) => Number(summary[key] || 0) > 0)) return true;
+  const arrayKeys = [
+    "profiles",
+    "sources",
+    "accounts",
+    "gaps",
+    "timeline",
+    "identities",
+    "identity",
+    "identity_candidates",
+    "entities",
+    "queries",
+    "evidence",
+  ];
+  for (const key of arrayKeys) {
+    const value = dossier[key];
+    if (Array.isArray(value) && value.length > 0) return true;
+    if (key === "accounts" && value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0) {
+      return true;
+    }
+  }
+  const findings = dossier.findings;
+  if (Array.isArray(findings) && findings.length > 0) return true;
+  if (findings && typeof findings === "object") {
+    for (const value of Object.values(findings)) {
+      if (Array.isArray(value) && value.length > 0) return true;
+    }
+  }
+  const navigation = dossier.navigation && typeof dossier.navigation === "object" ? dossier.navigation : {};
+  for (const key of ["open_questions", "hypotheses", "contradictions"]) {
+    if (Array.isArray(navigation[key]) && navigation[key].length > 0) return true;
+  }
+  return false;
+}
+
+function artifactAvailability() {
+  const map = state.map && typeof state.map === "object" ? state.map : null;
+  const nodes = map && Array.isArray(map.nodes) ? map.nodes : [];
+  const edges = map && Array.isArray(map.edges) ? map.edges : [];
+  const evidence = Array.isArray(state.evidence) ? state.evidence : [];
+  const approvals = Array.isArray(state.approvals) ? state.approvals : [];
+  const runs = Array.isArray(state.runs) ? state.runs : [];
+  const candidates = Array.isArray(state.identityCandidates) ? state.identityCandidates : [];
+  const hasFindingNode = nodes.some((node) => node && node.kind === "finding");
+  const hasSameAsEdge = edges.some((edge) => edge && edge.kind === "same_as");
+  const hasSettledRun = runs.some((run) => run && ["completed", "failed", "cancelled"].includes(String(run.status || "")));
+  const report = state.report && typeof state.report === "object" ? state.report : null;
+  const reportHasContent = Boolean(report && (
+    (report.summary && typeof report.summary === "object")
+    || (Array.isArray(report.findings) && report.findings.length > 0)
+    || (Array.isArray(report.confirmed_findings) && report.confirmed_findings.length > 0)
+  ));
+  return {
+    dossier: dossierHasContent(state.dossier) || evidence.length > 0,
+    map: Boolean(map) && (nodes.length > 1 || edges.length > 0),
+    evidence: evidence.length > 0,
+    review: approvals.length > 0 || hasFindingNode || candidates.length > 0 || hasSameAsEdge,
+    runs: runs.length > 0,
+    report: hasSettledRun || reportHasContent,
+    benchmark: false,
+    team: false,
+  };
+}
+
+function resetArtifactVisibility() {
+  const pane = document.getElementById("artifacts-pane");
+  const discovery = document.getElementById("artifact-discovery");
+  const workspace = document.querySelector(".session-workspace");
+  if (pane) pane.classList.add("hidden");
+  if (discovery) discovery.classList.remove("hidden");
+  if (workspace) workspace.classList.remove("artifacts-visible");
+  const menu = document.getElementById("artifact-more-menu");
+  if (menu) menu.classList.add("hidden");
+  const moreBtn = document.getElementById("artifact-more-btn");
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+  document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+    if (PRIMARY_ARTIFACT_TABS.includes(btn.dataset.tab)) {
+      btn.classList.add("hidden");
+      btn.classList.remove("active");
+    }
+  });
+  document.querySelectorAll(".artifact-ghost[data-artifact-ghost]").forEach((chip) => {
+    chip.classList.remove("is-ready");
+  });
+}
+
+function updateArtifactVisibility() {
+  const avail = artifactAvailability();
+  const primaryTabs = PRIMARY_ARTIFACT_TABS;
+  const visible = primaryTabs.some((name) => Boolean(avail[name]));
+  const pane = document.getElementById("artifacts-pane");
+  const discovery = document.getElementById("artifact-discovery");
+  const workspace = document.querySelector(".session-workspace");
+  const wasVisible = Boolean(pane && !pane.classList.contains("hidden"));
+  if (pane) pane.classList.toggle("hidden", !visible);
+  if (discovery) discovery.classList.toggle("hidden", visible);
+  if (workspace) workspace.classList.toggle("artifacts-visible", visible);
+  primaryTabs.forEach((name) => {
+    const ready = Boolean(avail[name]);
+    document.querySelectorAll(`.tab[data-tab="${name}"]`).forEach((btn) => {
+      btn.classList.toggle("hidden", !ready);
+      if (!ready) btn.classList.remove("active");
+    });
+  });
+  document.querySelectorAll(".artifact-ghost[data-artifact-ghost]").forEach((chip) => {
+    const key = chip.dataset.artifactGhost;
+    chip.classList.toggle("is-ready", Boolean(avail[key]));
+  });
+  const firstAvailable = primaryTabs.find((name) => Boolean(avail[name])) || "dossier";
+  if (!visible) {
+    if (!primaryTabs.includes(state.activeTab) || !avail[state.activeTab]) {
+      state.activeTab = firstAvailable;
+    }
+    return;
+  }
+  const activeIsSecondary = SECONDARY_ARTIFACT_TABS.includes(state.activeTab);
+  const activeValid = activeIsSecondary || (primaryTabs.includes(state.activeTab) && Boolean(avail[state.activeTab]));
+  const targetTab = activeValid ? state.activeTab : firstAvailable;
+  if (!wasVisible || !activeValid) {
+    switchTab(targetTab);
+  } else if (state.activeTab !== targetTab) {
+    state.activeTab = targetTab;
+  }
+  ALL_ARTIFACT_TABS.forEach((name) => {
+    const panel = document.getElementById(`tab-${name}`);
+    if (panel) panel.classList.toggle("hidden", name !== state.activeTab);
+  });
+  document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+  });
+}
+
 function renderCaseData() {
   renderHeader();
   renderChat();
@@ -70,6 +221,7 @@ function renderCaseData() {
   renderDossier();
   if (state.activeTab === "report") renderReport();
   updateCounts();
+  updateArtifactVisibility();
   updateComposerState();
 }
 
@@ -177,12 +329,18 @@ async function selectCase(caseId) {
   state.selectedEvidenceDetail = null;
   state.selectedRunId = null;
   state.replay = null;
+  state.map = null;
+  state.evidence = [];
+  state.approvals = [];
+  state.runs = [];
+  state.identityCandidates = [];
   state.report = null;
   state.dossier = null;
   state.dossierLoading = false;
   state.chatEvents = [];
   state.chatSignature = "";
   state.activeTab = "dossier";
+  resetArtifactVisibility();
   renderCaseList();
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
@@ -206,10 +364,12 @@ async function loadDossier(silent = true) {
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
     if (state.activeTab === "dossier") renderDossier();
     updateCounts();
+    updateArtifactVisibility();
   } catch (_) {
     if (state.activeCaseId === caseId && state.activeTab === "dossier") {
       renderDossier();
       updateCounts();
+      updateArtifactVisibility();
     }
   } finally {
     state.dossierLoading = false;
@@ -293,10 +453,14 @@ function schedulePoll() {
 
 function switchTab(tab) {
   state.activeTab = tab;
+  const moreMenu = document.getElementById("artifact-more-menu");
+  if (moreMenu) moreMenu.classList.add("hidden");
+  const moreBtn = document.getElementById("artifact-more-btn");
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === tab);
   });
-  ["dossier", "map", "evidence", "review", "runs", "report", "benchmark", "team"].forEach((name) => {
+  ALL_ARTIFACT_TABS.forEach((name) => {
     const panel = document.getElementById(`tab-${name}`);
     if (panel) panel.classList.toggle("hidden", name !== tab);
   });
