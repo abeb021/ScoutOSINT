@@ -61,6 +61,7 @@ function initSidebarResize() {
   };
 
   applyWidth(width, false);
+  sidebarResetHandler = () => applyWidth(LAYOUT_DEFAULTS.sidebarWidth);
 
   let dragging = false;
   const stopDragging = () => {
@@ -125,6 +126,7 @@ function initWorkspaceResize() {
   };
 
   applyPercent(percent, false);
+  workspaceResetHandler = () => applyPercent(LAYOUT_DEFAULTS.chatPanePercent);
 
   const isDesktopSplit = () =>
     window.matchMedia("(min-width: 1101px)").matches && workspace.classList.contains("artifacts-visible");
@@ -174,7 +176,75 @@ function initWorkspaceResize() {
   });
 }
 
+let sidebarResetHandler = () => {};
+let workspaceResetHandler = () => {};
+
+function initSidebarToggle() {
+  const shell = document.querySelector(".app-shell");
+  const button = document.getElementById("sidebar-toggle-btn");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  if (!shell || !button) return;
+  const isNarrow = () => window.matchMedia("(max-width: 1100px)").matches;
+
+  const closeDrawer = () => {
+    shell.classList.remove("sidebar-open");
+    if (backdrop) backdrop.classList.add("hidden");
+    button.setAttribute("aria-expanded", "false");
+  };
+  if (isNarrow()) {
+    closeDrawer();
+  } else {
+    button.setAttribute("aria-expanded", String(!shell.classList.contains("sidebar-hidden")));
+  }
+
+  button.addEventListener("click", () => {
+    if (isNarrow()) {
+      const open = !shell.classList.contains("sidebar-open");
+      shell.classList.toggle("sidebar-open", open);
+      if (backdrop) backdrop.classList.toggle("hidden", !open);
+      button.setAttribute("aria-expanded", String(open));
+      return;
+    }
+    const hidden = !shell.classList.contains("sidebar-hidden");
+    shell.classList.toggle("sidebar-hidden", hidden);
+    button.setAttribute("aria-expanded", String(!hidden));
+  });
+
+  if (backdrop) backdrop.addEventListener("click", closeDrawer);
+  shell.addEventListener("click", (event) => {
+    if (!isNarrow()) return;
+    if (event.target.closest("#case-list .case-item, #new-case-btn")) closeDrawer();
+  });
+  window.addEventListener("resize", () => {
+    if (isNarrow()) {
+      shell.classList.remove("sidebar-hidden");
+    } else {
+      shell.classList.remove("sidebar-open");
+      if (backdrop) backdrop.classList.add("hidden");
+    }
+  });
+}
+
+function resetResizableLayout() {
+  try {
+    window.localStorage.removeItem(LAYOUT_STORAGE.sidebarWidth);
+    window.localStorage.removeItem(LAYOUT_STORAGE.chatPanePercent);
+  } catch (_) {
+    // ignore storage failures
+  }
+  sidebarResetHandler();
+  workspaceResetHandler();
+  const shell = document.querySelector(".app-shell");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  if (shell) {
+    shell.classList.remove("sidebar-hidden");
+    shell.classList.remove("sidebar-open");
+  }
+  if (backdrop) backdrop.classList.add("hidden");
+}
+
 function initResizableLayout() {
   initSidebarResize();
   initWorkspaceResize();
+  initSidebarToggle();
 }

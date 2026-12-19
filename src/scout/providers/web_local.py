@@ -9,6 +9,7 @@ or gap. It never invents claims beyond parsed tool-output metadata.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .demo import DemoProvider
@@ -225,9 +226,21 @@ def _build_finding_claim(
     return claim, evidence_ids, result_count
 
 
+_DOMAIN_SELECTOR_RE = re.compile(
+    r"^(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/.*)?$",
+    re.IGNORECASE,
+)
+
+
+def _is_domain_selector(selector: str) -> bool:
+    value = selector.strip()
+    return bool(value) and " " not in value and bool(_DOMAIN_SELECTOR_RE.match(value))
+
+
 def decide_web(state: dict[str, Any]) -> dict[str, Any]:
     case = state.get("case", {})
     selector = str(case.get("selector", "")).strip()
+    domain_like = _is_domain_selector(selector)
     tools = [item for item in state.get("tools", []) if isinstance(item, dict)]
     tools_by_name = {str(tool.get("name")): tool for tool in tools}
     observations = [item for item in state.get("observations", []) if isinstance(item, dict)]
@@ -299,7 +312,12 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
                 "rationale": "Fetch public profile details for the top GitHub account match.",
             }
 
-    if not selector.startswith("@") and "wikipedia_search" in tools_by_name and not wiki_obs:
+    if (
+        not domain_like
+        and not selector.startswith("@")
+        and "wikipedia_search" in tools_by_name
+        and not wiki_obs
+    ):
         return {
             "action": "call_tool",
             "tool_id": tools_by_name["wikipedia_search"].get("id"),
@@ -307,7 +325,12 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
             "rationale": "Look for public encyclopedic context on the subject.",
         }
 
-    if not selector.startswith("@") and "wikidata_search" in tools_by_name and not wd_obs:
+    if (
+        not domain_like
+        and not selector.startswith("@")
+        and "wikidata_search" in tools_by_name
+        and not wd_obs
+    ):
         return {
             "action": "call_tool",
             "tool_id": tools_by_name["wikidata_search"].get("id"),
@@ -323,16 +346,15 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
         for parsed in [_parse_obs(obs)]
         if parsed.get("final_url") or parsed.get("url")
     }
-    if fetch_tool and candidates and len(fetch_obs) < min(2, len(candidates)):
-        attempted = len(fetch_obs)
-        next_candidate = None
-        index = attempted
-        while index < len(candidates):
-            candidate = candidates[index]
-            if str(candidate.get("url")) not in fetched_urls:
-                next_candidate = candidate
-                break
-            index += 1
+    if fetch_tool and candidates and not fetch_obs:
+        next_candidate = next(
+            (
+                candidate
+                for candidate in candidates
+                if str(candidate.get("url")) not in fetched_urls
+            ),
+            None,
+        )
         if next_candidate is not None:
             return {
                 "action": "call_tool",

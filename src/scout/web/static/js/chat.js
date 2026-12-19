@@ -46,22 +46,7 @@ function runBudgetDefaults() {
 
 function readRunOptions(message) {
   const mode = document.getElementById("run-mode")?.value || "restricted";
-  const playbook = document.getElementById("run-playbook")?.value || "person_username";
-  const providerProfile = document.getElementById("run-provider")?.value || "default";
-  const maxSteps = Number(document.getElementById("run-max-steps")?.value) || 12;
-  const budget = {
-    max_tool_calls: Number(document.getElementById("run-budget-tool-calls")?.value) || 12,
-    max_tokens: Number(document.getElementById("run-budget-tokens")?.value) || 120000,
-    max_cost_usd: Number(document.getElementById("run-budget-cost")?.value ?? 5),
-    max_seconds: Number(document.getElementById("run-budget-seconds")?.value ?? 300),
-  };
-  const payload = {
-    mode,
-    playbook,
-    max_steps: maxSteps,
-    provider_profile: providerProfile,
-    budget,
-  };
+  const payload = { mode, playbook: "auto" };
   if (message !== undefined && message !== null) payload.message = message;
   return payload;
 }
@@ -192,13 +177,12 @@ function runStatsFromEvents(runEvents) {
   return { findings: findings.size, gaps, evidence: evidence.size, tools };
 }
 
-function chatUserBubble(text, meta = "") {
+function chatUserBubble(text) {
   if (!String(text || "").trim()) return "";
   return `
     <div class="chat-msg user">
       <div class="chat-msg-stack">
         <div class="chat-bubble user-bubble">${esc(String(text).trim())}</div>
-        ${meta ? `<div class="chat-msg-meta">${esc(meta)}</div>` : ""}
       </div>
     </div>
   `;
@@ -210,50 +194,27 @@ function chatAssistantRun(run, runEvents) {
   const summary = cp.summary || run.summary || "";
   let status = run.status || "unknown";
   if (status === "unknown" && completed) status = "completed";
-  const stats = runStatsFromEvents(runEvents);
-  const chips = [];
-  if (stats.findings) chips.push(`<span class="chat-run-chip chip-green">${stats.findings} finding${stats.findings === 1 ? "" : "s"}</span>`);
-  if (stats.gaps) chips.push(`<span class="chat-run-chip chip-amber">${stats.gaps} gap${stats.gaps === 1 ? "" : "s"}</span>`);
-  if (stats.evidence) chips.push(`<span class="chat-run-chip">${stats.evidence} evidence retained</span>`);
-  if (stats.tools) chips.push(`<span class="chat-run-chip">${stats.tools} tool call${stats.tools === 1 ? "" : "s"}</span>`);
   let body = "";
   if (summary) {
     body = `<div class="chat-summary-text">${esc(summary)}</div>`;
   } else if (status === "running") {
-    body = `<div><span class="chat-status-dot"></span>Investigating this session…</div>`;
+    body = `<div class="working-line"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span>Working</div>`;
   } else if (status === "awaiting_approval") {
-    body = `<div><span class="chat-status-dot amber"></span>Waiting for your approval to continue.</div>`;
+    body = "";
   } else if (status === "failed") {
-    body = `<div><span class="chat-status-dot red"></span>Run failed${run.error ? `: ${esc(run.error)}` : "."}</div>`;
+    body = `<div class="muted">Failed</div>`;
   } else if (status === "cancelled") {
-    body = `<div><span class="chat-status-dot red"></span>Run cancelled.</div>`;
+    body = `<div class="muted">Stopped</div>`;
   } else if (status === "paused") {
-    body = `<div>Run paused. Resume it from Runs &amp; replay.</div>`;
-  } else if (completed) {
-    body = `<div>Run completed${cp.stop_reason ? ` · ${esc(cp.stop_reason)}` : ""}.</div>`;
-  } else {
-    body = `<div>Run ${esc(status)}.</div>`;
+    body = `<div class="muted">Paused</div>`;
+  } else if (status === "completed") {
+    body = `<div class="muted">Done</div>`;
   }
-  const actions = `
-    <div class="chat-bubble-actions">
-      <button class="btn btn-ghost btn-sm" type="button" data-chat-open-tab="dossier">Open dossier</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-chat-open-tab="report">View report</button>
-    </div>
-  `;
+  if (!body) return "";
   return `
     <div class="chat-msg assistant">
-      <div class="chat-avatar" aria-hidden="true">S</div>
       <div class="chat-msg-stack">
-        <div class="chat-bubble assistant-bubble">
-          ${body}
-          ${chips.length ? `<div class="chat-run-chips">${chips.join("")}</div>` : ""}
-          ${actions}
-        </div>
-        <div class="chat-msg-meta">
-          <span>run ${esc(String(run.id || "—").slice(0, 18))}</span>
-          <span>·</span>
-          <span>${esc(status)}</span>
-        </div>
+        <div class="chat-bubble assistant-bubble">${body}</div>
       </div>
     </div>
   `;
@@ -281,33 +242,12 @@ function renderChat(options = {}) {
   const wasNearBottom = !state.chatSignature
     || (thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90)
     || Boolean(options.forceScroll);
-  const openKeys = state._chatOpenSteps || (state._chatOpenSteps = new Set());
-  const seenSteps = state._chatSeenSteps || (state._chatSeenSteps = new Set());
-  thread.querySelectorAll(".chat-steps[open]").forEach((node) => {
-    if (node.dataset.stepsKey) openKeys.add(node.dataset.stepsKey);
-  });
   state.chatSignature = signature;
 
   const parts = [];
   const question = String(state.activeCase?.question || "").trim();
   let skippedQuestionEvent = false;
-  if (question) parts.push(chatUserBubble(question, "session question"));
-
-  if (!(state.runs || []).length) {
-    const starters = [
-      "Map public profiles and linked accounts for @username.",
-      "Check domain example.com for DNS, WHOIS and infrastructure.",
-      "Assess whether an email sender is legitimate: sender@example.com",
-    ];
-    parts.push(`
-      <div class="chat-starters">
-        <div class="chat-starters-label">Try a follow-up or start the run</div>
-        <div class="chat-starters-grid">
-          ${starters.map((text) => `<button type="button" class="chat-starter-btn" data-chat-suggestion="${esc(text)}">${esc(text)}</button>`).join("")}
-        </div>
-      </div>
-    `);
-  }
+  if (question) parts.push(chatUserBubble(question));
 
   const eventsByRun = new Map();
   for (const event of events) {
@@ -346,31 +286,9 @@ function renderChat(options = {}) {
         skippedQuestionEvent = true;
         continue;
       }
-      const when = event.timestamp ? fmtTime(event.timestamp) : "";
-      parts.push(chatUserBubble(content, when ? `you · ${when}` : "you"));
+      parts.push(chatUserBubble(content));
     }
-    const stepEvents = runEvents.filter((event) => !["user_message", "run_started", "run_completed", "case_created"].includes(event.type));
-    const completed = [...runEvents].reverse().find((event) => event.type === "run_completed");
-    const status = run.status || "unknown";
-    if (stepEvents.length) {
-      const key = String(run.id || "run");
-      const isOpen = openKeys.has(key) || (!seenSteps.has(key) && status === "running" && !completed);
-      const live = status === "running" ? `<span class="chat-steps-live">live</span>` : "";
-      parts.push(`
-        <div class="chat-activity-wrap">
-          <details class="chat-steps" data-steps-key="${esc(key)}" ${isOpen ? "open" : ""}>
-            <summary>
-              <span class="chat-steps-title">Investigation steps</span>
-              <span class="chat-steps-count">${stepEvents.length}</span>
-              ${live}
-            </summary>
-            <div class="chat-steps-body">${stepEvents.map(chatStepHtml).join("")}</div>
-          </details>
-        </div>
-      `);
-      seenSteps.add(key);
-    }
-    if (completed || (state.runs || []).some((item) => item.id === runId)) {
+    if ((state.runs || []).some((item) => item.id === runId)) {
       parts.push(chatAssistantRun(run, runEvents));
     }
   }
@@ -396,49 +314,28 @@ function renderChat(options = {}) {
         eventCounts[content] -= 1;
         continue;
       }
-      parts.push(chatUserBubble(content, "you · sending…"));
+      parts.push(chatUserBubble(content));
     }
   }
 
   for (const item of pendingApprovals) {
+    const toolName = item.tool_name || item.tool_id || "tool";
     parts.push(`
       <div class="chat-approval-wrap">
         <div class="chat-approval">
           <div class="chat-approval-head">
-            <span class="pill status-awaiting_approval">approval needed</span>
-            <span class="chat-approval-title">${esc(item.tool_id || item.tool_name || "Tool approval")}</span>
+            <span class="chat-approval-title">Approve ${esc(toolName)}?</span>
           </div>
-          <div class="chat-approval-desc">${esc(item.rationale || "Analyst approval required before this active tool can run.")}</div>
-          ${item.arguments !== undefined ? `<pre class="chat-approval-args">${esc(JSON.stringify(item.arguments, null, 2))}</pre>` : ""}
           <div class="chat-approval-actions">
-            <input id="chat-approval-note-${esc(item.id)}" placeholder="Optional decision note…">
             <button class="btn btn-green btn-sm" type="button" data-chat-approve="${esc(item.id)}">Approve</button>
             <button class="btn btn-danger btn-sm" type="button" data-chat-deny="${esc(item.id)}">Deny</button>
-            <button class="btn btn-ghost btn-sm" type="button" data-chat-open-tab="review">Open review queue</button>
           </div>
         </div>
       </div>
     `);
   }
 
-  if (!parts.length) {
-    parts.push(`
-      <div class="chat-empty-thread">
-        <strong>Start the session</strong>
-        Ask a question below. Scout will plan, call only configured tools, retain evidence and fill the artifacts on the right.
-      </div>
-    `);
-  }
-
   thread.innerHTML = parts.join("");
-  thread.querySelectorAll(".chat-steps").forEach((node) => {
-    const key = node.dataset.stepsKey;
-    if (!key) return;
-    node.addEventListener("toggle", () => {
-      if (node.open) openKeys.add(key);
-      else openKeys.delete(key);
-    });
-  });
   bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
   updateArtifactVisibility();
@@ -484,7 +381,7 @@ function updateComposerState() {
   const start = document.getElementById("start-run-btn");
   if (input) {
     input.disabled = active;
-    input.placeholder = active ? "Investigation running — wait or resolve approvals…" : "Message Scout…";
+    input.placeholder = active ? "Working…" : "Message";
   }
   if (send) {
     send.disabled = active;
@@ -547,6 +444,7 @@ async function sendNewChat() {
   }
   if (button) button.disabled = true;
   try {
+    const mode = document.getElementById("new-run-mode")?.value || "restricted";
     const payload = {
       title: deriveTitleFromMessage(text),
       question: text,
@@ -555,26 +453,18 @@ async function sendNewChat() {
       authorization: "User-provided session request; analyst authorized local investigation",
     };
     const created = await api("/api/cases", { method: "POST", body: payload });
-    const providerProfile = document.getElementById("run-provider")?.value || "default";
     await api(`/api/cases/${created.id}/runs`, {
       method: "POST",
-      body: {
-        mode: "restricted",
-        playbook: "person_username",
-        max_steps: 12,
-        provider_profile: providerProfile,
-        budget: runBudgetDefaults(),
-        message: text,
-      },
+      body: { mode, playbook: "auto", message: text },
     });
     if (input) {
       input.value = "";
       autoResizeTextarea(input);
     }
+    document.getElementById("run-mode").value = mode;
     await loadCases();
     await selectCase(created.id);
     if (hasActiveRun()) schedulePoll();
-    toast("Session started");
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -585,7 +475,6 @@ async function sendNewChat() {
 async function sendChatMessage() {
   if (!state.activeCaseId) return;
   if (hasActiveRun()) {
-    toast("A run is active — wait or resolve approvals first", true);
     return;
   }
   const input = document.getElementById("chat-message-input");
@@ -606,11 +495,10 @@ async function sendChatMessage() {
   if (button) button.disabled = true;
   renderChat({ force: true, forceScroll: true });
   try {
-    const run = await api(`/api/cases/${caseId}/runs`, {
+    await api(`/api/cases/${caseId}/runs`, {
       method: "POST",
       body: readRunOptions(text),
     });
-    toast(`Run started: ${run.id}`);
     await refreshCaseData(true);
     if (hasActiveRun()) schedulePoll();
   } catch (error) {

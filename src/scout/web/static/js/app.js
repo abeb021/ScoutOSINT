@@ -2,6 +2,26 @@ async function init() {
   initResizableLayout();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
+  const artifactsToggle = document.getElementById("artifacts-toggle-btn");
+  if (artifactsToggle) artifactsToggle.addEventListener("click", toggleArtifactsPane);
+  const resetLayoutBtn = document.getElementById("reset-layout-btn");
+  if (resetLayoutBtn) {
+    resetLayoutBtn.addEventListener("click", () => {
+      resetResizableLayout();
+      toast("Layout reset");
+    });
+  }
+  const topbarMenu = document.getElementById("topbar-menu");
+  if (topbarMenu) {
+    topbarMenu.querySelectorAll(".menu-item").forEach((item) => {
+      item.addEventListener("click", () => {
+        topbarMenu.open = false;
+      });
+    });
+    document.addEventListener("click", (event) => {
+      if (topbarMenu.open && !topbarMenu.contains(event.target)) topbarMenu.open = false;
+    });
+  }
   document.addEventListener("keydown", (event) => {
     const overlay = document.getElementById("modal-overlay");
     if (!overlay || overlay.classList.contains("hidden")) return;
@@ -30,7 +50,6 @@ async function init() {
   const chatNewInput = document.getElementById("chat-new-input");
   const chatNewSend = document.getElementById("chat-new-send-btn");
   if (chatNewInput) {
-    chatNewInput.addEventListener("input", () => autoResizeTextarea(chatNewInput));
     chatNewInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
@@ -50,7 +69,6 @@ async function init() {
   const chatMessageInput = document.getElementById("chat-message-input");
   const chatMessageSend = document.getElementById("chat-message-send-btn");
   if (chatMessageInput) {
-    chatMessageInput.addEventListener("input", () => autoResizeTextarea(chatMessageInput));
     chatMessageInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();

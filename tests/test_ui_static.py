@@ -38,6 +38,10 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'class="session-workspace"' in text
         assert 'id="sidebar-resizer"' in text
         assert 'id="workspace-resizer"' in text
+        assert 'id="sidebar-toggle-btn"' in text
+        assert 'id="reset-layout-btn"' in text
+        assert 'id="topbar-menu"' in text
+        assert 'id="new-run-mode"' in text
         assert 'role="separator"' in text
         assert "/static/js/providers.js" in text
         assert "/static/js/chat.js" in text

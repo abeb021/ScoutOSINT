@@ -16,7 +16,7 @@ from scout.domain.policy import AutonomyMode
 from scout.providers.base import LLMResponse
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
-from scout.runtime.service import ScoutService
+from scout.runtime.service import ScoutService, infer_playbook_name
 from scout.store.models import RunStatus
 
 HEADERS = {"X-Scout-Token": "test-token"}
@@ -123,6 +123,27 @@ def test_chat_message_emits_event_and_enters_planner_state(tmp_path: Path) -> No
         second_messages = [event for event in second_events if event.type is EventType.USER_MESSAGE]
         assert len(second_messages) == 1
         assert second_messages[0].payload["content"] == "Second follow-up: inspect WHOIS"
+
+
+def test_run_without_playbook_infers_subject_type(tmp_path: Path) -> None:
+    assert (
+        infer_playbook_name("support.com", "Did my bank send this email?")
+        == "domain_infrastructure"
+    )
+    assert infer_playbook_name("Acme Holdings", "Check the company registry") == "company_registry"
+    assert infer_playbook_name("Jane Doe", "Who is Jane Doe?") == "person_username"
+    provider = RecordingScriptedProvider([{"action": "finish", "summary": "Checked."}])
+    with make_service(tmp_path, provider) as service:
+        case = service.create_case(
+            title="Domain check",
+            question="Did my bank really send this? Sender: security@paypal-support.com",
+            selector="paypal-support.com",
+            scope="Public sources",
+            authorization="User-provided request",
+        )
+        run = service.start_run(case.id, mode=AutonomyMode.RESTRICTED, max_steps=4)
+        assert run.status is RunStatus.COMPLETED
+        assert run.playbook == "domain_infrastructure"
 
 
 def test_chat_run_api_accepts_message_and_emits_user_message_event(tmp_path: Path) -> None:

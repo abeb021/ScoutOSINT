@@ -30,7 +30,7 @@ class PruneRequest(ScoutModel):
 
 class RunCreateRequest(ScoutModel):
     mode: AutonomyMode = AutonomyMode.RESTRICTED
-    playbook: NonEmptyStr = "person_username"
+    playbook: NonEmptyStr | None = None
     max_steps: int = Field(default=12, ge=1, le=100)
     rules: list[ToolPolicyRule] = Field(default_factory=list)
     budget: RunBudget | None = None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -59,6 +60,40 @@ from .engine import RunEngine
 from .playbooks import list_playbooks, load_playbook
 from .redaction import Redactor
 from .report import ReportBuilder
+
+_DOMAIN_RE = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w.-])",
+    re.IGNORECASE,
+)
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def infer_playbook_name(selector: str, question: str = "") -> str:
+    """Choose a playbook automatically when the caller does not specify one."""
+    selector_text = selector.strip()
+    combined = f"{selector_text} {question}".strip()
+    if (
+        _EMAIL_RE.search(combined)
+        or _DOMAIN_RE.search(selector_text)
+        or "://" in selector_text
+        or "://" in question
+        or _DOMAIN_RE.search(question)
+    ):
+        return "domain_infrastructure"
+    lowered = combined.lower()
+    company_markers = (
+        "company",
+        "corporation",
+        "registry",
+        "llc",
+        "ltd",
+        "inc.",
+        "holdings",
+        "gmbh",
+    )
+    if any(marker in lowered for marker in company_markers):
+        return "company_registry"
+    return "person_username"
 
 
 class ScoutService:
@@ -563,20 +598,24 @@ class ScoutService:
         case_id: str,
         *,
         mode: AutonomyMode = AutonomyMode.RESTRICTED,
-        playbook: str = "person_username",
+        playbook: str | None = None,
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
         provider_profile: str | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
-        load_playbook(playbook)
+        case = store.get_case()
+        chosen_playbook = (playbook or "").strip()
+        if not chosen_playbook or chosen_playbook == "auto":
+            chosen_playbook = infer_playbook_name(case.selector, case.question)
+        load_playbook(chosen_playbook)
         profile_id = provider_profile or self.provider_store.default_profile_id()
         provider, _ = self.get_provider_profile(profile_id)
         run = RunRecord(
             id=new_id("run"),
             case_id=case_id,
-            playbook=playbook,
+            playbook=chosen_playbook,
             mode=mode,
             status=RunStatus.RUNNING,
             max_steps=max_steps,
@@ -594,7 +633,7 @@ class ScoutService:
         case_id: str,
         *,
         mode: AutonomyMode = AutonomyMode.RESTRICTED,
-        playbook: str = "person_username",
+        playbook: str | None = None,
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
@@ -630,7 +669,7 @@ class ScoutService:
             case_id=case_id,
             run_id=run.id,
             mode=mode.value,
-            playbook=playbook,
+            playbook=run.playbook,
             background=background,
         )
         if background:

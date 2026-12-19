@@ -17,9 +17,8 @@ function renderCaseList() {
   }
   container.innerHTML = items
     .map((item) => `
-      <button class="case-item ${item.id === state.activeCaseId ? "active" : ""}" data-case-id="${esc(item.id)}">
-        <div class="case-item-title">${esc(item.title)}</div>
-        <div class="case-item-meta">${esc(item.selector)} · ${esc(item.status)}</div>
+      <button class="case-item ${item.id === state.activeCaseId ? "active" : ""}" data-case-id="${esc(item.id)}" data-initial="${esc(String(item.title || "S").trim().charAt(0).toUpperCase())}">
+        <span class="case-item-title">${esc(item.title)}</span>
       </button>
     `)
     .join("");
@@ -143,38 +142,49 @@ function artifactAvailability() {
 }
 
 function resetArtifactVisibility() {
+  state.artifactsOpen = false;
   const pane = document.getElementById("artifacts-pane");
-  const discovery = document.getElementById("artifact-discovery");
   const workspace = document.querySelector(".session-workspace");
   if (pane) pane.classList.add("hidden");
-  if (discovery) discovery.classList.remove("hidden");
   if (workspace) workspace.classList.remove("artifacts-visible");
   const menu = document.getElementById("artifact-more-menu");
   if (menu) menu.classList.add("hidden");
   const moreBtn = document.getElementById("artifact-more-btn");
   if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+  const toggle = document.getElementById("artifacts-toggle-btn");
+  if (toggle) {
+    toggle.disabled = true;
+    toggle.classList.remove("is-open");
+    toggle.setAttribute("aria-expanded", "false");
+  }
+  const badge = document.getElementById("artifact-count-badge");
+  if (badge) {
+    badge.textContent = "0";
+    badge.classList.add("hidden");
+  }
+  const menuSummary = document.querySelector("#topbar-menu > summary");
+  if (menuSummary) menuSummary.classList.remove("has-artifacts");
   document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
     if (PRIMARY_ARTIFACT_TABS.includes(btn.dataset.tab)) {
       btn.classList.add("hidden");
       btn.classList.remove("active");
     }
   });
-  document.querySelectorAll(".artifact-ghost[data-artifact-ghost]").forEach((chip) => {
-    chip.classList.remove("is-ready");
-  });
 }
 
 function updateArtifactVisibility() {
   const avail = artifactAvailability();
   const primaryTabs = PRIMARY_ARTIFACT_TABS;
-  const visible = primaryTabs.some((name) => Boolean(avail[name]));
+  const availableTabs = primaryTabs.filter((name) => Boolean(avail[name]));
+  const hasAny = availableTabs.length > 0;
   const pane = document.getElementById("artifacts-pane");
-  const discovery = document.getElementById("artifact-discovery");
   const workspace = document.querySelector(".session-workspace");
-  const wasVisible = Boolean(pane && !pane.classList.contains("hidden"));
-  if (pane) pane.classList.toggle("hidden", !visible);
-  if (discovery) discovery.classList.toggle("hidden", visible);
-  if (workspace) workspace.classList.toggle("artifacts-visible", visible);
+  const toggle = document.getElementById("artifacts-toggle-btn");
+  const badge = document.getElementById("artifact-count-badge");
+  const menuSummary = document.querySelector("#topbar-menu > summary");
+  if (menuSummary) menuSummary.classList.toggle("has-artifacts", hasAny);
+
+  if (!hasAny) state.artifactsOpen = false;
   primaryTabs.forEach((name) => {
     const ready = Boolean(avail[name]);
     document.querySelectorAll(`.tab[data-tab="${name}"]`).forEach((btn) => {
@@ -182,32 +192,52 @@ function updateArtifactVisibility() {
       if (!ready) btn.classList.remove("active");
     });
   });
-  document.querySelectorAll(".artifact-ghost[data-artifact-ghost]").forEach((chip) => {
-    const key = chip.dataset.artifactGhost;
-    chip.classList.toggle("is-ready", Boolean(avail[key]));
-  });
-  const firstAvailable = primaryTabs.find((name) => Boolean(avail[name])) || "dossier";
-  if (!visible) {
-    if (!primaryTabs.includes(state.activeTab) || !avail[state.activeTab]) {
-      state.activeTab = firstAvailable;
-    }
-    return;
+  if (toggle) {
+    toggle.disabled = !hasAny;
+    toggle.classList.toggle("is-open", Boolean(state.artifactsOpen && hasAny));
+    toggle.setAttribute("aria-expanded", String(Boolean(state.artifactsOpen && hasAny)));
+    toggle.title = hasAny
+      ? (state.artifactsOpen ? "Hide artifacts" : "Show artifacts")
+      : "Artifacts appear as Scout works";
   }
+  if (badge) {
+    badge.textContent = String(availableTabs.length);
+    badge.classList.toggle("hidden", !hasAny);
+  }
+  const showPane = Boolean(hasAny && state.artifactsOpen);
+  if (pane) pane.classList.toggle("hidden", !showPane);
+  if (workspace) workspace.classList.toggle("artifacts-visible", showPane);
+
   const activeIsSecondary = SECONDARY_ARTIFACT_TABS.includes(state.activeTab);
   const activeValid = activeIsSecondary || (primaryTabs.includes(state.activeTab) && Boolean(avail[state.activeTab]));
-  const targetTab = activeValid ? state.activeTab : firstAvailable;
-  if (!wasVisible || !activeValid) {
-    switchTab(targetTab);
-  } else if (state.activeTab !== targetTab) {
-    state.activeTab = targetTab;
+  if (!showPane) {
+    if (!activeValid) state.activeTab = availableTabs[0] || "dossier";
+    return;
   }
+  const targetTab = activeValid ? state.activeTab : availableTabs[0];
   ALL_ARTIFACT_TABS.forEach((name) => {
     const panel = document.getElementById(`tab-${name}`);
-    if (panel) panel.classList.toggle("hidden", name !== state.activeTab);
+    if (panel) panel.classList.toggle("hidden", name !== targetTab);
   });
   document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+    btn.classList.toggle("active", btn.dataset.tab === targetTab);
   });
+  if (!activeValid) switchTab(targetTab);
+}
+
+function toggleArtifactsPane() {
+  const avail = artifactAvailability();
+  const hasAny = PRIMARY_ARTIFACT_TABS.some((name) => Boolean(avail[name]));
+  state.artifactsOpen = hasAny ? !state.artifactsOpen : false;
+  if (state.artifactsOpen) {
+    const current = state.activeTab;
+    const activeOk = SECONDARY_ARTIFACT_TABS.includes(current)
+      || (PRIMARY_ARTIFACT_TABS.includes(current) && Boolean(avail[current]));
+    if (!activeOk) {
+      switchTab(PRIMARY_ARTIFACT_TABS.find((name) => avail[name]) || "dossier");
+    }
+  }
+  updateArtifactVisibility();
 }
 
 function renderCaseData() {
@@ -258,25 +288,13 @@ function isFallbackProvider(provider) {
 
 function updateProviderIndicators() {
   const provider = state.config?.provider || null;
+  const fallback = isFallbackProvider(provider);
   const badge = document.getElementById("provider-badge");
-  if (badge) {
-    if (provider) {
-      const fallback = isFallbackProvider(provider);
-      if (fallback) {
-        badge.textContent = "provider: local fallback";
-      } else {
-        const model = provider.model ? ` · ${provider.model}` : "";
-        badge.textContent = `provider: ${provider.name}${model} · ${provider.mode}`;
-      }
-      badge.title = "Connect your AI";
-      badge.classList.toggle("badge-fallback", fallback);
-    } else {
-      badge.textContent = "provider: …";
-      badge.classList.remove("badge-fallback");
-    }
-  }
+  if (badge) badge.textContent = "";
   const banner = document.getElementById("ai-fallback-banner");
-  if (banner) banner.classList.toggle("hidden", !isFallbackProvider(provider));
+  if (banner) banner.classList.add("hidden");
+  const connectButton = document.getElementById("open-providers-btn");
+  if (connectButton) connectButton.classList.toggle("is-fallback", fallback);
 }
 
 async function loadConfig() {
@@ -284,34 +302,7 @@ async function loadConfig() {
     state.config = await api("/api/config");
     if (state.config.provider) state.providersActive = state.config.provider;
     updateProviderIndicators();
-    const playbookSelect = document.getElementById("run-playbook");
-    playbookSelect.innerHTML = (state.config.playbooks || [])
-      .map((playbook) => `<option value="${esc(playbook.name)}">${esc(playbook.name)} v${esc(playbook.version)}</option>`)
-      .join("");
-    if ((state.config.playbooks || []).some((playbook) => playbook.name === "person_username")) {
-      playbookSelect.value = "person_username";
-    }
-    const providerSelect = document.getElementById("run-provider");
-    if (providerSelect) {
-      const profiles = filterProviderProfiles(state.config.provider_profiles);
-      const defaultId = sanitizeProviderDefaultId(state.config.default_provider_profile || "default");
-      providerSelect.innerHTML = profiles.map((profile) => {
-        const id = profile.id;
-        const label = profile.label || id;
-        const kind = profile.kind ? ` · ${profile.kind}` : "";
-        const prefix = id === defaultId ? "Default · " : "";
-        const suffix = profile.available === false ? " (not configured)" : "";
-        return `<option value="${esc(id)}">${esc(`${prefix}${label}${kind}${suffix}`)}</option>`;
-      }).join("");
-      if (profiles.some((profile) => profile.id === defaultId)) {
-        providerSelect.value = defaultId;
-      } else if (profiles.length) {
-        providerSelect.value = profiles[0].id;
-      }
-    }
   } catch (error) {
-    document.getElementById("provider-badge").textContent = "provider: error";
-    document.getElementById("ai-fallback-banner")?.classList.add("hidden");
     toast(error.message, true);
   }
 }

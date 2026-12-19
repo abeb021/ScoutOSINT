@@ -174,3 +174,40 @@ def test_web_local_provider_class() -> None:
     provider_web = WebLocalProvider()
     assert provider_web.name == "web-local"
     assert isinstance(provider_web, DemoProvider)
+
+
+def test_web_local_domain_selector_skips_extra_lookups() -> None:
+    nodes = [{"id": "ent_1", "kind": "entity", "name": "support.com"}]
+    start = decide_web(
+        _state(
+            ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+            nodes=nodes,
+            selector="support.com",
+        )
+    )
+    assert start["action"] == "call_tool"
+    assert start["tool_id"].endswith("web_search")
+    after_search = decide_web(
+        _state(
+            ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+            observations=[
+                _obs(
+                    "web_search",
+                    "evi_search",
+                    {
+                        "results": [
+                            {
+                                "title": "Support",
+                                "url": "https://support.com/",
+                                "snippet": "support",
+                            }
+                        ]
+                    },
+                )
+            ],
+            nodes=nodes,
+            selector="support.com",
+        )
+    )
+    assert after_search["action"] == "call_tool"
+    assert after_search["tool_id"].endswith("fetch_public_page")

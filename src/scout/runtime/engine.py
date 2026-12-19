@@ -151,7 +151,7 @@ class RunEngine:
                     return self._finish(
                         run,
                         checkpoint,
-                        summary="Stopped after reaching max_steps.",
+                        summary="Reached the step limit.",
                         stop_reason="max_steps",
                     )
 

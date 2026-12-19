@@ -31,6 +31,7 @@ const state = {
   providersError: null,
   providersPresetKey: "openai",
   activeTab: "dossier",
+  artifactsOpen: false,
   mapView: "board",
   team: null,
   actor: null,

@@ -11,6 +11,9 @@
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <svg class="icon-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 7V3m6 4V3M7 7h10v5a5 5 0 0 1-10 0V7Zm5 10v4"/></symbol>
     <symbol id="i-tools" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5 5L4 17l3 3 5.7-5.7a4 4 0 0 0 5-5l-2.4 2.4-2-2 2.4-2.4Z"/></symbol>
@@ -36,105 +39,76 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <div class="brand-copy">
-          <span class="brand-name">SCOUT</span>
-          <span class="brand-sub">AI / OSINT HARNESS</span>
-        </div>
+        <span class="brand-name">Scout</span>
+        <span class="sr-only">AI / OSINT HARNESS</span>
       </div>
-
-      <div class="sidebar-actions">
-        <button class="btn btn-primary btn-block" id="new-case-btn"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> New chat</button>
-        <label class="btn btn-sidebar btn-block import-btn btn-sm" title="Import a session bundle (.zip)">
-          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import bundle
-          <input type="file" id="import-file" accept=".zip,application/zip" hidden>
-        </label>
-      </div>
-
       <div class="case-search-wrap">
         <label class="sr-only" for="case-search">Search sessions</label>
         <svg class="icon search-icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-        <input id="case-search" type="search" placeholder="Search sessions…" autocomplete="off" aria-label="Search sessions">
+        <input id="case-search" type="search" placeholder="Search" autocomplete="off" aria-label="Search sessions">
       </div>
-
       <div class="sidebar-section-head">
-        <span class="eyebrow">SESSIONS</span>
+        <span class="eyebrow">Recent</span>
         <span class="sidebar-count" id="case-count">0</span>
       </div>
       <div id="case-list" class="case-list"></div>
-
-      <div class="sidebar-foot">
-        <div class="foot-line"><span class="dot dot-green"></span> Local only · no telemetry</div>
+      <div class="sidebar-actions">
+        <button class="btn btn-sidebar btn-block" id="new-case-btn"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> New chat</button>
       </div>
     </aside>
-    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="190" aria-valuemax="400" aria-valuenow="240" tabindex="0" title="Drag to resize sidebar · double-click to reset"></div>
+    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="190" aria-valuemax="400" aria-valuenow="240" tabindex="0" title="Drag to resize · double-click to reset"></div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
     <div class="workspace">
       <header class="topbar">
+        <button class="icon-btn" id="sidebar-toggle-btn" type="button" title="Sessions" aria-label="Toggle sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg></button>
         <div class="topbar-current-wrap">
-          <span class="eyebrow">SESSION</span>
           <span class="topbar-current" id="topbar-case-label">New chat</span>
         </div>
-        <div class="topbar-badges">
-          <span class="badge badge-green"><span class="dot dot-green"></span>LOCAL</span>
-          <span class="badge badge-clickable" id="provider-badge" role="button" tabindex="0" title="Connect your AI">provider: …</span>
-          <span class="badge" id="actor-badge">role: …</span>
-          <button class="btn btn-primary btn-sm" id="open-providers-btn" title="Connect your AI provider"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plug"></use></svg> Connect AI</button>
-          <button class="btn btn-ghost btn-sm" id="open-mcp-btn"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-tools"></use></svg> MCP tools</button>
-          <button class="btn btn-ghost btn-sm" id="open-config-btn"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg> Settings</button>
-        </div>
+        <details class="topbar-menu" id="topbar-menu">
+          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Menu"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
+          <div class="topbar-menu-pop" id="topbar-menu-pop">
+            <button class="menu-item" id="artifacts-toggle-btn" type="button" title="Artifacts appear as Scout works" aria-expanded="false" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Artifacts <span class="menu-count hidden" id="artifact-count-badge">0</span></button>
+            <button class="menu-item" id="open-providers-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plug"></use></svg> Connect AI</button>
+            <button class="menu-item" id="open-mcp-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-tools"></use></svg> MCP tools</button>
+            <button class="menu-item" id="refresh-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
+            <button class="menu-item" id="export-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
+            <label class="menu-item" for="import-file"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import</label>
+            <button class="menu-item" id="empty-new-case-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> Advanced setup</button>
+            <button class="menu-item" id="reset-layout-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Reset layout</button>
+            <button class="menu-item" id="open-config-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg> Settings</button>
+          </div>
+        </details>
+        <input type="file" id="import-file" accept=".zip,application/zip" hidden>
       </header>
 
-      <div id="ai-fallback-banner" class="ai-banner hidden" role="status">
-        <div class="ai-banner-copy">
-          <span class="ai-banner-dot" aria-hidden="true">!</span>
-          <p>Local deterministic planner active — connect your own AI provider to drive the harness.</p>
-        </div>
-        <button class="btn btn-sm btn-amber" id="open-providers-banner-btn">Connect AI</button>
+      <div id="ai-fallback-banner" class="hidden" hidden aria-hidden="true">
+        <button id="open-providers-banner-btn" class="hidden" hidden>Connect AI</button>
+      </div>
+      <div class="sr-only" aria-hidden="true">
+        <span class="badge" id="provider-badge"></span>
+        <span class="badge" id="actor-badge"></span>
       </div>
 
       <main class="main" id="main-content">
         <section id="empty-state" class="empty-state chat-empty-state">
           <div class="empty-card chat-hero">
-            <div class="empty-hero-mark" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-compass"></use></svg></div>
-            <div class="eyebrow accent">BRING YOUR AI · SCOUT IS THE SHOVEL</div>
-            <h1>What should Scout look into?</h1>
-            <p class="muted empty-desc">
-              Bring your own AI — Scout adds real MCP tools, retained evidence, policy gates and a source-linked dossier.
-            </p>
-
             <div class="chat-new-composer">
-              <label class="sr-only" for="chat-new-input">Investigation question</label>
+              <label class="sr-only" for="chat-new-input">Message Scout</label>
               <textarea
                 id="chat-new-input"
-                rows="3"
+                rows="2"
                 title="Drag the bottom-right corner to resize"
-                placeholder="Ask a question — a username, domain, email sender, or investigation goal…"
-                aria-label="Start a new investigation session"
+                placeholder="Ask anything…"
+                aria-label="Ask Scout anything"
               ></textarea>
               <div class="chat-new-composer-foot">
-                <span class="hint">Enter to start · Shift+Enter for a new line · resize from the corner</span>
-                <button class="btn btn-primary" id="chat-new-send-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg> Start investigation</button>
+                <select id="new-run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
+                  <option value="restricted">Ask first</option>
+                  <option value="unrestricted">Full access</option>
+                </select>
+                <button class="btn btn-primary chat-send-btn" id="chat-new-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
               </div>
-            </div>
-
-            <div class="empty-starters" aria-label="Starter prompts">
-              <button type="button" class="starter-card" data-new-suggestion="Map public profiles and linked accounts for @username.">
-                <span class="starter-kicker">PERSON</span>
-                <span class="starter-title">Map profiles for @username</span>
-              </button>
-              <button type="button" class="starter-card" data-new-suggestion="Check domain example.com for DNS, WHOIS and infrastructure.">
-                <span class="starter-kicker">DOMAIN</span>
-                <span class="starter-title">Check domain example.com</span>
-              </button>
-              <button type="button" class="starter-card" data-new-suggestion="Assess whether an email sender is legitimate: sender@example.com">
-                <span class="starter-kicker">VERIFY</span>
-                <span class="starter-title">Verify an email sender</span>
-              </button>
-            </div>
-
-            <div class="empty-advanced">
-              <button class="btn btn-ghost btn-sm" id="empty-new-case-btn" type="button">Advanced setup</button>
-              <span class="hint">Title, selector, scope, authorization, retention.</span>
             </div>
           </div>
         </section>
@@ -142,28 +116,13 @@
         <section id="case-view" class="hidden">
           <div class="session-workspace">
             <section class="chat-pane" id="chat-pane" aria-label="Session chat">
-              <div class="chat-pane-head">
-                <div class="chat-pane-title">
-                  <div class="eyebrow accent" id="case-id">SESSION</div>
-                  <h1 id="case-title">—</h1>
-                  <div class="case-meta" id="case-meta"></div>
-                </div>
-                <div class="case-actions">
-                  <span id="active-run-status" class="run-status-pill hidden"></span>
-                  <button class="btn btn-ghost btn-sm" id="refresh-btn" title="Refresh session"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
-                  <button class="btn btn-ghost btn-sm" id="export-btn" title="Export session bundle"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
-                </div>
+              <div class="sr-only" aria-hidden="true">
+                <div id="case-id"></div>
+                <h1 id="case-title"></h1>
+                <div id="case-meta"></div>
+                <span id="active-run-status" class="run-status-pill hidden"></span>
               </div>
-
-              <div id="artifact-discovery" class="artifact-discovery" aria-live="polite">
-                <span class="artifact-discovery-label muted small">Agent artifacts appear here as the session fills:</span>
-                <span class="artifact-ghost" data-artifact-ghost="dossier">Dossier</span>
-                <span class="artifact-ghost" data-artifact-ghost="map">Research map</span>
-                <span class="artifact-ghost" data-artifact-ghost="evidence">Evidence</span>
-                <span class="artifact-ghost" data-artifact-ghost="review">Approvals</span>
-                <span class="artifact-ghost" data-artifact-ghost="report">Report</span>
-              </div>
-
+              <div id="artifact-discovery" class="hidden" hidden aria-hidden="true"></div>
               <div id="chat-thread" class="chat-thread" aria-live="polite"></div>
 
               <div class="chat-composer-wrap">
@@ -171,58 +130,36 @@
                   <label class="sr-only" for="chat-message-input">Message Scout</label>
                   <textarea
                     id="chat-message-input"
-                    rows="2"
+                    rows="1"
                     title="Drag the bottom-right corner to resize"
-                    placeholder="Message Scout…"
+                    placeholder="Message"
                     aria-label="Message Scout"
                   ></textarea>
                   <div class="chat-composer-bar">
-                    <div class="chat-composer-controls">
-                      <select id="run-provider" class="composer-select" title="Model provider" aria-label="Model provider"></select>
-                      <select id="run-mode" class="composer-select" title="Autonomy mode" aria-label="Autonomy mode">
-                        <option value="restricted">Restricted · approvals</option>
-                        <option value="unrestricted">Unrestricted · opt-in</option>
-                      </select>
-                      <select id="run-playbook" class="composer-select" title="Playbook" aria-label="Playbook"></select>
-                      <details class="composer-details run-budget">
-                        <summary class="btn btn-ghost btn-sm">Run settings</summary>
-                        <div class="composer-details-body">
-                          <label class="field-inline">
-                            <span class="eyebrow">MAX STEPS</span>
-                            <input id="run-max-steps" type="number" min="1" max="100" value="12">
-                          </label>
-                          <div class="budget-fields">
-                            <label class="field-inline"><span class="eyebrow">TOOL CALLS</span><input id="run-budget-tool-calls" type="number" min="1" value="12"></label>
-                            <label class="field-inline"><span class="eyebrow">TOKENS</span><input id="run-budget-tokens" type="number" min="1" value="120000"></label>
-                            <label class="field-inline"><span class="eyebrow">COST USD</span><input id="run-budget-cost" type="number" min="0" step="0.01" value="5"></label>
-                            <label class="field-inline"><span class="eyebrow">SECONDS</span><input id="run-budget-seconds" type="number" min="0" step="1" value="300"></label>
-                          </div>
-                          <button class="btn btn-primary btn-sm" id="start-run-btn">Start run</button>
-                          <p class="hint run-hint">
-                            Bring your own AI: your model plans, while Scout supplies real registered MCP tools,
-                            navigation map, evidence and policy gates. Restricted mode pauses risky tools for approval.
-                          </p>
-                        </div>
-                      </details>
-                    </div>
-                    <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send message" aria-label="Send message"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
+                    <select id="run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
+                      <option value="restricted">Ask first</option>
+                      <option value="unrestricted">Full access</option>
+                    </select>
+                    <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
                   </div>
                 </div>
-                <div class="chat-composer-hint">
-                  <span class="hint">Enter to send · Shift+Enter for newline · resize from the corner</span>
-                  <span class="hint">Agent can only call configured tools — never invented ones.</span>
-                </div>
+              </div>
+              <div class="hidden" hidden aria-hidden="true">
+                <select id="run-provider" class="composer-select"></select>
+                <select id="run-playbook" class="composer-select"></select>
+                <input id="run-max-steps" type="number" value="12">
+                <input id="run-budget-tool-calls" type="number" value="12">
+                <input id="run-budget-tokens" type="number" value="120000">
+                <input id="run-budget-cost" type="number" value="5">
+                <input id="run-budget-seconds" type="number" value="300">
+                <button id="start-run-btn" type="button"></button>
               </div>
             </section>
-            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts panes" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="75" aria-valuenow="56" tabindex="0" title="Drag to resize panes · double-click to reset"></div>
+            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="75" aria-valuenow="56" tabindex="0" title="Drag to resize · double-click to reset"></div>
 
-            <section id="artifacts-pane" class="artifacts-pane hidden" aria-label="Session artifacts">
+            <section id="artifacts-pane" class="artifacts-pane hidden" aria-label="Artifacts">
               <div class="artifacts-head">
-                <div class="artifacts-head-copy">
-                  <div class="eyebrow">SESSION OUTPUTS</div>
-                  <h2>Artifacts</h2>
-                  <span class="muted small artifacts-subtitle">Evidence-backed outputs for this session</span>
-                </div>
+                <h2>Artifacts</h2>
                 <div class="artifacts-more">
                   <button type="button" class="artifact-more-btn" id="artifact-more-btn" aria-haspopup="true" aria-expanded="false">More <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg></button>
                   <div id="artifact-more-menu" class="artifact-more-menu hidden">
@@ -232,12 +169,12 @@
                 </div>
               </div>
 
-              <nav class="tabs" id="tabs" role="tablist" aria-label="Session artifacts">
+              <nav class="tabs" id="tabs" role="tablist" aria-label="Artifacts">
                 <button class="tab hidden" data-tab="dossier" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Dossier <span class="count" id="tab-count-dossier">0</span></button>
-                <button class="tab hidden" data-tab="map" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map"></use></svg> Research map <span class="count" id="tab-count-map">0</span></button>
+                <button class="tab hidden" data-tab="map" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map"></use></svg> Map <span class="count" id="tab-count-map">0</span></button>
                 <button class="tab hidden" data-tab="evidence" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-evidence"></use></svg> Evidence <span class="count" id="tab-count-evidence">0</span></button>
-                <button class="tab hidden" data-tab="review" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg> Approvals &amp; review <span class="count" id="tab-count-review">0</span></button>
-                <button class="tab hidden" data-tab="runs" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-history"></use></svg> Runs &amp; replay <span class="count" id="tab-count-runs">0</span></button>
+                <button class="tab hidden" data-tab="review" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg> Review <span class="count" id="tab-count-review">0</span></button>
+                <button class="tab hidden" data-tab="runs" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-history"></use></svg> Runs <span class="count" id="tab-count-runs">0</span></button>
                 <button class="tab hidden" data-tab="report" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Report</button>
               </nav>
 
