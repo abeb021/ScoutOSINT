@@ -38,15 +38,15 @@ const NODE_KINDS = [
 ];
 
 const NODE_COLORS = {
-  question: "#7dd3fc",
-  hypothesis: "#c4b5fd",
-  lead: "#f0abfc",
-  entity: "#67e8f9",
-  evidence: "#5eead4",
-  finding: "#34d399",
-  contradiction: "#f87171",
-  gap: "#fbbf24",
-  report: "#e2e8f0",
+  question: "#8b8b84",
+  hypothesis: "#bdbdb4",
+  lead: "#d4ff3f",
+  entity: "#e8e8e2",
+  evidence: "#d4ff3f",
+  finding: "#d4ff3f",
+  contradiction: "#ff7a68",
+  gap: "#ffc46b",
+  report: "#f4f4f0",
 };
 
 function esc(value) {

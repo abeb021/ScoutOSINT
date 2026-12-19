@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="scout-token" content="__SCOUT_TOKEN__">
-  <title>Scout AI — Local OSINT Harness</title>
+  <title>Scout — Local OSINT Harness</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -12,14 +12,14 @@
 
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">S</div>
-      <div>
-        <div class="brand-name">SCOUT AI</div>
-        <div class="brand-sub">agentic OSINT harness</div>
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div class="brand-copy">
+        <span class="brand-name">SCOUT</span>
+        <span class="brand-sub">AI / OSINT HARNESS</span>
       </div>
     </div>
     <div class="topbar-badges">
-      <span class="badge badge-green">● LOCAL ONLY</span>
+      <span class="badge badge-green"><span class="dot dot-green"></span>LOCAL ONLY</span>
       <span class="badge">NO TELEMETRY</span>
       <span class="badge" id="provider-badge">provider: …</span>
       <span class="badge" id="actor-badge">role: …</span>
@@ -36,7 +36,7 @@
             Import
             <input type="file" id="import-file" accept=".zip,application/zip" hidden>
           </label>
-          <button class="btn btn-primary btn-sm" id="new-case-btn">+ New case</button>
+          <button class="btn btn-primary btn-sm" id="new-case-btn">New case</button>
         </div>
       </div>
       <div id="case-list" class="case-list"></div>
@@ -49,12 +49,11 @@
     <main class="main">
       <section id="empty-state" class="empty-state">
         <div class="empty-card">
-          <div class="eyebrow">START AN INVESTIGATION</div>
+          <div class="eyebrow accent">LOCAL OSINT HARNESS — 2026</div>
           <h1>Evidence-first OSINT, under your control.</h1>
-          <p class="muted">
-            Create a local case, run a governed planner → executor → verifier → reporter loop over
-            MCP tools, inspect the research map and retained evidence, approve risky actions, and
-            export a source-linked report.
+          <p class="muted empty-desc">
+            An agentic investigation environment. Every claim maps to evidence, every action stays
+            auditable, and everything runs on your machine.
           </p>
           <div class="empty-points">
             <span>Research map, not just chat</span>
@@ -71,7 +70,7 @@
         <div class="case-header card">
           <div class="case-title-row">
             <div>
-              <div class="eyebrow" id="case-id">CASE</div>
+              <div class="eyebrow accent" id="case-id">CASE</div>
               <h1 id="case-title">—</h1>
               <div class="case-meta" id="case-meta"></div>
             </div>
@@ -96,7 +95,7 @@
               <span class="eyebrow">MAX STEPS</span>
               <input id="run-max-steps" type="number" min="1" max="100" value="12">
             </label>
-            <button class="btn btn-primary" id="start-run-btn">▶ Start run</button>
+            <button class="btn btn-primary" id="start-run-btn">Start run ↗</button>
             <span id="active-run-status" class="run-status-pill hidden"></span>
           </div>
         </div>
@@ -114,7 +113,7 @@
         <section id="tab-map" class="tab-panel card">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
+              <div class="eyebrow accent">TYPED INVESTIGATION GRAPH</div>
               <h2>Research map</h2>
             </div>
             <div class="row wrap gap-sm">
@@ -144,7 +143,7 @@
         <section id="tab-evidence" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">PROVENANCE STORE</div>
+              <div class="eyebrow accent">PROVENANCE STORE</div>
               <h2>Evidence drawer</h2>
             </div>
             <div class="muted small">content-addressed · local blobs</div>
@@ -160,7 +159,7 @@
         <section id="tab-review" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">HUMAN-IN-THE-LOOP</div>
+              <div class="eyebrow accent">HUMAN-IN-THE-LOOP</div>
               <h2>Approvals &amp; review queue</h2>
             </div>
             <div class="muted small">Policy-gated actions and analyst decisions</div>
@@ -186,7 +185,7 @@
         <section id="tab-runs" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">REPLAYABLE EXECUTION</div>
+              <div class="eyebrow accent">REPLAYABLE EXECUTION</div>
               <h2>Runs &amp; event replay</h2>
             </div>
             <div class="muted small">append-only · hash-chained events</div>
@@ -199,7 +198,7 @@
           <div id="replay-panel" class="replay-panel hidden">
             <div class="panel-head">
               <div>
-                <div class="eyebrow">STEP-BY-STEP INSPECTION</div>
+                <div class="eyebrow accent">STEP-BY-STEP INSPECTION</div>
                 <h3 id="replay-title">Replay</h3>
               </div>
               <button class="btn btn-ghost btn-sm" id="close-replay-btn">Close</button>
@@ -212,10 +211,10 @@
         <section id="tab-report" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">SOURCE-LINKED OUTPUT</div>
+              <div class="eyebrow accent">SOURCE-LINKED OUTPUT</div>
               <h2>Investigation report</h2>
             </div>
-            <div class="row gap-sm">
+            <div class="row gap-sm wrap">
               <button class="btn btn-ghost btn-sm" id="refresh-report-btn">Refresh</button>
               <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report event</button>
               <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
@@ -230,7 +229,7 @@
         <section id="tab-benchmark" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">MEASURED QUALITY</div>
+              <div class="eyebrow accent">MEASURED QUALITY</div>
               <h2>Starter benchmark</h2>
             </div>
             <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
@@ -241,7 +240,7 @@
         <section id="tab-team" class="tab-panel card hidden">
           <div class="panel-head">
             <div>
-              <div class="eyebrow">LOCAL TEAM · ROLES · TOKENS</div>
+              <div class="eyebrow accent">LOCAL TEAM · ROLES · TOKENS</div>
               <h2>Team &amp; access control</h2>
             </div>
             <div class="muted small">hashed local tokens · no hosted accounts</div>
@@ -256,10 +255,10 @@
     <div class="modal card" id="modal">
       <div class="modal-head">
         <div>
-          <div class="eyebrow" id="modal-eyebrow">NEW CASE</div>
+          <div class="eyebrow accent" id="modal-eyebrow">NEW CASE</div>
           <h2 id="modal-title">Create investigation case</h2>
         </div>
-        <button class="btn btn-ghost btn-sm" id="close-modal-btn">✕</button>
+        <button class="btn btn-ghost btn-sm" id="close-modal-btn">Close</button>
       </div>
       <div id="modal-content"></div>
     </div>
