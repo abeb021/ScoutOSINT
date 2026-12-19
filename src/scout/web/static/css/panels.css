@@ -22,14 +22,14 @@
 }
 .item-card-title {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
   overflow-wrap: anywhere;
   line-height: 1.4;
 }
 .item-card-meta {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--faint);
   margin-top: 4px;
   overflow-wrap: anywhere;
@@ -65,7 +65,7 @@
 .item-card textarea { min-height: 56px; resize: vertical; }
 .empty-note {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   background: color-mix(in srgb, var(--surface-2) 45%, transparent);
   border: 1px dashed var(--border);
   border-radius: 8px;
@@ -91,7 +91,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 7px;
   padding: 7px 9px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
   outline: none;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
@@ -142,7 +142,7 @@ textarea::placeholder { color: var(--faint); }
 }
 .run-id {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: color-mix(in srgb, var(--accent) 58%, var(--muted));
   overflow-wrap: anywhere;
@@ -179,19 +179,19 @@ textarea::placeholder { color: var(--faint); }
 }
 .timeline-seq {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--faint);
 }
 .timeline-type {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   color: color-mix(in srgb, var(--accent) 55%, var(--muted));
   overflow-wrap: anywhere;
 }
 .timeline-body {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -226,7 +226,7 @@ textarea::placeholder { color: var(--faint); }
 }
 .stat-label {
   color: var(--faint);
-  font-size: 9.5px;
+  font-size: 11px;
   margin-top: 3px;
   line-height: 1.35;
 }
@@ -240,14 +240,14 @@ textarea::placeholder { color: var(--faint); }
 }
 .finding-claim {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.4;
   color: var(--text);
 }
 .citation {
   display: block;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 5px;
   overflow-wrap: anywhere;
@@ -259,7 +259,7 @@ textarea::placeholder { color: var(--faint); }
   border-radius: 7px;
   padding: 9px 10px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
   overflow-wrap: anywhere;
   line-height: 1.55;
@@ -298,7 +298,7 @@ textarea::placeholder { color: var(--faint); }
   margin-top: 10px;
   word-break: break-all;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text);
   line-height: 1.55;
 }
@@ -317,7 +317,7 @@ textarea::placeholder { color: var(--faint); }
 }
 .mcp-meta {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--faint);
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -342,7 +342,7 @@ textarea::placeholder { color: var(--faint); }
 }
 .field label {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -352,14 +352,14 @@ textarea::placeholder { color: var(--faint); }
 .field-full { grid-column: 1 / -1; }
 .hint {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .checkbox-line {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 .checkbox-line input {
@@ -401,26 +401,26 @@ input[type="radio"] { accent-color: var(--accent); }
   min-width: 0;
 }
 .compare-side .name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
 }
 .suggestion-score {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
   color: color-mix(in srgb, var(--accent) 60%, var(--muted));
 }
 .suggestion-reasons {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--muted);
   margin-top: 6px;
   line-height: 1.5;
 }
 .live-badge {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--amber);
   background: var(--amber-soft);
@@ -467,7 +467,7 @@ input[type="radio"] { accent-color: var(--accent); }
   color: var(--text);
 }
 .modal-head .eyebrow {
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.07em;
   color: color-mix(in srgb, var(--accent) 55%, var(--muted));
 }
@@ -483,7 +483,7 @@ input[type="radio"] { accent-color: var(--accent); }
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 9px 12px;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.4;
   box-shadow: var(--shadow-sm);
   max-width: 360px;
@@ -500,7 +500,7 @@ input[type="radio"] { accent-color: var(--accent); }
   align-items: center;
   gap: 4px;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.45;
   padding: 1px 6px;

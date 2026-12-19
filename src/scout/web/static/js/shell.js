@@ -478,20 +478,39 @@ function switchTab(tab) {
   }
 }
 
+let modalLastFocused = null;
+
 function openModal(eyebrow, title, html) {
+  const active = document.activeElement;
+  if (active && active instanceof HTMLElement && !document.getElementById("modal-overlay").contains(active)) {
+    modalLastFocused = active;
+  }
   document.getElementById("modal").classList.remove("modal-wide");
   document.getElementById("modal-eyebrow").textContent = eyebrow;
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-content").innerHTML = html;
   document.getElementById("modal-overlay").classList.remove("hidden");
+  window.requestAnimationFrame(() => {
+    const modal = document.getElementById("modal");
+    if (!modal || document.getElementById("modal-overlay").classList.contains("hidden")) return;
+    const first = modal.querySelector(
+      "input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href]"
+    );
+    if (first && typeof first.focus === "function") first.focus();
+  });
 }
 
 function closeModal() {
-  document.getElementById("modal-overlay").classList.add("hidden");
+  const overlay = document.getElementById("modal-overlay");
+  overlay.classList.add("hidden");
   document.getElementById("modal-content").innerHTML = "";
   const modal = document.getElementById("modal");
   if (modal) modal.classList.remove("modal-wide");
   state.modalMode = null;
+  if (modalLastFocused && modalLastFocused.isConnected) {
+    modalLastFocused.focus();
+  }
+  modalLastFocused = null;
 }
 
 function openNewCaseModal() {

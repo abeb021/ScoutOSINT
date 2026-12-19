@@ -68,7 +68,7 @@ function dossierInitials(value) {
 function dossierEmptyMarkup() {
   return `
     <div class="dossier-empty">
-      <div class="dossier-empty-mark" aria-hidden="true">◎</div>
+      <div class="dossier-empty-mark" aria-hidden="true">${icon("compass")}</div>
       <div class="eyebrow accent">DOSSIER EMPTY</div>
       <h3>No dossier data yet</h3>
       <p>Run an investigation to populate the dossier — Scout searches public sources and links every claim to retained evidence.</p>
@@ -391,7 +391,7 @@ function renderDossier() {
             ${redactions.length ? `<div class="row wrap gap-sm">${redactions.map((rule) => `<span class="pill">redacted: ${esc(dossierValueText(rule))}</span>`).join("")}</div>` : ""}
             <div class="source-actions">
               <button class="btn btn-ghost btn-sm" data-open-evidence="${esc(source?.id || "")}">Inspect evidence</button>
-              ${openHref ? externalAnchor(url, "Open source ↗", "btn btn-ghost btn-sm source-open-link") : ""}
+              ${openHref ? externalAnchor(url, "Open source", "btn btn-ghost btn-sm source-open-link") : ""}
             </div>
           </article>
         `;

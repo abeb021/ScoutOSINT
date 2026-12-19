@@ -1,6 +1,32 @@
 async function init() {
+  initResizableLayout();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
+  document.addEventListener("keydown", (event) => {
+    const overlay = document.getElementById("modal-overlay");
+    if (!overlay || overlay.classList.contains("hidden")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeModal();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const modal = document.getElementById("modal");
+    if (!modal) return;
+    const focusables = [...modal.querySelectorAll(
+      "button:not([disabled]), [href], input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"
+    )].filter((element) => element.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
   const chatNewInput = document.getElementById("chat-new-input");
   const chatNewSend = document.getElementById("chat-new-send-btn");
   if (chatNewInput) {

@@ -1,5 +1,30 @@
 /* Responsive */
 @media (max-width: 1100px) {
+  body .app-shell {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+    grid-template-columns: 1fr;
+  }
+  body .workspace {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+  body .main {
+    display: block;
+    overflow: visible;
+    padding: 14px 14px 64px;
+  }
+  body .sidebar {
+    position: relative;
+    height: auto;
+    max-height: 290px;
+    border-right: 0;
+    border-bottom: 1px solid var(--sidebar-border);
+  }
+  body .sidebar-resizer,
+  body .workspace-resizer { display: none !important; }
   body .session-workspace,
   body .session-workspace.artifacts-visible {
     grid-template-columns: 1fr;
@@ -7,7 +32,7 @@
     min-height: 0;
     align-items: stretch;
   }
-  body .chat-pane {
+  body #chat-pane {
     height: min(72vh, 720px);
     min-height: 440px;
   }
@@ -16,7 +41,7 @@
     border-left: 0;
     border-top: 1px solid var(--border);
     padding-left: 0;
-    padding-top: 12px;
+    padding-top: 14px;
   }
   body .artifacts-body {
     overflow: visible;
@@ -98,7 +123,7 @@
     overflow-x: auto;
   }
   body .artifacts-pane .tab,
-  body .artifacts-pane .artifact-more-btn { padding: 4px 7px; font-size: 11px; }
+  body .artifacts-pane .artifact-more-btn { padding: 4px 7px; font-size: 12px; }
   body .artifact-more-menu {
     right: auto;
     left: 0;

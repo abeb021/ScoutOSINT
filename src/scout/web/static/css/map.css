@@ -14,7 +14,7 @@
   border-radius: 5px;
   color: var(--muted);
   padding: 5px 8px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
@@ -50,14 +50,14 @@
   margin-bottom: 7px;
 }
 .lane-title {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   text-transform: capitalize;
   color: var(--muted);
 }
 .lane-count {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--faint);
   background: transparent;
   padding: 0;
@@ -81,7 +81,7 @@
   transform: none;
 }
 .node-title {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1.4;
   color: var(--text);
@@ -89,7 +89,7 @@
 }
 .node-id {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--faint);
   margin-top: 3px;
   overflow-wrap: anywhere;
@@ -98,7 +98,7 @@
 .node-badge {
   display: inline-block;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 10.5px;
   font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -131,7 +131,7 @@
 }
 .edge-item {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--muted);
   background: transparent;
   border: 0;
@@ -160,14 +160,14 @@
   gap: 10px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.45;
 }
 .scope-row:last-child { border-bottom: 0; }
 .scope-row .lbl {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   padding-top: 2px;
@@ -195,7 +195,7 @@
 .graph-svg .g-edge-label {
   fill: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
 }
 .graph-svg .g-node { cursor: pointer; }
 .graph-svg .g-node circle {
@@ -209,14 +209,14 @@
 .graph-svg .g-node text {
   fill: var(--text);
   font-family: var(--sans);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 550;
   pointer-events: none;
 }
 .graph-svg .g-node .g-kind {
   fill: var(--muted);
   font-family: var(--mono);
-  font-size: 7.5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -231,7 +231,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--muted);
   text-transform: capitalize;
 }
@@ -257,7 +257,7 @@
   min-width: 0;
 }
 .question-card h4 {
-  font-size: 13px;
+  font-size: 13.5px;
   margin: 6px 0 4px;
   line-height: 1.35;
   color: var(--text);
@@ -273,7 +273,7 @@
 }
 .timeline-node-time {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   color: var(--faint);
   display: block;
   margin-bottom: 2px;
@@ -283,7 +283,7 @@
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
 }
 .data-table th,
@@ -297,7 +297,7 @@
 .data-table th {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   font-weight: 600;

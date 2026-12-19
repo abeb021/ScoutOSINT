@@ -495,9 +495,12 @@ function updateComposerState() {
 
 function autoResizeTextarea(textarea) {
   if (!textarea) return;
-  textarea.style.height = "auto";
-  const max = textarea.id === "chat-new-input" ? 220 : 160;
-  textarea.style.height = `${Math.min(textarea.scrollHeight, max)}px`;
+  // Textareas resize natively with the vertical drag handle. Never overwrite a
+  // user-chosen height with a forced inline `height` on input.
+  if (!textarea.dataset.resizeHintShown) {
+    textarea.title = "Drag the bottom-right corner to resize";
+    textarea.dataset.resizeHintShown = "1";
+  }
 }
 
 function resetToNewChat() {

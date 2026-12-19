@@ -6,8 +6,8 @@
   height: 100%;
   min-height: 0;
   background: transparent;
-  border-left: 1px solid var(--border);
-  padding-left: 14px;
+  border-left: 0;
+  padding-left: 4px;
 }
 
 .artifacts-head {
@@ -26,12 +26,12 @@
   color: var(--text);
 }
 .artifacts-head .eyebrow {
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.07em;
   color: var(--faint);
 }
 .artifacts-head .muted.small {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -64,7 +64,7 @@
   border: 0;
   border-radius: 6px;
   padding: 5px 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1.35;
   color: var(--muted);
@@ -80,14 +80,14 @@
   color: color-mix(in srgb, var(--accent) 62%, var(--text));
 }
 .artifacts-pane .tab > span[aria-hidden="true"] {
-  font-size: 10.5px;
+  font-size: 11.5px;
   opacity: 0.7;
 }
 .artifacts-pane .tab .count {
   background: transparent;
   border: 0;
   padding: 0;
-  font-size: 9px;
+  font-size: 11px;
   color: var(--faint);
 }
 .artifacts-pane .tab.active .count {
@@ -130,7 +130,7 @@
   border-radius: 6px;
   padding: 5px 8px;
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1.35;
   color: var(--muted);
@@ -145,8 +145,9 @@
   color: var(--text);
 }
 .artifact-more-btn:focus-visible {
-  outline: none;
-  border-color: var(--border-strong);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: transparent;
 }
 .artifact-more-menu {
   position: absolute;
@@ -173,7 +174,7 @@
   border-radius: 5px;
   padding: 6px 8px;
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--muted);
   cursor: pointer;
@@ -220,7 +221,7 @@
   color: var(--text);
 }
 .artifacts-body .panel-head .eyebrow {
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.07em;
   color: var(--faint);
 }
@@ -230,7 +231,7 @@
 .artifacts-body .panel-head .hint {
   max-width: 680px;
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 .artifacts-body .dossier-panel { overflow: hidden; }

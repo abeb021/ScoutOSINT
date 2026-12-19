@@ -76,6 +76,10 @@ function esc(value) {
   }[ch]));
 }
 
+function icon(name, cls = "") {
+  return `<svg class="icon ${esc(cls)}" aria-hidden="true" focusable="false"><use href="#i-${esc(name)}"></use></svg>`;
+}
+
 function safeUrl(value) {
   const raw = String(value ?? "").trim();
   if (!raw) return "";

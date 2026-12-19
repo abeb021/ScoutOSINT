@@ -38,7 +38,7 @@
 }
 .evidence-id {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -47,7 +47,7 @@
   color: color-mix(in srgb, var(--accent) 62%, var(--text));
 }
 .evidence-url {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
   overflow-wrap: anywhere;
   margin-top: 3px;
@@ -55,7 +55,7 @@
 }
 .evidence-sha {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--faint);
   overflow-wrap: anywhere;
   margin-top: 3px;
@@ -68,7 +68,7 @@
   min-width: 0;
 }
 .evidence-detail h3 {
-  font-size: 10px;
+  font-size: 11.5px;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--faint);
@@ -82,7 +82,7 @@
 .kv-table td {
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 12.5px;
   vertical-align: top;
   overflow-wrap: anywhere;
   line-height: 1.45;
@@ -93,7 +93,7 @@
   width: 140px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   padding-right: 12px;
@@ -105,7 +105,7 @@ pre.raw {
   border-radius: 8px;
   padding: 11px 12px;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;

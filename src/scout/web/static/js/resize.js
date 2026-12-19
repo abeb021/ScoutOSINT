@@ -1,0 +1,180 @@
+/* Resizable workspace layout: pointer drag + keyboard arrows + persisted sizes. */
+
+const LAYOUT_STORAGE = {
+  sidebarWidth: "scout.sidebarWidth",
+  chatPanePercent: "scout.chatPanePercent",
+};
+
+const LAYOUT_DEFAULTS = {
+  sidebarWidth: 240,
+  chatPanePercent: 56,
+};
+
+const LAYOUT_LIMITS = {
+  sidebarMin: 190,
+  sidebarMax: 400,
+  chatMinPercent: 30,
+  chatMaxPercent: 72,
+};
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function readLayoutNumber(key, fallback, min, max) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return clampNumber(parsed, min, max);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeLayoutNumber(key, value) {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch (_) {
+    // localStorage can be unavailable in privacy modes; layout still works in-memory.
+  }
+}
+
+function initSidebarResize() {
+  const shell = document.querySelector(".app-shell");
+  const handle = document.getElementById("sidebar-resizer");
+  if (!shell || !handle) return;
+
+  let width = readLayoutNumber(
+    LAYOUT_STORAGE.sidebarWidth,
+    LAYOUT_DEFAULTS.sidebarWidth,
+    LAYOUT_LIMITS.sidebarMin,
+    LAYOUT_LIMITS.sidebarMax
+  );
+
+  const applyWidth = (next, persist = true) => {
+    width = Math.round(clampNumber(next, LAYOUT_LIMITS.sidebarMin, LAYOUT_LIMITS.sidebarMax));
+    shell.style.setProperty("--sidebar-width", `${width}px`);
+    handle.setAttribute("aria-valuenow", String(width));
+    if (persist) writeLayoutNumber(LAYOUT_STORAGE.sidebarWidth, width);
+  };
+
+  applyWidth(width, false);
+
+  let dragging = false;
+  const stopDragging = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing");
+  };
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (window.matchMedia("(max-width: 1100px)").matches) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    dragging = true;
+    event.preventDefault();
+    handle.classList.add("is-dragging");
+    document.body.classList.add("is-resizing");
+    if (typeof handle.setPointerCapture === "function") {
+      handle.setPointerCapture(event.pointerId);
+    }
+  });
+
+  handle.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    applyWidth(event.clientX);
+  });
+
+  handle.addEventListener("pointerup", stopDragging);
+  handle.addEventListener("pointercancel", stopDragging);
+  handle.addEventListener("lostpointercapture", stopDragging);
+  handle.addEventListener("dblclick", () => applyWidth(LAYOUT_DEFAULTS.sidebarWidth));
+
+  handle.addEventListener("keydown", (event) => {
+    const step = event.shiftKey ? 32 : 16;
+    let next = null;
+    if (event.key === "ArrowLeft") next = width - step;
+    else if (event.key === "ArrowRight") next = width + step;
+    else if (event.key === "Home") next = LAYOUT_DEFAULTS.sidebarWidth;
+    if (next === null) return;
+    event.preventDefault();
+    applyWidth(next);
+  });
+}
+
+function initWorkspaceResize() {
+  const workspace = document.querySelector(".session-workspace");
+  const handle = document.getElementById("workspace-resizer");
+  if (!workspace || !handle) return;
+
+  let percent = readLayoutNumber(
+    LAYOUT_STORAGE.chatPanePercent,
+    LAYOUT_DEFAULTS.chatPanePercent,
+    LAYOUT_LIMITS.chatMinPercent,
+    LAYOUT_LIMITS.chatMaxPercent
+  );
+
+  const applyPercent = (next, persist = true) => {
+    percent = clampNumber(next, LAYOUT_LIMITS.chatMinPercent, LAYOUT_LIMITS.chatMaxPercent);
+    workspace.style.setProperty("--chat-pane-fr", `${percent.toFixed(3)}fr`);
+    workspace.style.setProperty("--artifacts-pane-fr", `${(100 - percent).toFixed(3)}fr`);
+    handle.setAttribute("aria-valuenow", String(Math.round(percent)));
+    if (persist) writeLayoutNumber(LAYOUT_STORAGE.chatPanePercent, Number(percent.toFixed(2)));
+  };
+
+  applyPercent(percent, false);
+
+  const isDesktopSplit = () =>
+    window.matchMedia("(min-width: 1101px)").matches && workspace.classList.contains("artifacts-visible");
+
+  let dragging = false;
+  const stopDragging = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing");
+  };
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (!isDesktopSplit()) return;
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    dragging = true;
+    event.preventDefault();
+    handle.classList.add("is-dragging");
+    document.body.classList.add("is-resizing");
+    if (typeof handle.setPointerCapture === "function") {
+      handle.setPointerCapture(event.pointerId);
+    }
+  });
+
+  handle.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    const rect = workspace.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    applyPercent(((event.clientX - rect.left) / rect.width) * 100);
+  });
+
+  handle.addEventListener("pointerup", stopDragging);
+  handle.addEventListener("pointercancel", stopDragging);
+  handle.addEventListener("lostpointercapture", stopDragging);
+  handle.addEventListener("dblclick", () => applyPercent(LAYOUT_DEFAULTS.chatPanePercent));
+
+  handle.addEventListener("keydown", (event) => {
+    if (!isDesktopSplit()) return;
+    const step = event.shiftKey ? 8 : 4;
+    let next = null;
+    if (event.key === "ArrowLeft") next = percent - step;
+    else if (event.key === "ArrowRight") next = percent + step;
+    else if (event.key === "Home") next = LAYOUT_DEFAULTS.chatPanePercent;
+    if (next === null) return;
+    event.preventDefault();
+    applyPercent(next);
+  });
+}
+
+function initResizableLayout() {
+  initSidebarResize();
+  initWorkspaceResize();
+}
