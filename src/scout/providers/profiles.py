@@ -19,14 +19,14 @@ from .demo import DemoProvider
 from .factory import provider_from_env
 from .openai_compatible import OpenAICompatibleProvider
 
-_BUILTIN_PROFILE_IDS = frozenset({"default", "demo"})
+_BUILTIN_PROFILE_IDS = frozenset({"default"})
 _SMOKE_PROMPT = 'Return exactly the JSON object {"action":"finish","summary":"ok"}.'
 
 
 class ProviderProfile(ScoutModel):
     id: NonEmptyStr
     label: NonEmptyStr
-    kind: Literal["env", "demo", "openai", "anthropic", "opencode"]
+    kind: Literal["env", "openai", "anthropic", "opencode"]
     model: str | None = None
     base_url: str | None = None
     api_key_env: str | None = None
@@ -43,12 +43,6 @@ def _default_profiles() -> list[ProviderProfile]:
             id="default",
             label="Default configured provider (environment)",
             kind="env",
-        ),
-        ProviderProfile(
-            id="demo",
-            label="Offline DemoProvider (fixture planner)",
-            kind="demo",
-            model="scout-demo-planner-v1",
         ),
     ]
 
@@ -67,7 +61,13 @@ def _read_provider_file(path: Path) -> tuple[list[ProviderProfile], str]:
         items = raw
     if not isinstance(items, list):
         raise ValueError("providers.json must contain a list or a 'profiles' list")
-    profiles = [ProviderProfile.model_validate(item) for item in items]
+    profiles: list[ProviderProfile] = []
+    for item in items:
+        # Legacy providers.json files may contain a previously selectable demo
+        # profile; ignore it instead of exposing or failing on it.
+        if isinstance(item, dict) and str(item.get("kind", "")).strip().lower() == "demo":
+            continue
+        profiles.append(ProviderProfile.model_validate(item))
     custom = [profile for profile in profiles if profile.id not in _BUILTIN_PROFILE_IDS]
     return custom, default_profile
 
@@ -105,8 +105,6 @@ def build_provider_for_profile(
     override = (api_key_override or "").strip()
     if profile.kind == "env":
         return default_provider if default_provider is not None else provider_from_env()
-    if profile.kind == "demo":
-        return DemoProvider()
     if profile.kind == "openai":
         if not profile.base_url or not profile.model:
             raise ValueError(f"provider profile '{profile.id}' requires base_url and model")
@@ -147,8 +145,8 @@ class ProviderConfigStore:
 
     Profiles are stored in ``providers.json`` (never raw secrets) and optional raw
     API keys are stored in ``provider_secrets.json`` with mode 0600, keyed by
-    profile id. Built-in profiles ``default`` and ``demo`` are always present and
-    cannot be edited or deleted.
+    profile id. The built-in profile ``default`` is always present and cannot be
+    edited or deleted.
     """
 
     def __init__(self, data_dir: Path) -> None:
@@ -244,8 +242,6 @@ class ProviderConfigStore:
         return bool(_env_api_key(profile.api_key_env))
 
     def _available(self, profile: ProviderProfile, secrets: dict[str, str]) -> bool:
-        if profile.kind == "demo":
-            return True
         if profile.kind == "env":
             return True
         if profile.kind == "openai":
@@ -399,7 +395,7 @@ class ProviderConfigStore:
                 # than plain natural-language prompts; give it a minimal finish state.
                 if not isinstance(provider, DemoProvider):
                     raise
-                demo_state = json.dumps(
+                fallback_state = json.dumps(
                     {
                         "case": {"selector": "@smoke"},
                         "playbook": {"name": "person_username"},
@@ -409,7 +405,7 @@ class ProviderConfigStore:
                     }
                 )
                 response = provider.complete(
-                    [{"role": "user", "content": demo_state}],
+                    [{"role": "user", "content": fallback_state}],
                     metadata={"smoke": True},
                 )
             preview = response.content[:200]

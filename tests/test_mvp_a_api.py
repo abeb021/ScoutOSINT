@@ -68,6 +68,7 @@ def test_mcp_config_api_save_test_delete_and_templates(tmp_path: Path) -> None:
         assert body["servers"][0]["id"] == "fixture"
         assert len(body["templates"]) >= 4
         assert body["health"]
+        assert all(item["id"] != "fixture" for item in body["templates"])
         assert any(item["id"] == "passive-dns-whois" for item in body["templates"])
 
         invalid = client.post(

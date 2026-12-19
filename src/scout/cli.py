@@ -1,11 +1,10 @@
-"""Scout CLI: local server, client automation commands, demo, benchmark, schema export."""
+"""Scout CLI: local server, client automation commands, benchmark, schema export."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -53,50 +52,6 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     finally:
         service.close()
     return 0
-
-
-def _cmd_demo(args: argparse.Namespace) -> int:
-    from .providers.demo import DemoProvider
-    from .runtime.report import ReportBuilder
-    from .runtime.service import ScoutService
-
-    def run_in(data_dir: Path) -> int:
-        service = ScoutService(
-            data_dir=data_dir,
-            provider=DemoProvider(),
-            token="cli-demo-token",
-        )
-        try:
-            case = service.create_case(
-                title="Demo — @demo synthetic fixture",
-                question="Which synthetic profiles belong to @demo?",
-                selector="@demo",
-                scope="Synthetic fixture demo; offline only",
-                authorization="Synthetic fixture data only",
-            )
-            mode = AutonomyMode(args.mode)
-            run = service.start_run(
-                case.id,
-                mode=mode,
-                playbook="person_username",
-                max_steps=8,
-                background=False,
-            )
-            report = service.build_report(case.id)
-            print(f"Case: {case.id}")
-            print(f"Run: {run.id} — status={run.status.value}")
-            print(f"Confirmed findings: {len(report['confirmed_findings'])}")
-            print(f"Findings needing review: {len(report['findings_needing_review'])}")
-            print()
-            print(ReportBuilder.to_markdown(report))
-            return 0 if run.status.value == "completed" else 1
-        finally:
-            service.close()
-
-    if args.data_dir:
-        return run_in(Path(args.data_dir))
-    with tempfile.TemporaryDirectory(prefix="scout-demo-") as tmp:
-        return run_in(Path(tmp) / "data")
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> int:
@@ -435,15 +390,6 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--data-dir", default=None)
     serve.add_argument("--log-level", default="info")
     serve.set_defaults(func=_cmd_serve)
-
-    demo = sub.add_parser("demo", help="Run an offline fixture demo end-to-end")
-    demo.add_argument("--data-dir", default=None)
-    demo.add_argument(
-        "--mode",
-        choices=[AutonomyMode.RESTRICTED.value, AutonomyMode.UNRESTRICTED.value],
-        default=AutonomyMode.UNRESTRICTED.value,
-    )
-    demo.set_defaults(func=_cmd_demo)
 
     benchmark = sub.add_parser("benchmark", help="Run the benchmark suite")
     benchmark.add_argument(

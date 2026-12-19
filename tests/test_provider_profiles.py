@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,7 +22,7 @@ from scout.store.models import RunStatus
 
 def test_default_and_custom_provider_profiles(tmp_path: Path) -> None:
     defaults = load_provider_profiles(tmp_path)
-    assert {profile.id for profile in defaults} == {"default", "demo"}
+    assert {profile.id for profile in defaults} == {"default"}
 
     (tmp_path / "providers.json").write_text(
         json.dumps(
@@ -47,12 +49,12 @@ def test_default_and_custom_provider_profiles(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     profiles = {profile.id: profile for profile in load_provider_profiles(tmp_path)}
-    assert set(profiles) >= {"default", "demo", "deepseek", "claude"}
+    assert set(profiles) >= {"default", "deepseek", "claude"}
+    assert "demo" not in profiles
     provider = build_provider_for_profile(profiles["deepseek"])
     assert isinstance(provider, OpenAICompatibleProvider)
     assert provider.model == "deepseek-chat"
     assert provider.base_url == "https://api.deepseek.com/v1"
-    assert isinstance(build_provider_for_profile(profiles["demo"]), DemoProvider)
     assert isinstance(
         build_provider_for_profile(profiles["default"], default_provider=DemoProvider()),
         DemoProvider,
@@ -72,13 +74,20 @@ def test_default_and_custom_provider_profiles(tmp_path: Path) -> None:
 def test_service_run_uses_selected_provider_profile(tmp_path: Path) -> None:
     data_dir = tmp_path / f"data-{uuid4().hex}"
     data_dir.mkdir(parents=True)
+    script = tmp_path / "finish.py"
+    script.write_text(
+        'print(\'{"action":"finish","summary":"selected profile"}\')\n',
+        encoding="utf-8",
+    )
     (data_dir / "providers.json").write_text(
         json.dumps(
             [
                 {
-                    "id": "scripted",
-                    "label": "Scripted",
-                    "kind": "env",
+                    "id": "local-finish",
+                    "label": "Local finish command",
+                    "kind": "opencode",
+                    "model": "local-test",
+                    "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}",
                 }
             ]
         ),
@@ -92,11 +101,8 @@ def test_service_run_uses_selected_provider_profile(tmp_path: Path) -> None:
     )
     try:
         config = service.get_config()
-        assert {p["id"] for p in config["provider_profiles"]} >= {
-            "default",
-            "demo",
-            "scripted",
-        }
+        profile_ids = {p["id"] for p in config["provider_profiles"]}
+        assert profile_ids == {"default", "local-finish"}
         case = service.create_case(
             title="Profile case",
             question="Which profiles belong to @demo?",
@@ -104,16 +110,16 @@ def test_service_run_uses_selected_provider_profile(tmp_path: Path) -> None:
             scope="Synthetic fixture only",
             authorization="Synthetic fixture data",
         )
-        demo_run = service.start_run(
+        selected_run = service.start_run(
             case.id,
             mode=AutonomyMode.RESTRICTED,
-            provider_profile="demo",
+            provider_profile="local-finish",
             max_steps=6,
             background=False,
         )
-        assert demo_run.status is RunStatus.COMPLETED
-        assert demo_run.provider_profile == "demo"
-        assert demo_run.provider_name == "demo"
+        assert selected_run.status is RunStatus.COMPLETED
+        assert selected_run.provider_profile == "local-finish"
+        assert selected_run.provider_name == "opencode"
 
         default_run = service.start_run(
             case.id,

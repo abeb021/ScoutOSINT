@@ -54,11 +54,19 @@ def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
 def test_mcp_templates_and_server_test() -> None:
     templates = mcp_templates()
     ids = {template.id for template in templates}
-    assert {"fixture", "passive-dns-whois", "public-search", "internal-data"} <= ids
+    assert ids == {
+        "web-public-sources",
+        "dns-auth-builtin",
+        "passive-dns-whois",
+        "public-search",
+        "internal-data",
+    }
+    assert "fixture" not in ids
 
-    fixture = next(t for t in templates if t.id == "fixture").config
-    fixture = fixture.model_copy(
-        update={"command": sys.executable, "args": ["-m", "scout.mcp_fixture.server"]}
+    fixture = MCPServerConfig(
+        id="fixture",
+        command=sys.executable,
+        args=["-m", "scout.mcp_fixture.server"],
     )
     result = check_server_config(fixture)
     assert result["ok"] is True

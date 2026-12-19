@@ -29,7 +29,7 @@ API_KEY_ENV_VARS = (
 
 
 def _clear_api_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in API_KEY_ENV_VARS:
+    for name in (*API_KEY_ENV_VARS, "SCOUT_LLM_PROVIDER", "SCOUT_LLM_BASE_URL", "SCOUT_LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -65,12 +65,10 @@ def test_config_store_upsert_secret_masking_and_permissions(
     assert store.get_secret("deepseek") == "secret-value"
 
     public = {item["id"]: item for item in store.public_profiles()}
-    assert set(public) == {"default", "demo", "deepseek"}
+    assert set(public) == {"default", "deepseek"}
     assert public["deepseek"]["api_key_set"] is True
     assert public["deepseek"]["available"] is True
     assert "secret-value" not in json.dumps(public)
-    assert public["demo"]["available"] is True
-    assert public["demo"]["api_key_set"] is False
     assert public["default"]["available"] is True
 
     provider = store.build_provider("deepseek")
@@ -106,12 +104,15 @@ def test_build_provider_for_profile_uses_api_key_override(
 
 def test_config_store_builtins_protected_and_default_switching(tmp_path: Path) -> None:
     store = ProviderConfigStore(tmp_path)
-    for builtin_id in ("default", "demo"):
-        protected = ProviderProfile(id=builtin_id, label="Changed", kind="demo")
-        with pytest.raises(ValueError):
-            store.upsert_profile(protected)
-        with pytest.raises(ValueError):
-            store.delete_profile(builtin_id)
+    protected = ProviderProfile(id="default", label="Changed", kind="env")
+    with pytest.raises(ValueError):
+        store.upsert_profile(protected)
+    with pytest.raises(ValueError):
+        store.delete_profile("default")
+    with pytest.raises(KeyError):
+        store.set_default_profile("demo")
+    with pytest.raises(KeyError):
+        store.get_profile("demo")
 
     with pytest.raises(KeyError):
         store.set_default_profile("missing")
@@ -125,9 +126,8 @@ def test_config_store_builtins_protected_and_default_switching(tmp_path: Path) -
     persisted = json.loads((tmp_path / "providers.json").read_text(encoding="utf-8"))
     assert persisted["default_profile"] == "my-env"
 
-    assert store.set_default_profile("demo") == "demo"
-    assert store.default_profile_id() == "demo"
     assert store.set_default_profile("default") == "default"
+    assert store.default_profile_id() == "default"
 
     store.set_default_profile("my-env")
     store.delete_profile("my-env")
@@ -182,20 +182,20 @@ def test_config_store_accepts_legacy_list_and_object_shape(tmp_path: Path) -> No
     assert store.default_profile_id() == "default"
 
 
-def test_config_store_test_profile_demo_error_and_secret_override(
+def test_config_store_test_profile_default_error_and_secret_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_api_key_env(monkeypatch)
     store = ProviderConfigStore(tmp_path)
 
-    demo_result = store.test_profile("demo")
-    assert demo_result["ok"] is True
-    assert demo_result["profile_id"] == "demo"
-    assert demo_result["provider"] == "demo"
-    assert demo_result["error"] is None
-    assert "response_preview" in demo_result
-    assert isinstance(demo_result["latency_ms"], float)
-    assert isinstance(demo_result["capabilities"], dict)
+    default_result = store.test_profile("default")
+    assert default_result["ok"] is True
+    assert default_result["profile_id"] == "default"
+    assert default_result["provider"] == "demo"
+    assert default_result["error"] is None
+    assert "response_preview" in default_result
+    assert isinstance(default_result["latency_ms"], float)
+    assert isinstance(default_result["capabilities"], dict)
 
     invalid = ProviderProfile(
         id="broken-openai",

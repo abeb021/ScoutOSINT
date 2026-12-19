@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "title": "Domain / Infrastructure Investigation",
   "description": "Investigate a domain using passive registration and DNS tools to map hosting, registrant, and related infrastructure with retained evidence.",
-  "selector_examples": ["acme.example", "https://demo.example"],
+  "selector_examples": ["acme.example", "https://example.com"],
   "questions": [
     "Who is the registrant and registrar for this domain?",
     "Which DNS records and hosting indicators exist?",

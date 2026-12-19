@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import shlex
 import stat
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +28,16 @@ CASE_PAYLOAD = {
     "scope": "Synthetic fixture only",
     "authorization": "Synthetic fixture data",
 }
+
+
+def _command_profile(profile_id: str, script: Path) -> dict[str, Any]:
+    return {
+        "id": profile_id,
+        "label": "Local command",
+        "kind": "opencode",
+        "model": "local-test",
+        "command": f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}",
+    }
 
 
 @contextmanager
@@ -75,11 +87,11 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         assert listing.status_code == 200
         body = listing.json()
         profiles = {item["id"]: item for item in body["profiles"]}
-        assert {"default", "demo"} <= set(profiles)
+        assert set(profiles) == {"default"}
         assert body["default_profile"] == "default"
         assert body["active_provider"]["name"] == "demo"
-        assert profiles["demo"]["available"] is True
-        assert "api_key_set" in profiles["demo"]
+        assert profiles["default"]["available"] is True
+        assert "api_key_set" in profiles["default"]
 
         profile_payload = {
             "id": "deepseek",
@@ -143,29 +155,30 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         assert config_profiles["deepseek"]["api_key_set"] is True
         assert "secret-value-123" not in json.dumps(config)
 
-        demo_test = client.post(
-            "/api/providers/test",
-            headers=HEADERS,
-            json={"profile_id": "demo"},
-        )
-        assert demo_test.status_code == 200, demo_test.text
-        assert demo_test.json()["ok"] is True
-        assert demo_test.json()["profile_id"] == "demo"
-
+        script = tmp_path / "provider_ok.py"
+        script.write_text('print("ok")\n', encoding="utf-8")
         inline_test = client.post(
             "/api/providers/test",
             headers=HEADERS,
+            json={"profile": _command_profile("inline-command", script)},
+        )
+        assert inline_test.status_code == 200
+        assert inline_test.json()["ok"] is True
+        assert inline_test.json()["profile_id"] == "inline-command"
+        assert inline_test.json()["provider"] == "opencode"
+
+        rejected_demo = client.post(
+            "/api/providers",
+            headers=HEADERS,
             json={
                 "profile": {
-                    "id": "inline-demo",
-                    "label": "Inline demo",
+                    "id": "legacy-demo",
+                    "label": "Legacy demo",
                     "kind": "demo",
                 }
             },
         )
-        assert inline_test.status_code == 200
-        assert inline_test.json()["ok"] is True
-        assert inline_test.json()["profile_id"] == "inline-demo"
+        assert rejected_demo.status_code == 422
 
         bad_test = client.post(
             "/api/providers/test",
@@ -217,8 +230,8 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         assert deleted_env.status_code == 200
         assert deleted_env.json()["default_profile"] == "default"
 
-        protected_demo = client.delete("/api/providers/demo", headers=HEADERS)
-        assert protected_demo.status_code == 400
+        removed_demo = client.delete("/api/providers/demo", headers=HEADERS)
+        assert removed_demo.status_code == 404
         protected_default = client.delete("/api/providers/default", headers=HEADERS)
         assert protected_default.status_code == 400
         missing = client.delete("/api/providers/missing", headers=HEADERS)
@@ -263,12 +276,14 @@ def test_provider_api_role_enforcement(tmp_path: Path) -> None:
         assert (
             client.delete("/api/providers/viewer-custom", headers=viewer_headers).status_code == 403
         )
-        assert client.post("/api/providers/demo/default", headers=viewer_headers).status_code == 403
+        assert (
+            client.post("/api/providers/default/default", headers=viewer_headers).status_code == 403
+        )
         assert (
             client.post(
                 "/api/providers/test",
                 headers=viewer_headers,
-                json={"profile_id": "demo"},
+                json={"profile_id": "default"},
             ).status_code
             == 403
         )
@@ -278,7 +293,7 @@ def test_sdk_provider_management_methods(tmp_path: Path) -> None:
     with make_client(tmp_path) as (test_client, _service):
         with ScoutClient(token="test-token", client=test_client) as client:
             initial = client.list_providers()
-            assert {"default", "demo"} <= {item["id"] for item in initial["profiles"]}
+            assert {item["id"] for item in initial["profiles"]} == {"default"}
 
             saved = client.save_provider(
                 {
@@ -296,11 +311,16 @@ def test_sdk_provider_management_methods(tmp_path: Path) -> None:
             assert sdk_profile["api_key_set"] is True
             assert "sdk-secret-value" not in json.dumps(saved)
 
-            tested = client.test_provider(profile_id="demo")
+            script = tmp_path / "sdk_provider_ok.py"
+            script.write_text('print("ok")\n', encoding="utf-8")
+            client.save_provider(_command_profile("sdk-local", script))
+            tested = client.test_provider(profile_id="sdk-local")
             assert tested["ok"] is True
+            assert tested["profile_id"] == "sdk-local"
 
             reset = client.set_default_provider("default")
             assert reset["default_profile"] == "default"
 
             deleted = client.delete_provider("sdk-openai")
             assert "sdk-openai" not in {item["id"] for item in deleted["profiles"]}
+            client.delete_provider("sdk-local")

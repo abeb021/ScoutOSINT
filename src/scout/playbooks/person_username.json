@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "title": "Person / Username Investigation",
   "description": "Investigate a seed username or person name by enumerating candidate profiles, resolving candidate identities, and recording evidence-backed findings or gaps.",
-  "selector_examples": ["@demo", "alice", "person name"],
+  "selector_examples": ["@alice", "alice", "person name"],
   "questions": [
     "Which candidate profiles or accounts belong to this selector?",
     "Which candidate identities are the same person (same_as candidates)?",

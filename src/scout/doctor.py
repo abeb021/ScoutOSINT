@@ -68,7 +68,7 @@ def run_doctor(
     try:
         provider = provider_from_env()
         provider_mode = (
-            "demo"
+            "local-fallback"
             if provider.name == "demo"
             else ("local-web-planner" if provider.name == "web-local" else "configured")
         )
@@ -83,7 +83,8 @@ def run_doctor(
                 _check(
                     "provider",
                     "warn",
-                    "using offline DemoProvider; configure SCOUT_LLM_* for a real LLM",
+                    "using the deterministic local fallback planner; configure "
+                    "SCOUT_LLM_* or connect a provider for a real LLM",
                 )
             )
         elif provider.name == "web-local":
