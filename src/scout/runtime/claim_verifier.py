@@ -1,0 +1,860 @@
+# ruff: noqa: RUF001
+"""Deterministic lexical claim-evidence verification for Scout findings.
+
+The verifier catches fabricated identifiers, numbers/dates, and content terms
+without calling an LLM or the network. It is intentionally conservative about
+protected tokens (emails, URLs/domains, handles, identifiers with digits,
+numbers, and dates): a claim is unsupported if any of those cannot be grounded
+in the supplied evidence text.
+
+Lexical grounding cannot reason about complex negation or entailment; it is a
+fast structural guardrail, not a substitute for analyst review.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Annotated
+
+from pydantic import Field, StringConstraints
+
+from scout.domain.base import ScoutModel
+
+DEFAULT_THRESHOLD = 0.55
+METHOD_NAME = "lexical-grounding-v1"
+
+NonEmptyText = Annotated[str, StringConstraints(min_length=1)]
+
+
+class ClaimVerification(ScoutModel):
+    """Structured result of lexical claim verification."""
+
+    supported: bool
+    score: float = Field(ge=0.0, le=1.0)
+    threshold: float = Field(ge=0.0, le=1.0)
+    missing_terms: list[NonEmptyText]
+    missing_numbers: list[NonEmptyText]
+    missing_identifiers: list[NonEmptyText]
+    matched_terms: list[NonEmptyText]
+    reason: NonEmptyText
+    method: str = METHOD_NAME
+
+
+_EN_STOPWORDS = frozenset(
+    {
+        "a",
+        "about",
+        "above",
+        "after",
+        "again",
+        "against",
+        "all",
+        "an",
+        "and",
+        "any",
+        "are",
+        "aren",
+        "as",
+        "at",
+        "be",
+        "because",
+        "been",
+        "being",
+        "below",
+        "between",
+        "both",
+        "but",
+        "by",
+        "can",
+        "could",
+        "couldn",
+        "did",
+        "didn",
+        "do",
+        "does",
+        "doesn",
+        "doing",
+        "don",
+        "down",
+        "during",
+        "each",
+        "few",
+        "for",
+        "from",
+        "further",
+        "had",
+        "hadn",
+        "has",
+        "hasn",
+        "have",
+        "haven",
+        "having",
+        "he",
+        "her",
+        "here",
+        "hers",
+        "herself",
+        "him",
+        "himself",
+        "his",
+        "how",
+        "if",
+        "in",
+        "into",
+        "is",
+        "isn",
+        "it",
+        "its",
+        "itself",
+        "just",
+        "may",
+        "might",
+        "more",
+        "most",
+        "must",
+        "mustn",
+        "needn",
+        "no",
+        "nor",
+        "not",
+        "now",
+        "of",
+        "off",
+        "on",
+        "once",
+        "only",
+        "or",
+        "other",
+        "ought",
+        "our",
+        "ours",
+        "ourselves",
+        "out",
+        "over",
+        "own",
+        "same",
+        "shan",
+        "she",
+        "should",
+        "shouldn",
+        "so",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "theirs",
+        "them",
+        "themselves",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "to",
+        "too",
+        "under",
+        "until",
+        "up",
+        "very",
+        "was",
+        "wasn",
+        "we",
+        "were",
+        "weren",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "who",
+        "whom",
+        "why",
+        "will",
+        "with",
+        "won",
+        "would",
+        "wouldn",
+        "you",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
+    }
+)
+
+_RU_STOPWORDS = frozenset(
+    {
+        "а",
+        "без",
+        "более",
+        "больше",
+        "будет",
+        "будто",
+        "бы",
+        "был",
+        "была",
+        "были",
+        "было",
+        "быть",
+        "в",
+        "вам",
+        "вас",
+        "вдруг",
+        "ведь",
+        "весь",
+        "вот",
+        "впрочем",
+        "все",
+        "всегда",
+        "всего",
+        "всех",
+        "всю",
+        "вы",
+        "где",
+        "да",
+        "даже",
+        "два",
+        "для",
+        "до",
+        "другой",
+        "его",
+        "ее",
+        "ей",
+        "ему",
+        "если",
+        "есть",
+        "еще",
+        "ж",
+        "же",
+        "за",
+        "зачем",
+        "здесь",
+        "и",
+        "из",
+        "или",
+        "им",
+        "иногда",
+        "их",
+        "к",
+        "как",
+        "какая",
+        "какой",
+        "когда",
+        "конечно",
+        "кто",
+        "куда",
+        "ли",
+        "лучше",
+        "между",
+        "меня",
+        "мне",
+        "много",
+        "мой",
+        "может",
+        "можно",
+        "моя",
+        "мы",
+        "на",
+        "над",
+        "надо",
+        "наконец",
+        "нас",
+        "не",
+        "него",
+        "нее",
+        "ней",
+        "нельзя",
+        "нет",
+        "ни",
+        "нибудь",
+        "никогда",
+        "ним",
+        "них",
+        "ничего",
+        "но",
+        "ну",
+        "о",
+        "об",
+        "один",
+        "он",
+        "она",
+        "они",
+        "опять",
+        "от",
+        "перед",
+        "по",
+        "под",
+        "потом",
+        "потому",
+        "почти",
+        "при",
+        "про",
+        "раз",
+        "разве",
+        "с",
+        "сам",
+        "свою",
+        "себе",
+        "себя",
+        "сейчас",
+        "со",
+        "совсем",
+        "так",
+        "такой",
+        "там",
+        "тебя",
+        "тем",
+        "теперь",
+        "то",
+        "тогда",
+        "того",
+        "тоже",
+        "только",
+        "том",
+        "тот",
+        "три",
+        "тут",
+        "ты",
+        "у",
+        "уж",
+        "уже",
+        "хорошо",
+        "хоть",
+        "чего",
+        "чем",
+        "через",
+        "что",
+        "чтоб",
+        "чтобы",
+        "чуть",
+        "эти",
+        "этого",
+        "этой",
+        "этом",
+        "этот",
+        "эту",
+        "я",
+    }
+)
+
+_STOPWORDS = _EN_STOPWORDS | _RU_STOPWORDS
+
+_STEM_EXCEPTIONS = frozenset(
+    {
+        "alias",
+        "analysis",
+        "bias",
+        "bus",
+        "canvas",
+        "gas",
+        "news",
+        "plus",
+        "series",
+        "species",
+        "status",
+    }
+)
+
+_DASH_TRANSLATION = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+    }
+)
+
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+_EMAIL_RE = re.compile(r"(?<![\w.+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w-])", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>\"'`]+", re.IGNORECASE)
+_HANDLE_RE = re.compile(r"(?<![\w@])@\w(?:[\w-]*\w)?")
+_TAG_RE = re.compile(r"(?<![\w#])#\w(?:[\w-]*\w)?")
+_IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+_UUID_RE = re.compile(
+    r"(?<![\w-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])",
+    re.IGNORECASE,
+)
+_PHONE_RE = re.compile(
+    r"(?<![\w+])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{2,4}[\s.-]\d{2,4}(?![\w-])"
+)
+_HYPHEN_ID_RE = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(?![\w-])", re.IGNORECASE)
+_HASH_ID_RE = re.compile(r"(?<![\w-])(?=[0-9a-f]*\d)[0-9a-f]{7,64}(?![\w-])", re.IGNORECASE)
+_DOMAIN_RE = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w-])",
+    re.IGNORECASE,
+)
+
+_DATE_YMD_RE = re.compile(r"(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\w)(?![./]\d)")
+_DATE_DMY_RE = re.compile(r"(?<![\w.])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\w)(?![./]\d)")
+_NUMBER_RE = re.compile(
+    r"(?<![\w.,])"
+    r"(?:[$€£¥]\s*)?"
+    r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:\s*(?:%|percent))?"
+    r"(?![\w]|[.,]\d)",
+    re.IGNORECASE,
+)
+
+_TRAILING_PUNCTUATION = ".,;:!?)]}\"'`"
+
+
+@dataclass(frozen=True)
+class _Identifier:
+    kind: str
+    display: str
+    key: str
+    value: str
+
+
+@dataclass(frozen=True)
+class _NumberToken:
+    display: str
+    key: str
+
+
+def _coerce_text(value: object) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _normalize_surface(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text)
+    return normalized.translate(_DASH_TRANSLATION)
+
+
+def _normalize_text(text: str) -> str:
+    return _normalize_surface(text).lower()
+
+
+def normalize_term(term: str) -> str:
+    """Normalize a single lexical token with a lightweight English stemmer."""
+
+    normalized = _normalize_text(term).strip()
+    if not normalized:
+        return ""
+    if normalized in _STEM_EXCEPTIONS:
+        return normalized
+    if len(normalized) > 4 and normalized.endswith("ies"):
+        return f"{normalized[:-3]}y"
+    if len(normalized) > 4 and normalized.endswith(("sses", "shes", "ches", "xes", "zes")):
+        return normalized[:-2]
+    if (
+        len(normalized) > 3
+        and normalized.endswith("s")
+        and not normalized.endswith(("ss", "us", "is"))
+    ):
+        return normalized[:-1]
+    return normalized
+
+
+def _validate_threshold(threshold: float) -> float:
+    if not 0.0 <= threshold <= 1.0:
+        msg = "threshold must be between 0.0 and 1.0"
+        raise ValueError(msg)
+    return threshold
+
+
+def _overlaps(span: tuple[int, int], occupied: list[tuple[int, int]]) -> bool:
+    start, end = span
+    return any(start < other_end and end > other_start for other_start, other_end in occupied)
+
+
+def _canonical_id(raw: str) -> str:
+    return re.sub(r"[-_]+", "-", _normalize_text(raw).strip(_TRAILING_PUNCTUATION))
+
+
+def _identifier_key(kind: str, raw: str) -> tuple[str, str]:
+    cleaned = _normalize_text(raw).strip()
+    if kind == "url":
+        cleaned = cleaned.rstrip(_TRAILING_PUNCTUATION).rstrip("/")
+        return cleaned, f"url:{cleaned}"
+    if kind == "domain":
+        cleaned = cleaned.strip(_TRAILING_PUNCTUATION).rstrip(".")
+        return cleaned, f"domain:{cleaned}"
+    if kind == "handle":
+        cleaned = cleaned.strip(_TRAILING_PUNCTUATION)
+        return cleaned, f"handle:{cleaned}"
+    if kind == "tag":
+        cleaned = cleaned.strip(_TRAILING_PUNCTUATION)
+        return cleaned, f"tag:{cleaned}"
+    if kind == "email":
+        cleaned = cleaned.strip(_TRAILING_PUNCTUATION)
+        return cleaned, f"email:{cleaned}"
+    if kind == "ip":
+        cleaned = cleaned.strip(_TRAILING_PUNCTUATION)
+        return cleaned, f"ip:{cleaned}"
+    if kind == "phone":
+        digits = re.sub(r"\D", "", cleaned)
+        return cleaned, f"phone:{digits}"
+    canonical = _canonical_id(cleaned)
+    return cleaned, f"id:{canonical}"
+
+
+def _identifier_display(kind: str, raw: str) -> str:
+    text = _normalize_surface(raw).strip()
+    if kind == "url":
+        return text.rstrip(_TRAILING_PUNCTUATION).rstrip("/")
+    if kind == "domain":
+        return text.strip(_TRAILING_PUNCTUATION).rstrip(".")
+    if kind == "phone":
+        return text
+    return text.strip(_TRAILING_PUNCTUATION)
+
+
+def _valid_ipv4(raw: str) -> bool:
+    return all(0 <= int(part) <= 255 for part in raw.split("."))
+
+
+def _valid_phone(raw: str) -> bool:
+    digits = re.sub(r"\D", "", raw)
+    if not 7 <= len(digits) <= 15:
+        return False
+    if "+" not in raw and "(" not in raw and len(re.findall(r"[-.]", raw)) < 2:
+        return False
+    return not (_DATE_YMD_RE.fullmatch(raw) or _DATE_DMY_RE.fullmatch(raw))
+
+
+def _extract_identifiers(text: str) -> tuple[list[_Identifier], list[tuple[int, int]]]:
+    """Extract protected identifiers from normalized text, avoiding overlaps."""
+
+    items: list[_Identifier] = []
+    occupied: list[tuple[int, int]] = []
+
+    def add_match(kind: str, start: int, end: int, raw: str) -> None:
+        if _overlaps((start, end), occupied):
+            return
+        display = _identifier_display(kind, raw)
+        value, key = _identifier_key(kind, raw)
+        if not value or not display:
+            return
+        items.append(_Identifier(kind=kind, display=display, key=key, value=value))
+        occupied.append((start, end))
+
+    for match in _EMAIL_RE.finditer(text):
+        add_match("email", match.start(), match.end(), match.group(0))
+
+    for match in _URL_RE.finditer(text):
+        raw = match.group(0).rstrip(_TRAILING_PUNCTUATION)
+        if raw:
+            add_match("url", match.start(), match.start() + len(raw), raw)
+
+    for match in _HANDLE_RE.finditer(text):
+        add_match("handle", match.start(), match.end(), match.group(0))
+
+    for match in _TAG_RE.finditer(text):
+        add_match("tag", match.start(), match.end(), match.group(0))
+
+    for match in _UUID_RE.finditer(text):
+        add_match("id", match.start(), match.end(), match.group(0))
+
+    for match in _IPV4_RE.finditer(text):
+        raw = match.group(0)
+        if _valid_ipv4(raw):
+            add_match("ip", match.start(), match.end(), raw)
+
+    for match in _PHONE_RE.finditer(text):
+        raw = match.group(0)
+        if _valid_phone(raw):
+            add_match("phone", match.start(), match.end(), raw)
+
+    for match in _HYPHEN_ID_RE.finditer(text):
+        raw = match.group(0)
+        if any(ch.isalpha() for ch in raw) and any(ch.isdigit() for ch in raw):
+            add_match("id", match.start(), match.end(), raw)
+
+    for match in _HASH_ID_RE.finditer(text):
+        add_match("id", match.start(), match.end(), match.group(0))
+
+    for match in _DOMAIN_RE.finditer(text):
+        add_match("domain", match.start(), match.end(), match.group(0))
+
+    for match in _WORD_RE.finditer(text):
+        raw = match.group(0)
+        if len(raw) < 3:
+            continue
+        if any(ch.isalpha() for ch in raw) and any(ch.isdigit() for ch in raw):
+            add_match("id", match.start(), match.end(), raw)
+
+    occupied.sort()
+    return items, occupied
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, min(end, len(chars))):
+            chars[index] = " "
+    return "".join(chars)
+
+
+def _canonical_number_value(raw: str) -> str:
+    cleaned = _normalize_text(raw)
+    cleaned = re.sub(r"[$€£¥]", "", cleaned)
+    cleaned = re.sub(r"(?:%|percent)", "", cleaned)
+    cleaned = re.sub(r"[,\s]", "", cleaned)
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        return f"raw:{cleaned}"
+    if value == 0:
+        value = Decimal(0)
+    else:
+        value = value.normalize()
+    return format(value, "f")
+
+
+def _extract_numbers_and_dates(text: str) -> list[_NumberToken]:
+    tokens: list[_NumberToken] = []
+    date_spans: list[tuple[int, int]] = []
+
+    for match in _DATE_YMD_RE.finditer(text):
+        if _overlaps((match.start(), match.end()), date_spans):
+            continue
+        year_s, month_s, day_s = match.group(1), match.group(2), match.group(3)
+        year, month, day = int(year_s), int(month_s), int(day_s)
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            continue
+        display = re.sub(r"\s+", " ", match.group(0).strip())
+        key = f"date:{year:04d}-{month:02d}-{day:02d}"
+        tokens.append(_NumberToken(display=display, key=key))
+        date_spans.append((match.start(), match.end()))
+
+    for match in _DATE_DMY_RE.finditer(text):
+        if _overlaps((match.start(), match.end()), date_spans):
+            continue
+        first_s, second_s, year_s = match.group(1), match.group(2), match.group(3)
+        first, second, year = int(first_s), int(second_s), int(year_s)
+        if not (
+            1 <= first <= 31
+            and 1 <= second <= 31
+            and (first <= 12 or second <= 12)
+            and 1 <= year <= 9999
+        ):
+            continue
+        display = re.sub(r"\s+", " ", match.group(0).strip())
+        key = f"date:{first:02d}-{second:02d}-{year:04d}"
+        tokens.append(_NumberToken(display=display, key=key))
+        date_spans.append((match.start(), match.end()))
+
+    masked = _mask_spans(text, date_spans)
+    for match in _NUMBER_RE.finditer(masked):
+        raw = match.group(0)
+        display = re.sub(r"\s+", " ", raw.strip())
+        tokens.append(_NumberToken(display=display, key=f"num:{_canonical_number_value(raw)}"))
+    return tokens
+
+
+def _derived_domain_keys(identifiers: list[_Identifier]) -> set[str]:
+    keys: set[str] = set()
+    for identifier in identifiers:
+        domain: str | None = None
+        if identifier.kind == "url":
+            match = _DOMAIN_RE.search(identifier.value)
+            if match:
+                domain = match.group(0)
+        elif identifier.kind == "email" and "@" in identifier.value:
+            candidate = identifier.value.rsplit("@", 1)[1]
+            if _DOMAIN_RE.fullmatch(candidate):
+                domain = candidate
+        if domain:
+            keys.add(f"domain:{domain}")
+    return keys
+
+
+def _extract_terms(normalized_text: str) -> dict[str, str]:
+    """Map normalized claim terms to their first lowercase display form."""
+
+    terms: dict[str, str] = {}
+    for token in _WORD_RE.findall(normalized_text):
+        if len(token) < 2 or token in _STOPWORDS:
+            continue
+        normalized = normalize_term(token)
+        if not normalized:
+            continue
+        terms.setdefault(normalized, token)
+    return terms
+
+
+def _identifier_found(
+    identifier: _Identifier,
+    evidence_keys: set[str],
+    evidence_text: str,
+) -> bool:
+    if identifier.key in evidence_keys:
+        return True
+    if identifier.kind == "domain":
+        pattern = rf"(?<![\w.-]){re.escape(identifier.value)}(?![\w.-])"
+        return re.search(pattern, evidence_text) is not None
+    if identifier.kind == "handle":
+        pattern = rf"(?<![\w@]){re.escape(identifier.value)}(?![\w.-])"
+        return re.search(pattern, evidence_text) is not None
+    return False
+
+
+def _build_reason(
+    *,
+    has_terms: bool,
+    score: float,
+    threshold: float,
+    missing_terms: list[str],
+    missing_numbers: list[str],
+    missing_identifiers: list[str],
+    no_verifiable_content: bool,
+) -> str:
+    if no_verifiable_content:
+        return "claim has no verifiable content"
+
+    failures: list[str] = []
+    if missing_numbers:
+        failures.append(f"numbers not found in evidence: {', '.join(missing_numbers)}")
+    if missing_identifiers:
+        failures.append(f"identifiers not found in evidence: {', '.join(missing_identifiers)}")
+    if has_terms and score < threshold:
+        missing_suffix = f"; missing: {', '.join(missing_terms)}" if missing_terms else ""
+        failures.append(f"insufficient term overlap: {score:.2f} < {threshold:.2f}{missing_suffix}")
+    if failures:
+        return "; ".join(failures)
+    return f"claim grounded in evidence (score {score:.2f})"
+
+
+class ClaimVerifier:
+    """Reusable verifier holding a configured grounding threshold."""
+
+    def __init__(self, threshold: float = DEFAULT_THRESHOLD) -> None:
+        self.threshold = _validate_threshold(threshold)
+
+    def verify(self, claim: str, evidence_texts: Sequence[str]) -> ClaimVerification:
+        return verify_claim(claim, evidence_texts, threshold=self.threshold)
+
+
+def verify_claim(
+    claim: str,
+    evidence_texts: Sequence[str],
+    *,
+    threshold: float = DEFAULT_THRESHOLD,
+) -> ClaimVerification:
+    """Verify that a claim is lexically grounded in evidence texts.
+
+    Protected identifiers and numeric/date tokens in the claim must appear in the
+    combined evidence. Remaining content terms are scored by unique-term overlap.
+    """
+
+    validated_threshold = _validate_threshold(threshold)
+    claim_surface = _normalize_surface(_coerce_text(claim))
+    normalized_claim = claim_surface.lower()
+
+    claim_identifiers, claim_id_spans = _extract_identifiers(claim_surface)
+    claim_masked_for_numbers = _mask_spans(claim_surface, claim_id_spans)
+    claim_numbers = _extract_numbers_and_dates(claim_masked_for_numbers)
+    claim_terms = _extract_terms(normalized_claim)
+
+    evidence_identifier_keys: set[str] = set()
+    evidence_number_keys: set[str] = set()
+    evidence_normalized_parts: list[str] = []
+
+    for raw_text in evidence_texts:
+        surface_evidence = _normalize_surface(_coerce_text(raw_text))
+        norm_evidence = surface_evidence.lower()
+        evidence_normalized_parts.append(norm_evidence)
+
+        identifiers, id_spans = _extract_identifiers(surface_evidence)
+        evidence_identifier_keys.update(item.key for item in identifiers)
+        evidence_identifier_keys.update(_derived_domain_keys(identifiers))
+
+        masked_evidence = _mask_spans(surface_evidence, id_spans)
+        evidence_number_keys.update(
+            token.key for token in _extract_numbers_and_dates(masked_evidence)
+        )
+
+    evidence_text = "\n".join(evidence_normalized_parts)
+
+    evidence_terms: set[str] = set()
+    for token in _WORD_RE.findall(evidence_text):
+        if token in _STOPWORDS:
+            continue
+        normalized = normalize_term(token)
+        if normalized:
+            evidence_terms.add(normalized)
+
+    matched_terms: list[str] = []
+    missing_terms: list[str] = []
+    for normalized_key, display in claim_terms.items():
+        if normalized_key in evidence_terms:
+            matched_terms.append(display)
+        else:
+            missing_terms.append(display)
+    matched_terms.sort()
+    missing_terms.sort()
+
+    missing_numbers: list[str] = []
+    seen_missing_numbers: set[str] = set()
+    for token in claim_numbers:
+        if token.key not in evidence_number_keys and token.key not in seen_missing_numbers:
+            missing_numbers.append(token.display)
+            seen_missing_numbers.add(token.key)
+
+    missing_identifiers: list[str] = []
+    seen_missing_ids: set[str] = set()
+    for identifier in claim_identifiers:
+        if identifier.key in seen_missing_ids:
+            continue
+        if not _identifier_found(identifier, evidence_identifier_keys, evidence_text):
+            missing_identifiers.append(identifier.display)
+            seen_missing_ids.add(identifier.key)
+
+    has_terms = bool(claim_terms)
+    has_protected = bool(claim_numbers or claim_identifiers)
+    no_verifiable_content = not has_terms and not has_protected
+
+    if no_verifiable_content:
+        score = 0.0
+    elif not has_terms:
+        score = 1.0 if not (missing_numbers or missing_identifiers) else 0.0
+    else:
+        score = len(matched_terms) / len(claim_terms)
+
+    protected_ok = not missing_numbers and not missing_identifiers
+    supported = (
+        (not no_verifiable_content)
+        and protected_ok
+        and (not has_terms or score >= validated_threshold)
+    )
+
+    reason = _build_reason(
+        has_terms=has_terms,
+        score=score,
+        threshold=validated_threshold,
+        missing_terms=missing_terms,
+        missing_numbers=missing_numbers,
+        missing_identifiers=missing_identifiers,
+        no_verifiable_content=no_verifiable_content,
+    )
+
+    return ClaimVerification(
+        supported=supported,
+        score=score,
+        threshold=validated_threshold,
+        missing_terms=missing_terms,
+        missing_numbers=missing_numbers,
+        missing_identifiers=missing_identifiers,
+        matched_terms=matched_terms,
+        reason=reason,
+        method=METHOD_NAME,
+    )
