@@ -16,6 +16,7 @@ class EventType(StrEnum):
     RUN_PAUSED = "run_paused"
     RUN_RESUMED = "run_resumed"
     RUN_CANCELLED = "run_cancelled"
+    RUN_STEERED = "run_steered"
     PLAN_UPDATED = "plan_updated"
     MODEL_TURN = "model_turn"
     CONTEXT_COMPACTED = "context_compacted"

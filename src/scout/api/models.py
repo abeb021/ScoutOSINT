@@ -30,6 +30,10 @@ class ApprovalResolveRequest(ScoutModel):
     note: str | None = None
 
 
+class SteerRequest(ScoutModel):
+    note: NonEmptyStr
+
+
 class DecisionRequest(ScoutModel):
     finding_id: NonEmptyStr
     decision: Literal["confirm", "reject", "needs_review"]

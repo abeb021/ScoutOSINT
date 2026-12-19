@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
@@ -246,9 +249,12 @@ class MCPGateway:
         input_schema = raw_tool.get("inputSchema")
         if not isinstance(input_schema, dict):
             input_schema = {"type": "object"}
-        output_schema = raw_tool.get("outputSchema")
-        if not isinstance(output_schema, dict):
-            output_schema = {"type": "object"}
+        explicit_output_schema = raw_tool.get("outputSchema")
+        output_schema = (
+            explicit_output_schema
+            if isinstance(explicit_output_schema, dict)
+            else {"type": "object"}
+        )
         return ToolManifest(
             id=f"{config.id}.{name}",
             server_id=config.id,
@@ -262,7 +268,9 @@ class MCPGateway:
             auth_requirements=override.auth_requirements if override else [],
             retention_notes=override.retention_notes if override else None,
             parser_version=f"{config.id}.{name}@0.1.0",
-            output_validator="json@0.1.0",
+            output_validator=(
+                "json-schema@2020-12" if isinstance(explicit_output_schema, dict) else "json@0.1.0"
+            ),
         )
 
     def list_manifests(self) -> list[ToolManifest]:
@@ -297,6 +305,7 @@ class MCPGateway:
             content_type = "application/json"
         except (json.JSONDecodeError, TypeError):
             parsed = None
+        validate_tool_output(self._manifests[tool_id], parsed)
         return ToolCallResult(
             tool_id=tool_id,
             tool_name=tool_name,
@@ -321,6 +330,23 @@ class MCPGateway:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def validate_tool_output(manifest: ToolManifest, parsed_json: Any | None) -> None:
+    """Validate JSON tool output against the manifest's output schema when available."""
+
+    if parsed_json is None or not manifest.output_validator:
+        return
+    try:
+        validator = Draft202012Validator(manifest.output_schema)
+    except SchemaError as exc:
+        raise ToolGatewayError(f"invalid output schema for {manifest.id}: {exc.message}") from exc
+    try:
+        validator.validate(parsed_json)
+    except JsonSchemaValidationError as exc:
+        raise ToolGatewayError(
+            f"tool output validation failed for {manifest.id}: {exc.message}"
+        ) from exc
 
 
 def _extract_text(result: dict[str, Any]) -> str:

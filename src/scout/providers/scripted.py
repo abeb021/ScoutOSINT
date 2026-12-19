@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from .base import LLMProvider, LLMResponse, ProviderCapabilities, ProviderError, ProviderUsage
@@ -19,7 +20,7 @@ class ScriptedProvider(LLMProvider):
         context_limit=8192,
     )
 
-    def __init__(self, actions: list[dict[str, Any] | str]) -> None:
+    def __init__(self, actions: Iterable[dict[str, Any] | str]) -> None:
         self._actions = list(actions)
         self.calls = 0
 

@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "httpx>=0.27",
+    "jsonschema>=4.23",
     "pydantic>=2.9,<3",
     "uvicorn>=0.30",
 ]
@@ -45,3 +46,7 @@ python_version = "3.12"
 strict = true
 warn_unused_ignores = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["jsonschema", "jsonschema.exceptions"]
+ignore_missing_imports = true

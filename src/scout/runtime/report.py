@@ -18,6 +18,7 @@ from ..domain.research_map import (
     QuestionNode,
 )
 from ..store.case_store import CaseStore
+from .pdf import render_text_pdf
 
 
 class ReportBuilder:
@@ -242,6 +243,11 @@ class ReportBuilder:
             )
         lines.append("")
         return "\n".join(lines)
+
+    @staticmethod
+    def to_pdf(report: dict[str, Any]) -> bytes:
+        title = f"Scout Investigation Report — {report['case']['title']}"
+        return render_text_pdf(title, ReportBuilder.to_markdown(report))
 
     @staticmethod
     def to_html(report: dict[str, Any]) -> str:

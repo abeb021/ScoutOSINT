@@ -27,6 +27,7 @@ from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
 from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
 from .playbooks import PlaybookDefinition, load_playbook
 from .prompts import build_planner_messages, parse_action
+from .redaction import Redactor
 from .report import ReportBuilder
 
 MAX_TOOL_CALLS = 12
@@ -44,11 +45,15 @@ class RunEngine:
         provider: LLMProvider,
         gateway: MCPGateway,
         policy: PolicyEngine | None = None,
+        redactor: Redactor | None = None,
+        retention_policy: str = "local-case",
     ) -> None:
         self.store = store
         self.provider = provider
         self.gateway = gateway
         self.policy = policy or PolicyEngine()
+        self.redactor = redactor or Redactor()
+        self.retention_policy = retention_policy
         self.reporter = ReportBuilder(store)
         self.case = store.get_case()
 
@@ -103,6 +108,10 @@ class RunEngine:
         try:
             while True:
                 current = self.store.get_run(run.id)
+                if current is not None:
+                    latest_steering = current.checkpoint.get("steering")
+                    if isinstance(latest_steering, list):
+                        checkpoint["steering"] = latest_steering
                 if current is not None and current.status in {
                     RunStatus.CANCELLED,
                     RunStatus.PAUSED,
@@ -132,6 +141,12 @@ class RunEngine:
                     observations=observations,
                     usage=usage,
                     playbook=playbook,
+                    steering=self._list(checkpoint.get("steering")),
+                    compaction_summary=(
+                        str(checkpoint.get("compacted_summary"))
+                        if checkpoint.get("compacted_summary") is not None
+                        else None
+                    ),
                 )
                 messages = build_planner_messages(state, playbook)
                 turn_started = time.monotonic()
@@ -180,7 +195,7 @@ class RunEngine:
                         "action": action.get("action"),
                         "latency_ms": round(response.latency_ms, 2),
                         "usage": response.usage.model_dump(mode="json"),
-                        "response_text": response.content[:4000],
+                        "response_text": self.redactor.redact(response.content)[0][:4000],
                         "raw": response.raw_redacted,
                     },
                     run_id=run.id,
@@ -450,7 +465,8 @@ class RunEngine:
                 "status": "error",
             }
 
-        raw_bytes = result.raw_text.encode("utf-8")
+        redacted_text, redactions = self.redactor.redact(result.raw_text)
+        raw_bytes = redacted_text.encode("utf-8")
         sha256, size_bytes, blob_ref = self.store.blobs.put(raw_bytes)
         evidence_id = new_id("evi")
         record = EvidenceRecord(
@@ -468,6 +484,8 @@ class RunEngine:
             parser_version=(
                 manifest.parser_version or f"{result.server_id}.{result.tool_name}@0.1.0"
             ),
+            retention_policy=self.retention_policy,
+            redactions=redactions,
         )
         evidence_node = EvidenceNode(
             id=evidence_id,
@@ -511,7 +529,7 @@ class RunEngine:
             "tool_id": manifest.id,
             "tool_name": manifest.name,
             "evidence_id": evidence_id,
-            "result_text": result.raw_text[:PROMPT_OBSERVATION_CHARS],
+            "result_text": redacted_text[:PROMPT_OBSERVATION_CHARS],
             "status": "ok",
         }
 
@@ -722,6 +740,8 @@ class RunEngine:
         observations: list[Any],
         usage: dict[str, Any],
         playbook: PlaybookDefinition,
+        steering: list[Any] | None = None,
+        compaction_summary: str | None = None,
     ) -> dict[str, Any]:
         trimmed_observations: list[dict[str, Any]] = []
         for obs in observations[-PROMPT_OBSERVATION_WINDOW:]:
@@ -761,6 +781,11 @@ class RunEngine:
                 for manifest in manifests
             ],
             "observations": trimmed_observations,
+            "compaction_summary": compaction_summary,
+            "steering": [
+                item if isinstance(item, dict) else {"note": str(item)}
+                for item in (steering or [])[-10:]
+            ],
             "usage": usage,
         }
 
@@ -772,21 +797,39 @@ class RunEngine:
     ) -> None:
         if len(observations) <= PROMPT_OBSERVATION_WINDOW:
             return
-        omitted = len(observations) - PROMPT_OBSERVATION_WINDOW
-        # Keep full data in checkpoint observations but emit a compaction marker when
-        # the prompt window starts dropping older items.
-        if checkpoint.get("compacted_observation_count") == omitted:
+        omitted_count = len(observations) - PROMPT_OBSERVATION_WINDOW
+        if checkpoint.get("compacted_observation_count") == omitted_count:
             return
-        checkpoint["compacted_observation_count"] = omitted
+        omitted = observations[:-PROMPT_OBSERVATION_WINDOW]
+        tool_counts: dict[str, int] = {}
+        status_counts: dict[str, int] = {}
+        for item in omitted:
+            if not isinstance(item, dict):
+                continue
+            tool_name = str(item.get("tool_name") or "unknown")
+            status = str(item.get("status") or "unknown")
+            tool_counts[tool_name] = tool_counts.get(tool_name, 0) + 1
+            status_counts[status] = status_counts.get(status, 0) + 1
+        summary = (
+            f"{omitted_count} older observation(s) compacted from planner prompt; "
+            f"tools={tool_counts}; statuses={status_counts}"
+        )
+        checkpoint["compacted_observation_count"] = omitted_count
+        checkpoint["compacted_summary"] = summary
         self.store.append_event(
             EventType.CONTEXT_COMPACTED,
             Actor.SYSTEM,
             {
-                "omitted_observations_from_prompt": omitted,
-                "summary": f"{omitted} older observation(s) omitted from planner prompt window.",
+                "omitted_observations_from_prompt": omitted_count,
+                "retained_observation_count": PROMPT_OBSERVATION_WINDOW,
+                "omitted_tool_counts": cast(JsonValue, tool_counts),
+                "omitted_status_counts": cast(JsonValue, status_counts),
+                "summary": summary,
+                "source_run_id": run.id,
             },
             run_id=run.id,
         )
+        self._save_checkpoint(run, checkpoint)
 
     def _finish(
         self,

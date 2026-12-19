@@ -21,6 +21,7 @@ from .models import (
     CaseCreateRequest,
     DecisionRequest,
     RunCreateRequest,
+    SteerRequest,
 )
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
@@ -99,6 +100,10 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     def get_config(request: Request) -> dict[str, Any]:
         return current_service(request).get_config()
 
+    @app.get("/api/diagnostics", dependencies=[Depends(require_token)])
+    def get_diagnostics(request: Request) -> dict[str, Any]:
+        return current_service(request).get_diagnostics()
+
     # ------------------------------------------------------------------- cases
 
     @app.get("/api/cases", dependencies=[Depends(require_token)])
@@ -131,6 +136,10 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.get("/api/cases/{case_id}/map", dependencies=[Depends(require_token)])
     def get_map(case_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).get_map(case_id).model_dump(mode="json")
+
+    @app.get("/api/cases/{case_id}/diagnostics", dependencies=[Depends(require_token)])
+    def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:
+        return current_service(request).get_case_diagnostics(case_id)
 
     @app.get("/api/cases/{case_id}/evidence", dependencies=[Depends(require_token)])
     def list_evidence(case_id: str, request: Request) -> list[dict[str, Any]]:
@@ -211,6 +220,17 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         )
 
     @app.post(
+        "/api/cases/{case_id}/runs/{run_id}/steer",
+        dependencies=[Depends(require_token)],
+    )
+    def steer_run(
+        case_id: str, run_id: str, body: SteerRequest, request: Request
+    ) -> dict[str, Any]:
+        return (
+            current_service(request).steer_run(case_id, run_id, body.note).model_dump(mode="json")
+        )
+
+    @app.post(
         "/api/cases/{case_id}/runs/{run_id}/replay",
         dependencies=[Depends(require_token)],
     )
@@ -287,6 +307,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             )
         if format == "html":
             return HTMLResponse(ReportBuilder.to_html(report))
+        if format == "pdf":
+            return Response(
+                content=ReportBuilder.to_pdf(report),
+                media_type="application/pdf",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{case_id}-scout-report.pdf"'
+                },
+            )
         if format != "json":
             raise ValueError(f"unknown report format: {format}")
         return JSONResponse(content=report)

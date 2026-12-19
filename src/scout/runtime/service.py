@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +18,7 @@ from ..domain.case import CaseRecord
 from ..domain.events import EventType
 from ..domain.policy import AutonomyMode, ToolPolicyRule
 from ..domain.research_map import FindingNode, FindingStatus, ResearchMap
+from ..observability import LocalDiagnostics
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
@@ -31,6 +33,7 @@ from ..tools.gateway import (
 )
 from .engine import RunEngine
 from .playbooks import list_playbooks, load_playbook
+from .redaction import Redactor
 from .report import ReportBuilder
 
 
@@ -68,6 +71,11 @@ class ScoutService:
                 configs = default_mcp_configs()
             self.gateway = MCPGateway(configs)
         self.policy = PolicyEngine()
+        self.redactor = Redactor.from_env()
+        self.retention_policy = (
+            os.environ.get("SCOUT_RETENTION_POLICY", "local-case").strip() or "local-case"
+        )
+        self.diagnostics = LocalDiagnostics(self.data_dir / "logs" / "scout.jsonl")
         self._threads: dict[str, threading.Thread] = {}
         self._thread_lock = threading.Lock()
         self.token = token or self._load_or_create_token()
@@ -112,6 +120,8 @@ class ScoutService:
             "tool_error": tool_error,
             "playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()],
             "data_dir": str(self.data_dir),
+            "retention_policy": self.retention_policy,
+            "redaction_rules": self.redactor.rule_names,
             "local_first": True,
             "telemetry": False,
         }
@@ -127,13 +137,20 @@ class ScoutService:
         scope: str,
         authorization: str,
     ) -> CaseRecord:
-        return self.manager.create_case(
+        case = self.manager.create_case(
             title=title,
             question=question,
             selector=selector,
             scope=scope,
             authorization=authorization,
         )
+        self.diagnostics.log(
+            "info",
+            "case_created",
+            case_id=case.id,
+            selector=case.selector,
+        )
+        return case
 
     def list_cases(self) -> list[CaseRecord]:
         return self.manager.list_cases()
@@ -228,6 +245,15 @@ class ScoutService:
             max_steps=max_steps,
             rules=rules,
         )
+        self.diagnostics.log(
+            "info",
+            "run_started",
+            case_id=case_id,
+            run_id=run.id,
+            mode=mode.value,
+            playbook=playbook,
+            background=background,
+        )
         if background:
             self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
             return run
@@ -299,6 +325,14 @@ class ScoutService:
                 run_id=approval.run_id,
             )
         run_after = run
+        self.diagnostics.log(
+            "info",
+            "approval_resolved",
+            case_id=case_id,
+            approval_id=approval.id,
+            approved=approved,
+            run_id=approval.run_id,
+        )
         if run is not None and run.status in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
             run_after = self.resume_run(case_id, run.id, background=background)
         return {
@@ -328,8 +362,35 @@ class ScoutService:
 
     def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
-        engine = RunEngine(store, self.provider, self.gateway, self.policy)
-        return engine.execute(run_id)
+        engine = RunEngine(
+            store,
+            self.provider,
+            self.gateway,
+            self.policy,
+            redactor=self.redactor,
+            retention_policy=self.retention_policy,
+        )
+        started = time.monotonic()
+        try:
+            result = engine.execute(run_id)
+        except Exception as exc:
+            self.diagnostics.log(
+                "error",
+                "run_execution_error",
+                case_id=case_id,
+                run_id=run_id,
+                error=str(exc),
+            )
+            raise
+        self.diagnostics.log(
+            "info",
+            "run_execution_finished",
+            case_id=case_id,
+            run_id=run_id,
+            status=result.status.value,
+            duration_ms=round((time.monotonic() - started) * 1000.0, 2),
+        )
+        return result
 
     def _spawn(self, key: str, target: Any) -> None:
         def runner() -> None:
@@ -418,6 +479,37 @@ class ScoutService:
             self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
             return run
         return self._execute_run(case_id, run.id)
+
+    def steer_run(self, case_id: str, run_id: str, note: str) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        run = self.get_run(case_id, run_id)
+        if run.status in {
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }:
+            raise ValueError(f"cannot steer a run in status {run.status.value}")
+        checkpoint = dict(run.checkpoint)
+        existing = checkpoint.get("steering")
+        steering = list(existing) if isinstance(existing, list) else []
+        steering.append({"note": note, "at": utc_now().isoformat()})
+        checkpoint["steering"] = steering[-50:]
+        run.checkpoint = checkpoint
+        store.save_run(run)
+        store.append_event(
+            EventType.RUN_STEERED,
+            Actor.ANALYST,
+            {"run_id": run.id, "note": note},
+            run_id=run.id,
+        )
+        self.diagnostics.log(
+            "info",
+            "run_steered",
+            case_id=case_id,
+            run_id=run.id,
+            note_length=len(note),
+        )
+        return run
 
     def replay_run(self, case_id: str, run_id: str) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
@@ -516,6 +608,13 @@ class ScoutService:
                 Actor.ANALYST,
                 {"finding_id": updated.id, "note": note},
             )
+        self.diagnostics.log(
+            "info",
+            "finding_decision",
+            case_id=case_id,
+            finding_id=updated.id,
+            decision=decision,
+        )
         return {
             "node": updated.model_dump(mode="json"),
             "map": store.get_map(case_id).model_dump(mode="json"),
@@ -556,6 +655,12 @@ class ScoutService:
         self.benchmark_results_path.write_text(
             json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
         )
+        self.diagnostics.log(
+            "info",
+            "benchmark_completed",
+            task_count=len(result.get("tasks", [])),
+            metrics=result.get("metrics", {}),
+        )
         return result
 
     def latest_benchmark_results(self) -> dict[str, Any] | None:
@@ -563,3 +668,98 @@ class ScoutService:
             return None
         data = json.loads(self.benchmark_results_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
+
+    # --------------------------------------------------------------- diagnostics
+
+    def get_diagnostics(self) -> dict[str, Any]:
+        return {
+            "provider": {
+                "name": self.provider.name,
+                "model": self.provider.model,
+                "capabilities": self.provider.capabilities.model_dump(mode="json"),
+            },
+            "data_dir": str(self.data_dir),
+            "log_path": str(self.diagnostics.path),
+            "log_lines": self.diagnostics.line_count(),
+            "recent_logs": self.diagnostics.recent(50),
+            "settings": {
+                "retention_policy": self.retention_policy,
+                "redaction_rules": self.redactor.rule_names,
+                "local_first": True,
+                "telemetry": False,
+            },
+            "cases": len(self.list_cases()),
+        }
+
+    def get_case_diagnostics(self, case_id: str) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        events = store.list_events()
+        event_counts = Counter(event.type.value for event in events)
+        model_turns = [event for event in events if event.type is EventType.MODEL_TURN]
+        input_tokens = 0
+        output_tokens = 0
+        cost_usd = 0.0
+        latencies: list[float] = []
+        for event in model_turns:
+            usage = event.payload.get("usage")
+            if isinstance(usage, dict):
+                raw_input = usage.get("input_tokens")
+                raw_output = usage.get("output_tokens")
+                raw_cost = usage.get("cost_usd")
+                if isinstance(raw_input, (int, float)):
+                    input_tokens += int(raw_input)
+                if isinstance(raw_output, (int, float)):
+                    output_tokens += int(raw_output)
+                if isinstance(raw_cost, (int, float)):
+                    cost_usd += float(raw_cost)
+            latency = event.payload.get("latency_ms")
+            if isinstance(latency, (int, float)):
+                latencies.append(float(latency))
+        tool_events = [event for event in events if event.type is EventType.TOOL_CALL_EXECUTED]
+        tool_status_counts = Counter(
+            str(event.payload.get("status") or "unknown") for event in tool_events
+        )
+        tool_durations: list[float] = []
+        for event in tool_events:
+            raw_duration = event.payload.get("duration_ms")
+            if isinstance(raw_duration, (int, float)):
+                tool_durations.append(float(raw_duration))
+        evidence = store.list_evidence()
+        return {
+            "case_id": case_id,
+            "event_count": len(events),
+            "event_counts": dict(sorted(event_counts.items())),
+            "event_chain_valid": store.verify_event_chain(),
+            "runs": [
+                {
+                    "id": run.id,
+                    "status": run.status.value,
+                    "mode": run.mode.value,
+                    "playbook": run.playbook,
+                    "error": run.error,
+                }
+                for run in store.list_runs()
+            ],
+            "approvals": {
+                status.value: len(store.list_approvals(status=status)) for status in ApprovalStatus
+            },
+            "model": {
+                "turns": len(model_turns),
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cost_usd": round(cost_usd, 8),
+                "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+            },
+            "tools": {
+                "calls": len(tool_events),
+                "status_counts": dict(sorted(tool_status_counts.items())),
+                "mean_duration_ms": round(sum(tool_durations) / len(tool_durations), 2)
+                if tool_durations
+                else 0.0,
+            },
+            "evidence": {
+                "count": len(evidence),
+                "total_bytes": sum(record.size_bytes for record in evidence),
+            },
+            "log_path": str(self.diagnostics.path),
+        }

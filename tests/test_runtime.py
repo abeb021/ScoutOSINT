@@ -3,7 +3,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+
+import pytest
 
 from scout.domain.policy import AutonomyMode
 from scout.domain.research_map import FindingNode, FindingStatus, GapNode
@@ -212,6 +215,102 @@ def test_verifier_rejects_unsupported_finding_and_records_gap(tmp_path: Path) ->
         assert any(
             event.type.value == "gap_recorded" and event.actor.value == "system" for event in events
         )
+
+
+def test_steering_note_saved_and_emits_event(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        steered = service.steer_run(case_id, run.id, "Prefer passive tools only.")
+        steering = steered.checkpoint["steering"]
+        assert isinstance(steering, list)
+        last_note = steering[-1]
+        assert isinstance(last_note, dict)
+        assert last_note["note"] == "Prefer passive tools only."
+        store = service.manager.get_store(case_id)
+        events = store.list_events(run_id=run.id)
+        assert any(event.type.value == "run_steered" for event in events)
+        pending = service.list_approvals(case_id, status=ApprovalStatus.PENDING)
+        result = service.resolve_approval(case_id, pending[0].id, approved=False, background=False)
+        assert result["run"]["status"] == "completed"
+        with pytest.raises(ValueError, match="cannot steer"):
+            service.steer_run(case_id, run.id, "too late")
+
+
+def test_redaction_applied_to_evidence_and_model_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setenv(
+        "SCOUT_REDACTION_PATTERNS",
+        json.dumps([{"name": "demo_name", "pattern": "Demo Person"}]),
+    )
+    with make_service(tmp_path) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.UNRESTRICTED, max_steps=8, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        store = service.manager.get_store(case_id)
+        evidence = store.list_evidence()
+        assert evidence
+        assert any("demo_name" in record.redactions for record in evidence)
+        for record in evidence:
+            assert record.retention_policy == "local-case"
+            raw = store.blobs.get(record.blob_ref).decode("utf-8")
+            assert "Demo Person" not in raw
+            assert "[REDACTED:demo_name]" in raw
+        model_events = [
+            event for event in store.list_events(run_id=run.id) if event.type.value == "model_turn"
+        ]
+        assert all(
+            "Demo Person" not in str(event.payload.get("response_text", ""))
+            for event in model_events
+        )
+
+
+def test_compaction_summary_event_emitted_when_observations_exceed_window(
+    tmp_path: Path,
+) -> None:
+    actions: list[dict[str, Any]] = [
+        {
+            "action": "call_tool",
+            "tool_id": "fixture.search_username",
+            "arguments": {"username": "demo"},
+        }
+        for _ in range(13)
+    ]
+    actions.append({"action": "finish", "summary": "Done."})
+    provider = ScriptedProvider(actions)
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=20, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        store = service.manager.get_store(case_id)
+        compacted = [
+            event
+            for event in store.list_events(run_id=run.id)
+            if event.type.value == "context_compacted"
+        ]
+        assert len(compacted) == 1
+        payload = compacted[0].payload
+        assert "compacted" in str(payload["summary"])
+        assert payload["source_run_id"] == run.id
+        assert payload["retained_observation_count"] == 12
 
 
 def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:

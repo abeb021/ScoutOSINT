@@ -46,6 +46,16 @@ TOOLS: list[dict[str, Any]] = [
             "Passive and offline."
         ),
         "inputSchema": _string_schema("username", "Username or @handle to search"),
+        "outputSchema": {
+            "type": "object",
+            "required": ["query", "normalized_username", "synthetic", "matches"],
+            "properties": {
+                "query": {"type": "string"},
+                "normalized_username": {"type": "string"},
+                "synthetic": {"type": "boolean"},
+                "matches": {"type": "array"},
+            },
+        },
         "annotations": PASSIVE_ANNOTATIONS,
     },
     {
@@ -90,6 +100,16 @@ TOOLS: list[dict[str, Any]] = [
             "Simulated active network probe against a target. Noisy and used for policy testing."
         ),
         "inputSchema": _string_schema("target", "Target identifier"),
+        "outputSchema": {
+            "type": "object",
+            "required": ["target", "synthetic", "probe", "reachable"],
+            "properties": {
+                "target": {"type": "string"},
+                "synthetic": {"type": "boolean"},
+                "probe": {"type": "string"},
+                "reachable": {"type": "boolean"},
+            },
+        },
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,

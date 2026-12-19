@@ -169,6 +169,10 @@ def test_api_case_run_report_decisions_replay_diff_export_import(tmp_path: Path)
         html = client.get(f"/api/cases/{case_id}/report?format=html", headers=HEADERS)
         assert html.status_code == 200
         assert "<pre>" in html.text
+        pdf = client.get(f"/api/cases/{case_id}/report?format=pdf", headers=HEADERS)
+        assert pdf.status_code == 200
+        assert pdf.headers["content-type"] == "application/pdf"
+        assert pdf.content.startswith(b"%PDF-1.4")
         assert (
             client.get(f"/api/cases/{case_id}/report?format=bogus", headers=HEADERS).status_code
             == 400
@@ -263,6 +267,14 @@ def test_api_approval_flow_and_run_controls(tmp_path: Path) -> None:
         assert len(pending) == 1
         approval_id = pending[0]["id"]
 
+        steered = client.post(
+            f"/api/cases/{case_id}/runs/{run['id']}/steer",
+            headers=HEADERS,
+            json={"note": "Focus on verifying with passive tools only."},
+        )
+        assert steered.status_code == 200
+        assert steered.json()["checkpoint"]["steering"][-1]["note"].startswith("Focus")
+
         paused = client.post(f"/api/cases/{case_id}/runs/{run['id']}/pause", headers=HEADERS)
         assert paused.status_code == 200
         assert paused.json()["status"] == "paused"
@@ -319,6 +331,29 @@ def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
         latest = client.get("/api/benchmarks/latest", headers=HEADERS).json()
         assert latest["available"] is True
         assert latest["metrics"]["completeness"] == 1.0
+
+        diagnostics = client.get("/api/diagnostics", headers=HEADERS)
+        assert diagnostics.status_code == 200
+        diag_body = diagnostics.json()
+        assert diag_body["settings"]["local_first"] is True
+        assert diag_body["settings"]["telemetry"] is False
+        assert "api_key" in diag_body["settings"]["redaction_rules"]
+        assert "log_path" in diag_body
+
+        case_for_diag = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        run_for_diag = client.post(
+            f"/api/cases/{case_for_diag['id']}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 8},
+        ).json()
+        wait_for_run(client, case_for_diag["id"], run_for_diag["id"])
+        case_diag = client.get(f"/api/cases/{case_for_diag['id']}/diagnostics", headers=HEADERS)
+        assert case_diag.status_code == 200
+        case_diag_body = case_diag.json()
+        assert case_diag_body["event_chain_valid"] is True
+        assert case_diag_body["model"]["turns"] >= 1
+        assert case_diag_body["tools"]["calls"] >= 1
+        assert case_diag_body["evidence"]["count"] == 2
 
         case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
         case_id = case["id"]
