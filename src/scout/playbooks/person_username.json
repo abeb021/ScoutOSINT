@@ -1,0 +1,19 @@
+{
+  "name": "person_username",
+  "version": "0.1.0",
+  "title": "Person / Username Investigation",
+  "description": "Investigate a seed username or person name by enumerating candidate profiles, resolving candidate identities, and recording evidence-backed findings or gaps.",
+  "selector_examples": ["@demo", "alice", "person name"],
+  "questions": [
+    "Which candidate profiles or accounts belong to this selector?",
+    "Which candidate identities are the same person (same_as candidates)?",
+    "Which claims about the selector are supported by retained evidence?",
+    "What contradictions or unanswered gaps remain?"
+  ],
+  "default_policy": {
+    "passive_tools": "allow",
+    "active_or_noisy_tools": "ask",
+    "identity_matches": "analyst_review"
+  },
+  "report_template": "person_username_report"
+}

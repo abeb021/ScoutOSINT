@@ -1,0 +1,618 @@
+"""SQLite-backed local case store with append-only events, projections, and blobs."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import threading
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import JsonValue, TypeAdapter
+
+from ..domain.base import Actor, new_id, utc_now
+from ..domain.case import CaseRecord
+from ..domain.events import EventEnvelope, EventType
+from ..domain.evidence import EvidenceRecord
+from ..domain.research_map import (
+    ResearchEdge,
+    ResearchMap,
+    ResearchNode,
+)
+from .blob_store import BlobStore
+from .models import ApprovalRecord, ApprovalStatus, RunRecord
+
+SCHEMA_VERSION = "1"
+
+_NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
+_EDGE_ADAPTER: TypeAdapter[ResearchEdge] = TypeAdapter(ResearchEdge)
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+class CaseStore:
+    """One case database + content-addressed blob directory."""
+
+    def __init__(self, case_dir: Path) -> None:
+        self.case_dir = Path(case_dir)
+        self.case_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.case_dir / "case.sqlite"
+        self.blobs = BlobStore(self.case_dir)
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS case_info (
+                        id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS events (
+                        seq INTEGER PRIMARY KEY,
+                        id TEXT NOT NULL UNIQUE,
+                        case_id TEXT NOT NULL,
+                        run_id TEXT,
+                        branch_id TEXT,
+                        type TEXT NOT NULL,
+                        actor TEXT NOT NULL,
+                        timestamp TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        prev_hash TEXT,
+                        event_hash TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
+                    CREATE TABLE IF NOT EXISTS evidence (
+                        id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS runs (
+                        id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS approvals (
+                        id TEXT PRIMARY KEY,
+                        data_json TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+                    (SCHEMA_VERSION,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------ case
+
+    def save_case(self, case: CaseRecord) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO case_info(id, data_json) VALUES (?, ?)",
+                    (case.id, case.model_dump_json()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_case(self) -> CaseRecord:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT data_json FROM case_info LIMIT 1").fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            raise LookupError("case metadata not found")
+        return CaseRecord.model_validate_json(row["data_json"])
+
+    # ----------------------------------------------------------------- events
+
+    @staticmethod
+    def _event_hash(envelope: EventEnvelope) -> str:
+        payload = {
+            "case_id": envelope.case_id,
+            "run_id": envelope.run_id,
+            "branch_id": envelope.branch_id,
+            "seq": envelope.seq,
+            "type": envelope.type.value,
+            "actor": envelope.actor.value,
+            "timestamp": envelope.timestamp.isoformat(),
+            "payload": envelope.payload,
+            "prev_hash": envelope.prev_hash,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def append_event(
+        self,
+        event_type: EventType,
+        actor: Actor,
+        payload: dict[str, JsonValue] | None = None,
+        *,
+        run_id: str | None = None,
+        branch_id: str | None = None,
+        timestamp: datetime | None = None,
+    ) -> EventEnvelope:
+        case = self.get_case()
+        ts = timestamp or utc_now()
+        body = payload or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                last = conn.execute(
+                    "SELECT seq, event_hash FROM events WHERE case_id=? ORDER BY seq DESC LIMIT 1",
+                    (case.id,),
+                ).fetchone()
+                seq = int(last["seq"]) + 1 if last else 1
+                prev_hash = str(last["event_hash"]) if last and last["event_hash"] else None
+                draft = EventEnvelope(
+                    id=new_id("evt"),
+                    case_id=case.id,
+                    run_id=run_id,
+                    branch_id=branch_id,
+                    seq=seq,
+                    type=event_type,
+                    actor=actor,
+                    timestamp=ts,
+                    payload=body,
+                    prev_hash=prev_hash,
+                )
+                event = draft.model_copy(update={"event_hash": self._event_hash(draft)})
+                self._insert_event(conn, event)
+                if event.type is EventType.EVIDENCE_STORED:
+                    record_data = event.payload.get("record")
+                    if not isinstance(record_data, dict):
+                        raise ValueError("evidence_stored event requires record payload")
+                    record = EvidenceRecord.model_validate(record_data)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
+                        (record.id, record.model_dump_json()),
+                    )
+                conn.commit()
+                return event
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _insert_event(conn: sqlite3.Connection, event: EventEnvelope) -> None:
+        conn.execute(
+            """
+            INSERT INTO events(seq, id, case_id, run_id, branch_id, type, actor, timestamp,
+                               payload_json, prev_hash, event_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.seq,
+                event.id,
+                event.case_id,
+                event.run_id,
+                event.branch_id,
+                event.type.value,
+                event.actor.value,
+                event.timestamp.isoformat(),
+                json.dumps(event.payload, sort_keys=True, separators=(",", ":")),
+                event.prev_hash,
+                event.event_hash,
+            ),
+        )
+
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> EventEnvelope:
+        return EventEnvelope(
+            id=row["id"],
+            case_id=row["case_id"],
+            run_id=row["run_id"],
+            branch_id=row["branch_id"],
+            seq=int(row["seq"]),
+            type=EventType(row["type"]),
+            actor=Actor(row["actor"]),
+            timestamp=datetime.fromisoformat(row["timestamp"]),
+            payload=json.loads(row["payload_json"]),
+            prev_hash=row["prev_hash"],
+            event_hash=row["event_hash"],
+        )
+
+    def list_events(
+        self,
+        *,
+        after_seq: int = 0,
+        run_id: str | None = None,
+        limit: int | None = None,
+    ) -> list[EventEnvelope]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                query = "SELECT * FROM events WHERE seq > ?"
+                params: list[Any] = [after_seq]
+                if run_id is not None:
+                    query += " AND run_id = ?"
+                    params.append(run_id)
+                query += " ORDER BY seq ASC"
+                if limit is not None:
+                    query += " LIMIT ?"
+                    params.append(limit)
+                rows = conn.execute(query, params).fetchall()
+            finally:
+                conn.close()
+        return [self._row_to_event(row) for row in rows]
+
+    def latest_seq(self) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT MAX(seq) AS max_seq FROM events").fetchone()
+            finally:
+                conn.close()
+        return int(row["max_seq"]) if row and row["max_seq"] is not None else 0
+
+    def verify_event_chain(self) -> bool:
+        events = self.list_events()
+        expected_prev: str | None = None
+        expected_seq = 1
+        for event in events:
+            if event.seq != expected_seq:
+                return False
+            if event.prev_hash != expected_prev:
+                return False
+            if event.event_hash != self._event_hash(event):
+                return False
+            expected_prev = event.event_hash
+            expected_seq += 1
+        return True
+
+    def get_map(self, case_id: str | None = None) -> ResearchMap:
+        if case_id is None:
+            case_id = self.get_case().id
+        nodes: dict[str, ResearchNode] = {}
+        edges: dict[str, ResearchEdge] = {}
+        for event in self.list_events():
+            if event.type in {EventType.NODE_ADDED, EventType.NODE_UPDATED}:
+                raw_node = event.payload.get("node")
+                if not isinstance(raw_node, dict):
+                    raise ValueError(f"event {event.id} missing node payload")
+                node = _NODE_ADAPTER.validate_python(raw_node)
+                nodes[node.id] = node
+            elif event.type is EventType.EDGE_ADDED:
+                raw_edge = event.payload.get("edge")
+                if not isinstance(raw_edge, dict):
+                    raise ValueError(f"event {event.id} missing edge payload")
+                edge = _EDGE_ADAPTER.validate_python(raw_edge)
+                edges[edge.id] = edge
+        return ResearchMap(case_id=case_id, nodes=list(nodes.values()), edges=list(edges.values()))
+
+    # ---------------------------------------------------------------- evidence
+
+    def list_evidence(self) -> list[EvidenceRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT data_json FROM evidence ORDER BY rowid ASC").fetchall()
+            finally:
+                conn.close()
+        return [EvidenceRecord.model_validate_json(row["data_json"]) for row in rows]
+
+    def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT data_json FROM evidence WHERE id = ?", (evidence_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            return None
+        return EvidenceRecord.model_validate_json(row["data_json"])
+
+    # -------------------------------------------------------------------- runs
+
+    def save_run(self, run: RunRecord) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
+                    (run.id, run.model_dump_json()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_run(self, run_id: str) -> RunRecord | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            return None
+        return RunRecord.model_validate_json(row["data_json"])
+
+    def list_runs(self) -> list[RunRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT data_json FROM runs").fetchall()
+            finally:
+                conn.close()
+        runs = [RunRecord.model_validate_json(row["data_json"]) for row in rows]
+        return sorted(runs, key=lambda r: r.created_at, reverse=True)
+
+    # --------------------------------------------------------------- approvals
+
+    def save_approval(self, approval: ApprovalRecord) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO approvals(id, data_json) VALUES (?, ?)",
+                    (approval.id, approval.model_dump_json()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_approval(self, approval_id: str) -> ApprovalRecord | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT data_json FROM approvals WHERE id = ?", (approval_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            return None
+        return ApprovalRecord.model_validate_json(row["data_json"])
+
+    def list_approvals(self, status: ApprovalStatus | None = None) -> list[ApprovalRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT data_json FROM approvals").fetchall()
+            finally:
+                conn.close()
+        approvals = [ApprovalRecord.model_validate_json(row["data_json"]) for row in rows]
+        if status is not None:
+            approvals = [item for item in approvals if item.status is status]
+        return sorted(approvals, key=lambda a: a.created_at, reverse=True)
+
+    # ------------------------------------------------------------------ replay
+
+    def replay_run(self, run_id: str) -> dict[str, Any]:
+        events = self.list_events(run_id=run_id)
+        steps: list[dict[str, Any]] = []
+        for event in events:
+            steps.append(
+                {
+                    "seq": event.seq,
+                    "id": event.id,
+                    "type": event.type.value,
+                    "actor": event.actor.value,
+                    "timestamp": event.timestamp.isoformat(),
+                    "run_id": event.run_id,
+                    "payload": event.payload,
+                    "event_hash": event.event_hash,
+                }
+            )
+        return {
+            "run_id": run_id,
+            "event_count": len(steps),
+            "chain_valid": self.verify_event_chain(),
+            "steps": steps,
+        }
+
+    # ------------------------------------------------------------------ export
+
+    def export_bundle(self) -> bytes:
+        case = self.get_case()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("case.json", case.model_dump_json(indent=2))
+            events = self.list_events()
+            archive.writestr(
+                "events.jsonl",
+                "\n".join(event.model_dump_json() for event in events) + ("\n" if events else ""),
+            )
+            evidence = self.list_evidence()
+            archive.writestr(
+                "evidence.json",
+                json.dumps([item.model_dump(mode="json") for item in evidence], indent=2),
+            )
+            archive.writestr(
+                "runs.json",
+                json.dumps(
+                    [run.model_dump(mode="json") for run in self.list_runs()],
+                    indent=2,
+                ),
+            )
+            archive.writestr(
+                "approvals.json",
+                json.dumps(
+                    [a.model_dump(mode="json") for a in self.list_approvals()],
+                    indent=2,
+                ),
+            )
+            archive.writestr(
+                "map.json",
+                self.get_map(case.id).model_dump_json(indent=2),
+            )
+            for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
+                if blob_path.is_file():
+                    rel = blob_path.relative_to(self.case_dir).as_posix()
+                    archive.write(blob_path, rel)
+        return buffer.getvalue()
+
+
+class StoreManager:
+    """Manage per-case directories under a local data root."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.cases_dir = self.data_dir / "cases"
+        self.cases_dir.mkdir(parents=True, exist_ok=True)
+        self._stores: dict[str, CaseStore] = {}
+        self._lock = threading.RLock()
+
+    def _validate_case_id(self, case_id: str) -> None:
+        if not _SAFE_ID.match(case_id):
+            raise ValueError("invalid case id")
+
+    def case_dir(self, case_id: str) -> Path:
+        self._validate_case_id(case_id)
+        return self.cases_dir / case_id
+
+    def create_case(
+        self,
+        *,
+        title: str,
+        question: str,
+        selector: str,
+        scope: str,
+        authorization: str,
+    ) -> CaseRecord:
+        case_id = new_id("case")
+        case = CaseRecord(
+            id=case_id,
+            title=title,
+            question=question,
+            selector=selector,
+            scope=scope,
+            authorization=authorization,
+        )
+        case_dir = self.case_dir(case_id)
+        case_dir.mkdir(parents=True, exist_ok=False)
+        store = CaseStore(case_dir)
+        store.save_case(case)
+        store.append_event(
+            EventType.CASE_CREATED,
+            Actor.ANALYST,
+            {"case": case.model_dump(mode="json")},
+        )
+        from ..domain.research_map import QuestionNode
+
+        question_node = QuestionNode(
+            id=new_id("q"),
+            case_id=case.id,
+            created_by=Actor.ANALYST,
+            kind="question",
+            question=case.question,
+        )
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.ANALYST,
+            {"node": question_node.model_dump(mode="json")},
+        )
+        with self._lock:
+            self._stores[case_id] = store
+        return case
+
+    def get_store(self, case_id: str) -> CaseStore:
+        self._validate_case_id(case_id)
+        with self._lock:
+            cached = self._stores.get(case_id)
+            if cached is not None:
+                return cached
+            case_dir = self.case_dir(case_id)
+            if not (case_dir / "case.sqlite").exists():
+                raise KeyError(f"case not found: {case_id}")
+            store = CaseStore(case_dir)
+            self._stores[case_id] = store
+            return store
+
+    def list_cases(self) -> list[CaseRecord]:
+        cases: list[CaseRecord] = []
+        if not self.cases_dir.exists():
+            return cases
+        for path in sorted(self.cases_dir.iterdir()):
+            if path.is_dir() and (path / "case.sqlite").exists():
+                store = CaseStore(path)
+                try:
+                    cases.append(store.get_case())
+                except LookupError:
+                    continue
+        return sorted(cases, key=lambda c: c.created_at, reverse=True)
+
+    def export_case(self, case_id: str) -> bytes:
+        return self.get_store(case_id).export_bundle()
+
+    def import_case(self, bundle: bytes) -> CaseRecord:
+        with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:
+            names = set(archive.namelist())
+            if "case.json" not in names or "events.jsonl" not in names:
+                raise ValueError("invalid case bundle: missing case.json or events.jsonl")
+            case = CaseRecord.model_validate_json(archive.read("case.json").decode("utf-8"))
+            self._validate_case_id(case.id)
+            case_dir = self.case_dir(case.id)
+            if case_dir.exists():
+                raise ValueError(f"case already exists: {case.id}")
+            case_dir.mkdir(parents=True, exist_ok=False)
+            store = CaseStore(case_dir)
+            store.save_case(case)
+            events_text = archive.read("events.jsonl").decode("utf-8").strip()
+            events = [
+                EventEnvelope.model_validate_json(line)
+                for line in events_text.splitlines()
+                if line.strip()
+            ]
+            conn = store._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for event in events:
+                    store._insert_event(conn, event)
+                    if event.type is EventType.EVIDENCE_STORED:
+                        raw = event.payload.get("record")
+                        if isinstance(raw, dict):
+                            record = EvidenceRecord.model_validate(raw)
+                            conn.execute(
+                                "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
+                                (record.id, record.model_dump_json()),
+                            )
+                conn.commit()
+            finally:
+                conn.close()
+            if "runs.json" in names:
+                raw_runs = json.loads(archive.read("runs.json").decode("utf-8"))
+                for item in raw_runs:
+                    store.save_run(RunRecord.model_validate(item))
+            if "approvals.json" in names:
+                raw_approvals = json.loads(archive.read("approvals.json").decode("utf-8"))
+                for item in raw_approvals:
+                    store.save_approval(ApprovalRecord.model_validate(item))
+            for name in names:
+                if name.startswith("blobs/"):
+                    rel_parts = Path(name).parts
+                    if ".." in rel_parts or name.startswith("/"):
+                        continue
+                    target = case_dir / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.read(name))
+            with self._lock:
+                self._stores[case.id] = store
+            return case

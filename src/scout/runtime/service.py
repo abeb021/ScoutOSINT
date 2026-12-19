@@ -1,0 +1,565 @@
+"""Service layer coordinating local cases, runs, approvals, reports, and benchmarks."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import threading
+from collections import Counter
+from pathlib import Path
+from typing import Any, cast
+
+from pydantic import JsonValue
+
+from ..domain.base import Actor, new_id, utc_now
+from ..domain.case import CaseRecord
+from ..domain.events import EventType
+from ..domain.policy import AutonomyMode, ToolPolicyRule
+from ..domain.research_map import FindingNode, FindingStatus, ResearchMap
+from ..policy.engine import PolicyEngine
+from ..providers.base import LLMProvider
+from ..providers.demo import DemoProvider
+from ..providers.openai_compatible import OpenAICompatibleProvider
+from ..store.case_store import SCHEMA_VERSION, StoreManager
+from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
+from ..tools.gateway import (
+    MCPGateway,
+    ToolGatewayError,
+    default_mcp_configs,
+    load_mcp_configs,
+)
+from .engine import RunEngine
+from .playbooks import list_playbooks, load_playbook
+from .report import ReportBuilder
+
+
+class ScoutService:
+    def __init__(
+        self,
+        *,
+        data_dir: str | Path | None = None,
+        provider: LLMProvider | None = None,
+        gateway: MCPGateway | None = None,
+        mcp_config_path: str | Path | None = None,
+        token: str | None = None,
+    ) -> None:
+        default_dir = Path.home() / ".local" / "share" / "scout"
+        resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
+        self.data_dir = Path(resolved).expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.manager = StoreManager(self.data_dir)
+        self.provider: LLMProvider = (
+            provider or OpenAICompatibleProvider.from_env() or DemoProvider()
+        )
+        if gateway is not None:
+            self.gateway = gateway
+        else:
+            mcp_path: Path | None
+            if mcp_config_path is not None:
+                mcp_path = Path(mcp_config_path)
+            elif os.environ.get("SCOUT_MCP_CONFIG"):
+                mcp_path = Path(os.environ["SCOUT_MCP_CONFIG"])
+            else:
+                mcp_path = None
+            if mcp_path is not None and mcp_path.exists():
+                configs = load_mcp_configs(mcp_path)
+            else:
+                configs = default_mcp_configs()
+            self.gateway = MCPGateway(configs)
+        self.policy = PolicyEngine()
+        self._threads: dict[str, threading.Thread] = {}
+        self._thread_lock = threading.Lock()
+        self.token = token or self._load_or_create_token()
+        self.benchmark_results_path = self.data_dir / "benchmark_results.json"
+
+    def _load_or_create_token(self) -> str:
+        token_path = self.data_dir / "api_token"
+        if token_path.exists():
+            existing = token_path.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        token = secrets.token_urlsafe(32)
+        token_path.write_text(token + "\n", encoding="utf-8")
+        try:
+            token_path.chmod(0o600)
+        except OSError:
+            pass
+        return token
+
+    def close(self) -> None:
+        self.gateway.close()
+
+    # ------------------------------------------------------------------ config
+
+    def get_config(self) -> dict[str, Any]:
+        try:
+            tools = [manifest.model_dump(mode="json") for manifest in self.gateway.list_manifests()]
+            tool_error: str | None = None
+        except ToolGatewayError as exc:
+            tools = []
+            tool_error = str(exc)
+        provider_mode = "demo" if isinstance(self.provider, DemoProvider) else "configured"
+        return {
+            "project": {"name": "Scout AI / ScoutOSINT", "schema_version": SCHEMA_VERSION},
+            "provider": {
+                "name": self.provider.name,
+                "model": self.provider.model,
+                "mode": provider_mode,
+                "capabilities": self.provider.capabilities.model_dump(mode="json"),
+            },
+            "tools": tools,
+            "tool_error": tool_error,
+            "playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()],
+            "data_dir": str(self.data_dir),
+            "local_first": True,
+            "telemetry": False,
+        }
+
+    # ------------------------------------------------------------------- cases
+
+    def create_case(
+        self,
+        *,
+        title: str,
+        question: str,
+        selector: str,
+        scope: str,
+        authorization: str,
+    ) -> CaseRecord:
+        return self.manager.create_case(
+            title=title,
+            question=question,
+            selector=selector,
+            scope=scope,
+            authorization=authorization,
+        )
+
+    def list_cases(self) -> list[CaseRecord]:
+        return self.manager.list_cases()
+
+    def get_case(self, case_id: str) -> CaseRecord:
+        return self.manager.get_store(case_id).get_case()
+
+    def get_map(self, case_id: str) -> ResearchMap:
+        return self.manager.get_store(case_id).get_map(case_id)
+
+    def list_evidence_details(self, case_id: str) -> list[dict[str, Any]]:
+        store = self.manager.get_store(case_id)
+        items: list[dict[str, Any]] = []
+        for record in store.list_evidence():
+            data = record.model_dump(mode="json")
+            exists = store.blobs.exists(record.blob_ref)
+            preview = ""
+            if exists:
+                content = store.blobs.get(record.blob_ref)
+                preview = content.decode("utf-8", errors="replace")
+            items.append({**data, "blob_exists": exists, "preview": preview})
+        return items
+
+    def get_evidence_detail(self, case_id: str, evidence_id: str) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        record = store.get_evidence(evidence_id)
+        if record is None:
+            raise KeyError(f"evidence not found: {evidence_id}")
+        exists = store.blobs.exists(record.blob_ref)
+        raw_text = ""
+        truncated = False
+        if exists:
+            raw_bytes = store.blobs.get(record.blob_ref)
+            decoded = raw_bytes.decode("utf-8", errors="replace")
+            truncated = len(decoded) > 100_000
+            raw_text = decoded[:100_000]
+        return {
+            **record.model_dump(mode="json"),
+            "blob_exists": exists,
+            "raw_text": raw_text,
+            "truncated": truncated,
+        }
+
+    def get_evidence_raw(self, case_id: str, evidence_id: str) -> tuple[bytes, str]:
+        store = self.manager.get_store(case_id)
+        record = store.get_evidence(evidence_id)
+        if record is None:
+            raise KeyError(f"evidence not found: {evidence_id}")
+        return store.blobs.get(record.blob_ref), record.content_type
+
+    # -------------------------------------------------------------------- runs
+
+    def create_run_record(
+        self,
+        case_id: str,
+        *,
+        mode: AutonomyMode = AutonomyMode.RESTRICTED,
+        playbook: str = "person_username",
+        max_steps: int = 12,
+        rules: list[ToolPolicyRule] | None = None,
+    ) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        load_playbook(playbook)
+        run = RunRecord(
+            id=new_id("run"),
+            case_id=case_id,
+            playbook=playbook,
+            mode=mode,
+            status=RunStatus.RUNNING,
+            max_steps=max_steps,
+            rules=rules or [],
+            provider_name=self.provider.name,
+            model_name=self.provider.model,
+        )
+        store.save_run(run)
+        return run
+
+    def start_run(
+        self,
+        case_id: str,
+        *,
+        mode: AutonomyMode = AutonomyMode.RESTRICTED,
+        playbook: str = "person_username",
+        max_steps: int = 12,
+        rules: list[ToolPolicyRule] | None = None,
+        background: bool = False,
+    ) -> RunRecord:
+        run = self.create_run_record(
+            case_id,
+            mode=mode,
+            playbook=playbook,
+            max_steps=max_steps,
+            rules=rules,
+        )
+        if background:
+            self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
+            return run
+        return self._execute_run(case_id, run.id)
+
+    def resolve_approval(
+        self,
+        case_id: str,
+        approval_id: str,
+        *,
+        approved: bool,
+        note: str | None = None,
+        background: bool = False,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        approval = store.get_approval(approval_id)
+        if approval is None:
+            raise KeyError(f"approval not found: {approval_id}")
+        if approval.status is not ApprovalStatus.PENDING:
+            raise ValueError("approval has already been resolved")
+        approval = approval.model_copy(
+            update={
+                "status": ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED,
+                "resolved_at": utc_now(),
+                "resolved_by": "analyst",
+                "resolution_note": note,
+            }
+        )
+        store.save_approval(approval)
+        run = store.get_run(approval.run_id)
+        pending = run.checkpoint.get("pending_action") if run else None
+        pending_dict = pending if isinstance(pending, dict) else {}
+        tool_call_id = str(pending_dict.get("tool_call_id") or new_id("call"))
+        store.append_event(
+            EventType.APPROVAL_RESOLVED,
+            Actor.ANALYST,
+            {
+                "approval_id": approval.id,
+                "approved": approved,
+                "note": note,
+                "run_id": approval.run_id,
+            },
+            run_id=approval.run_id,
+        )
+        if approved:
+            store.append_event(
+                EventType.TOOL_CALL_APPROVED,
+                Actor.ANALYST,
+                {
+                    "approval_id": approval.id,
+                    "tool_call_id": tool_call_id,
+                    "tool_id": approval.tool_id,
+                    "run_id": approval.run_id,
+                },
+                run_id=approval.run_id,
+            )
+        else:
+            store.append_event(
+                EventType.TOOL_CALL_DENIED,
+                Actor.ANALYST,
+                {
+                    "approval_id": approval.id,
+                    "tool_call_id": tool_call_id,
+                    "tool_id": approval.tool_id,
+                    "decision": "denied",
+                    "reason": "analyst denied approval",
+                    "run_id": approval.run_id,
+                },
+                run_id=approval.run_id,
+            )
+        run_after = run
+        if run is not None and run.status in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
+            run_after = self.resume_run(case_id, run.id, background=background)
+        return {
+            "approval": approval.model_dump(mode="json"),
+            "run": run_after.model_dump(mode="json") if run_after is not None else None,
+        }
+
+    def _safe_execute(self, case_id: str, run_id: str) -> RunRecord | None:
+        try:
+            return self._execute_run(case_id, run_id)
+        except Exception as exc:
+            try:
+                store = self.manager.get_store(case_id)
+                run = store.get_run(run_id)
+                if run is not None and run.status not in {
+                    RunStatus.COMPLETED,
+                    RunStatus.FAILED,
+                    RunStatus.CANCELLED,
+                }:
+                    run.status = RunStatus.FAILED
+                    run.error = f"unhandled runtime error: {exc}"
+                    run.ended_at = utc_now()
+                    store.save_run(run)
+            except Exception:
+                pass
+            return None
+
+    def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        engine = RunEngine(store, self.provider, self.gateway, self.policy)
+        return engine.execute(run_id)
+
+    def _spawn(self, key: str, target: Any) -> None:
+        def runner() -> None:
+            try:
+                target()
+            finally:
+                with self._thread_lock:
+                    self._threads.pop(key, None)
+
+        thread = threading.Thread(target=runner, daemon=True, name=f"scout-{key}")
+        with self._thread_lock:
+            self._threads[key] = thread
+        thread.start()
+
+    def get_run(self, case_id: str, run_id: str) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        run = store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"run not found: {run_id}")
+        return run
+
+    def list_runs(self, case_id: str) -> list[RunRecord]:
+        return self.manager.get_store(case_id).list_runs()
+
+    def get_run_events(
+        self, case_id: str, run_id: str, *, after_seq: int = 0
+    ) -> list[dict[str, Any]]:
+        store = self.manager.get_store(case_id)
+        return [
+            event.model_dump(mode="json")
+            for event in store.list_events(after_seq=after_seq, run_id=run_id)
+        ]
+
+    def pause_run(self, case_id: str, run_id: str) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        run = self.get_run(case_id, run_id)
+        if run.status not in {RunStatus.RUNNING, RunStatus.AWAITING_APPROVAL}:
+            raise ValueError(f"cannot pause run in status {run.status.value}")
+        run.status = RunStatus.PAUSED
+        store.save_run(run)
+        store.append_event(
+            EventType.RUN_PAUSED,
+            Actor.ANALYST,
+            {"run_id": run.id},
+            run_id=run.id,
+        )
+        return run
+
+    def cancel_run(self, case_id: str, run_id: str) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        run = self.get_run(case_id, run_id)
+        if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
+            return run
+        run.status = RunStatus.CANCELLED
+        run.ended_at = utc_now()
+        store.save_run(run)
+        store.append_event(
+            EventType.RUN_CANCELLED,
+            Actor.ANALYST,
+            {"run_id": run.id},
+            run_id=run.id,
+        )
+        return run
+
+    def resume_run(self, case_id: str, run_id: str, *, background: bool = False) -> RunRecord:
+        store = self.manager.get_store(case_id)
+        run = self.get_run(case_id, run_id)
+        if run.status not in {
+            RunStatus.AWAITING_APPROVAL,
+            RunStatus.PAUSED,
+            RunStatus.RUNNING,
+        }:
+            raise ValueError(f"cannot resume run in status {run.status.value}")
+        if run.status is RunStatus.RUNNING:
+            return run
+        run.status = RunStatus.RUNNING
+        run.error = None
+        store.save_run(run)
+        store.append_event(
+            EventType.RUN_RESUMED,
+            Actor.ANALYST,
+            {"run_id": run.id},
+            run_id=run.id,
+        )
+        if background:
+            self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
+            return run
+        return self._execute_run(case_id, run.id)
+
+    def replay_run(self, case_id: str, run_id: str) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        run = self.get_run(case_id, run_id)
+        replay = store.replay_run(run_id)
+        replay["run"] = run.model_dump(mode="json")
+        replay["map"] = store.get_map(case_id).model_dump(mode="json")
+        return replay
+
+    def diff_runs(self, case_id: str, run_a: str, run_b: str) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        a = self.get_run(case_id, run_a)
+        b = self.get_run(case_id, run_b)
+        counts_a = Counter(e.type.value for e in store.list_events(run_id=run_a))
+        counts_b = Counter(e.type.value for e in store.list_events(run_id=run_b))
+        all_types = sorted(set(counts_a) | set(counts_b))
+        return {
+            "run_a": {"id": a.id, "status": a.status.value, "mode": a.mode.value},
+            "run_b": {"id": b.id, "status": b.status.value, "mode": b.mode.value},
+            "event_counts": {
+                event_type: {
+                    "run_a": counts_a.get(event_type, 0),
+                    "run_b": counts_b.get(event_type, 0),
+                    "delta": counts_b.get(event_type, 0) - counts_a.get(event_type, 0),
+                }
+                for event_type in all_types
+            },
+        }
+
+    # --------------------------------------------------------------- approvals
+
+    def list_approvals(
+        self, case_id: str, status: ApprovalStatus | None = None
+    ) -> list[ApprovalRecord]:
+        return self.manager.get_store(case_id).list_approvals(status=status)
+
+    # --------------------------------------------------------------- decisions
+
+    def decide_finding(
+        self,
+        case_id: str,
+        finding_id: str,
+        *,
+        decision: str,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        node = next((n for n in research_map.nodes if n.id == finding_id), None)
+        if node is None:
+            raise KeyError(f"node not found: {finding_id}")
+        if not isinstance(node, FindingNode):
+            raise ValueError("only findings can receive confirm/reject/needs_review decisions")
+        status_by_decision = {
+            "confirm": FindingStatus.CONFIRMED,
+            "reject": FindingStatus.REJECTED,
+            "needs_review": FindingStatus.NEEDS_REVIEW,
+        }
+        if decision not in status_by_decision:
+            raise ValueError(f"unknown decision: {decision}")
+        new_status = status_by_decision[decision]
+        updated = FindingNode.model_validate(
+            {
+                **node.model_dump(mode="json"),
+                "status": new_status.value,
+                "analyst_note": note if note is not None else node.analyst_note,
+            }
+        )
+        store.append_event(
+            EventType.NODE_UPDATED,
+            Actor.ANALYST,
+            {"node": updated.model_dump(mode="json")},
+        )
+        store.append_event(
+            EventType.ANALYST_DECISION,
+            Actor.ANALYST,
+            {
+                "node_id": updated.id,
+                "decision": decision,
+                "status": new_status.value,
+                "note": note,
+            },
+        )
+        if new_status is FindingStatus.CONFIRMED:
+            store.append_event(
+                EventType.FINDING_CONFIRMED,
+                Actor.ANALYST,
+                {
+                    "finding_id": updated.id,
+                    "evidence_ids": cast(JsonValue, updated.evidence_ids),
+                },
+            )
+        elif new_status is FindingStatus.REJECTED:
+            store.append_event(
+                EventType.FINDING_REJECTED,
+                Actor.ANALYST,
+                {"finding_id": updated.id, "note": note},
+            )
+        return {
+            "node": updated.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    # ------------------------------------------------------------------ report
+
+    def build_report(self, case_id: str, *, record_event: bool = False) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        builder = ReportBuilder(store)
+        report = builder.build()
+        if record_event:
+            store.append_event(
+                EventType.REPORT_GENERATED,
+                Actor.ANALYST,
+                {
+                    "report_id": report["id"],
+                    "summary": report["summary"],
+                    "stop_reason": "manual",
+                },
+            )
+        return report
+
+    # ---------------------------------------------------------- export/import
+
+    def export_case(self, case_id: str) -> bytes:
+        return self.manager.export_case(case_id)
+
+    def import_case(self, bundle: bytes) -> CaseRecord:
+        return self.manager.import_case(bundle)
+
+    # --------------------------------------------------------------- benchmarks
+
+    def run_benchmark(self) -> dict[str, Any]:
+        from ..benchmarks.runner import run_benchmark
+
+        result = run_benchmark()
+        self.benchmark_results_path.write_text(
+            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        return result
+
+    def latest_benchmark_results(self) -> dict[str, Any] | None:
+        if not self.benchmark_results_path.exists():
+            return None
+        data = json.loads(self.benchmark_results_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None

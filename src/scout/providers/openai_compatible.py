@@ -1,0 +1,161 @@
+"""OpenAI-compatible chat-completions provider adapter."""
+
+from __future__ import annotations
+
+import os
+import time
+from typing import Any
+
+import httpx
+
+from .base import (
+    LLMProvider,
+    LLMResponse,
+    ProviderCapabilities,
+    ProviderError,
+    ProviderUsage,
+)
+
+
+class OpenAICompatibleProvider(LLMProvider):
+    name = "openai-compatible"
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: str = "",
+        timeout: float = 60.0,
+        input_cost_per_million: float = 0.0,
+        output_cost_per_million: float = 0.0,
+        json_mode: bool = True,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.timeout = timeout
+        self.input_cost_per_million = input_cost_per_million
+        self.output_cost_per_million = output_cost_per_million
+        self.json_mode = json_mode
+        self._client = client
+        self.capabilities = ProviderCapabilities(
+            tool_calling=False,
+            json_schema=json_mode,
+            streaming=False,
+            usage_reporting=True,
+            context_limit=None,
+        )
+
+    @classmethod
+    def from_env(cls) -> OpenAICompatibleProvider | None:
+        base_url = os.environ.get("SCOUT_LLM_BASE_URL", "").strip()
+        model = os.environ.get("SCOUT_LLM_MODEL", "").strip()
+        if not base_url or not model:
+            return None
+        api_key = (
+            os.environ.get("SCOUT_LLM_API_KEY", "").strip()
+            or os.environ.get("DEEPSEEK_API_KEY", "").strip()
+            or os.environ.get("OPENAI_API_KEY", "").strip()
+        )
+        return cls(
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            timeout=float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
+            input_cost_per_million=float(os.environ.get("SCOUT_LLM_INPUT_COST_PER_1M", "0")),
+            output_cost_per_million=float(os.environ.get("SCOUT_LLM_OUTPUT_COST_PER_1M", "0")),
+        )
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> LLMResponse:
+        endpoint = f"{self.base_url}/chat/completions"
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0,
+        }
+        if self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        started = time.monotonic()
+        try:
+            data = self._post(endpoint, headers, payload, retry_without_json_mode=True)
+        except httpx.TimeoutException as exc:
+            raise ProviderError(f"provider request timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"provider request failed: {exc}") from exc
+        latency = (time.monotonic() - started) * 1000.0
+        try:
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProviderError("provider returned an unexpected response shape") from exc
+        if not isinstance(content, str):
+            raise ProviderError("provider returned non-text content")
+        usage_candidate = data.get("usage")
+        usage_raw: dict[str, Any] = usage_candidate if isinstance(usage_candidate, dict) else {}
+        input_tokens = int(usage_raw.get("prompt_tokens", 0) or 0)
+        output_tokens = int(usage_raw.get("completion_tokens", 0) or 0)
+        cost = (
+            input_tokens * self.input_cost_per_million / 1_000_000
+            + output_tokens * self.output_cost_per_million / 1_000_000
+        )
+        raw_redacted: dict[str, Any] = {
+            "provider_response_id": data.get("id"),
+            "reported_model": data.get("model"),
+            "finish_reason": choice.get("finish_reason"),
+            "usage": {
+                "prompt_tokens": input_tokens,
+                "completion_tokens": output_tokens,
+            },
+        }
+        return LLMResponse(
+            provider=self.name,
+            model=str(data.get("model") or self.model),
+            content=content,
+            usage=ProviderUsage(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cost_usd=cost,
+            ),
+            latency_ms=latency,
+            raw_redacted=raw_redacted,
+        )
+
+    def _post(
+        self,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        *,
+        retry_without_json_mode: bool,
+    ) -> dict[str, Any]:
+        client = self._client or httpx.Client(timeout=self.timeout)
+        owns_client = self._client is None
+        try:
+            response = client.post(endpoint, headers=headers, json=payload)
+            if (
+                response.status_code == 400
+                and retry_without_json_mode
+                and "response_format" in payload
+            ):
+                retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                response = client.post(endpoint, headers=headers, json=retry_payload)
+            if response.status_code >= 400:
+                snippet = response.text[:500]
+                raise ProviderError(f"provider returned HTTP {response.status_code}: {snippet}")
+            data = response.json()
+        finally:
+            if owns_client:
+                client.close()
+        if not isinstance(data, dict):
+            raise ProviderError("provider returned a non-object JSON response")
+        return data

@@ -1,0 +1,883 @@
+"""Planner -> Executor -> Verifier -> Reporter run loop."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, cast
+
+from pydantic import JsonValue
+
+from ..domain.base import Actor, new_id, utc_now
+from ..domain.events import EventType
+from ..domain.evidence import EvidenceRecord
+from ..domain.policy import AutonomyMode, PolicyDecisionType
+from ..domain.research_map import (
+    EvidenceNode,
+    FindingNode,
+    FindingStatus,
+    GapNode,
+    HypothesisNode,
+)
+from ..domain.tools import ToolManifest
+from ..policy.engine import PolicyEngine
+from ..providers.base import LLMProvider, ProviderError
+from ..store.case_store import CaseStore
+from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
+from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
+from .playbooks import PlaybookDefinition, load_playbook
+from .prompts import build_planner_messages, parse_action
+from .report import ReportBuilder
+
+MAX_TOOL_CALLS = 12
+MAX_TOKENS = 120_000
+MAX_COST_USD = 5.0
+MAX_SECONDS = 300.0
+PROMPT_OBSERVATION_CHARS = 8000
+PROMPT_OBSERVATION_WINDOW = 12
+
+
+class RunEngine:
+    def __init__(
+        self,
+        store: CaseStore,
+        provider: LLMProvider,
+        gateway: MCPGateway,
+        policy: PolicyEngine | None = None,
+    ) -> None:
+        self.store = store
+        self.provider = provider
+        self.gateway = gateway
+        self.policy = policy or PolicyEngine()
+        self.reporter = ReportBuilder(store)
+        self.case = store.get_case()
+
+    def execute(self, run_id: str) -> RunRecord:
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(f"run not found: {run_id}")
+        if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
+            return run
+        try:
+            playbook = load_playbook(run.playbook)
+        except (KeyError, ValueError) as exc:
+            return self._fail(run, f"playbook error: {exc}")
+
+        run.status = RunStatus.RUNNING
+        run.error = None
+        if run.started_at is None:
+            run.started_at = utc_now()
+        self.store.save_run(run)
+
+        checkpoint = self._load_checkpoint(run)
+        started_emitted = bool(checkpoint.get("started_emitted"))
+        if not started_emitted:
+            self.store.append_event(
+                EventType.RUN_STARTED,
+                Actor.SYSTEM,
+                {
+                    "run_id": run.id,
+                    "playbook": playbook.name,
+                    "mode": run.mode.value,
+                    "provider": self.provider.name,
+                    "model": self.provider.model,
+                    "max_steps": run.max_steps,
+                },
+                run_id=run.id,
+            )
+            checkpoint["started_emitted"] = True
+            self._save_checkpoint(run, checkpoint)
+
+        # Resume a paused approval checkpoint first.
+        pending = checkpoint.get("pending_action")
+        if isinstance(pending, dict):
+            resumed = self._resume_pending_action(run, checkpoint, playbook)
+            if resumed is not None:
+                return resumed
+            checkpoint = self._load_checkpoint(run)
+
+        steps = self._int(checkpoint.get("steps"))
+        observations = self._list(checkpoint.get("observations"))
+        usage = self._usage(checkpoint)
+
+        try:
+            while True:
+                current = self.store.get_run(run.id)
+                if current is not None and current.status in {
+                    RunStatus.CANCELLED,
+                    RunStatus.PAUSED,
+                }:
+                    if current.status is RunStatus.CANCELLED:
+                        self.store.append_event(
+                            EventType.RUN_COMPLETED,
+                            Actor.SYSTEM,
+                            {"run_id": run.id, "status": "cancelled", "stop_reason": "cancelled"},
+                            run_id=run.id,
+                        )
+                    return current
+
+                if steps >= run.max_steps:
+                    return self._finish(
+                        run,
+                        checkpoint,
+                        summary="Stopped after reaching max_steps.",
+                        stop_reason="max_steps",
+                    )
+
+                research_map = self.store.get_map(self.case.id)
+                manifests = self.gateway.list_manifests()
+                state = self._build_state(
+                    research_map=research_map,
+                    manifests=manifests,
+                    observations=observations,
+                    usage=usage,
+                    playbook=playbook,
+                )
+                messages = build_planner_messages(state, playbook)
+                turn_started = time.monotonic()
+                response = self.provider.complete(messages, metadata={"run_id": run.id})
+                turn_elapsed = (time.monotonic() - turn_started) * 1000.0
+                steps += 1
+                usage["input_tokens"] = (
+                    self._int(usage.get("input_tokens")) + response.usage.input_tokens
+                )
+                usage["output_tokens"] = (
+                    self._int(usage.get("output_tokens")) + response.usage.output_tokens
+                )
+                usage["cost_usd"] = round(
+                    float(usage.get("cost_usd", 0.0)) + response.usage.cost_usd, 8
+                )
+                usage["elapsed_seconds"] = round(
+                    float(usage.get("elapsed_seconds", 0.0))
+                    + max(response.latency_ms, turn_elapsed) / 1000.0,
+                    4,
+                )
+
+                try:
+                    action = parse_action(response.content)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self.store.append_event(
+                        EventType.MODEL_TURN,
+                        Actor.AGENT,
+                        {
+                            "step": steps,
+                            "provider": response.provider,
+                            "model": response.model,
+                            "parse_error": str(exc),
+                            "response_text": response.content[:4000],
+                        },
+                        run_id=run.id,
+                    )
+                    return self._fail(run, f"planner returned invalid action: {exc}")
+
+                self.store.append_event(
+                    EventType.MODEL_TURN,
+                    Actor.AGENT,
+                    {
+                        "step": steps,
+                        "provider": response.provider,
+                        "model": response.model,
+                        "action": action.get("action"),
+                        "latency_ms": round(response.latency_ms, 2),
+                        "usage": response.usage.model_dump(mode="json"),
+                        "response_text": response.content[:4000],
+                        "raw": response.raw_redacted,
+                    },
+                    run_id=run.id,
+                )
+                checkpoint["steps"] = steps
+                checkpoint["usage"] = usage
+                self._save_checkpoint(run, checkpoint)
+
+                action_name = str(action.get("action", ""))
+                if action_name == "call_tool":
+                    outcome = self._handle_call_tool(
+                        run=run,
+                        action=action,
+                        checkpoint=checkpoint,
+                        observations=observations,
+                        usage=usage,
+                    )
+                    if outcome is not None:
+                        # Paused awaiting approval.
+                        return outcome
+                    checkpoint = self._load_checkpoint(run)
+                    observations = self._list(checkpoint.get("observations"))
+                    usage = self._usage(checkpoint)
+                    self._maybe_compact(run, checkpoint, observations)
+                    continue
+
+                if action_name == "propose_finding":
+                    self._handle_propose_finding(run, action, observations)
+                elif action_name == "add_hypothesis":
+                    self._handle_add_hypothesis(run, action, observations)
+                elif action_name == "record_gap":
+                    self._handle_record_gap(run, action, observations)
+                elif action_name == "finish":
+                    summary = str(action.get("summary") or "Investigation finished.")
+                    return self._finish(
+                        run,
+                        checkpoint,
+                        summary=summary,
+                        stop_reason="finish",
+                    )
+                else:
+                    return self._fail(run, f"unknown planner action: {action_name}")
+
+                checkpoint["observations"] = observations
+                checkpoint["usage"] = usage
+                self._save_checkpoint(run, checkpoint)
+        except ProviderError as exc:
+            return self._fail(run, f"provider error: {exc}")
+        except ToolGatewayError as exc:
+            return self._fail(run, f"tool gateway error: {exc}")
+        except Exception as exc:  # pragma: no cover - defensive failure boundary
+            return self._fail(run, f"runtime error: {exc}")
+
+    # ------------------------------------------------------------- action handlers
+
+    def _handle_call_tool(
+        self,
+        *,
+        run: RunRecord,
+        action: dict[str, Any],
+        checkpoint: dict[str, Any],
+        observations: list[Any],
+        usage: dict[str, Any],
+    ) -> RunRecord | None:
+        tool_id = str(action.get("tool_id") or "")
+        arguments = action.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = {}
+        rationale = str(action.get("rationale") or "")
+        try:
+            manifest = self.gateway.get_manifest(tool_id)
+        except ToolNotFoundError:
+            observations.append(
+                {
+                    "tool_id": tool_id,
+                    "tool_name": tool_id or "unknown",
+                    "evidence_id": None,
+                    "result_text": f"Tool not found: {tool_id}",
+                    "status": "error",
+                }
+            )
+            checkpoint["observations"] = observations
+            self._save_checkpoint(run, checkpoint)
+            return None
+
+        tool_call_id = new_id("call")
+        self.store.append_event(
+            EventType.TOOL_CALL_REQUESTED,
+            Actor.AGENT,
+            {
+                "tool_call_id": tool_call_id,
+                "tool_id": manifest.id,
+                "tool_name": manifest.name,
+                "arguments": arguments,
+                "rationale": rationale,
+            },
+            run_id=run.id,
+        )
+        budget_exceeded = self._budget_exceeded(usage)
+        decision = self.policy.evaluate(
+            manifest,
+            run.mode,
+            run.rules,
+            budget_exceeded=budget_exceeded,
+            run_id=run.id,
+        )
+        if decision.decision in {
+            PolicyDecisionType.DENY,
+            PolicyDecisionType.BUDGET_EXCEEDED,
+        }:
+            self.store.append_event(
+                EventType.TOOL_CALL_DENIED,
+                Actor.SYSTEM,
+                {
+                    "tool_call_id": tool_call_id,
+                    "tool_id": manifest.id,
+                    "decision": decision.decision.value,
+                    "reason": decision.reason,
+                },
+                run_id=run.id,
+            )
+            observations.append(
+                {
+                    "tool_id": manifest.id,
+                    "tool_name": manifest.name,
+                    "evidence_id": None,
+                    "result_text": f"Tool call denied by policy: {decision.reason}",
+                    "status": "denied",
+                }
+            )
+            checkpoint["observations"] = observations
+            checkpoint["usage"] = usage
+            self._save_checkpoint(run, checkpoint)
+            return None
+
+        if decision.decision is PolicyDecisionType.NEEDS_APPROVAL:
+            approval = ApprovalRecord(
+                id=new_id("appr"),
+                case_id=self.case.id,
+                run_id=run.id,
+                tool_id=manifest.id,
+                tool_name=manifest.name,
+                arguments=arguments,
+                rationale=rationale or decision.reason,
+            )
+            self.store.save_approval(approval)
+            self.store.append_event(
+                EventType.APPROVAL_REQUESTED,
+                Actor.SYSTEM,
+                {
+                    "approval_id": approval.id,
+                    "run_id": run.id,
+                    "tool_id": manifest.id,
+                    "tool_name": manifest.name,
+                    "arguments": arguments,
+                    "rationale": approval.rationale,
+                    "reason": decision.reason,
+                },
+                run_id=run.id,
+            )
+            checkpoint["pending_action"] = {
+                "tool_call_id": tool_call_id,
+                "approval_id": approval.id,
+                "tool_id": manifest.id,
+                "tool_name": manifest.name,
+                "arguments": arguments,
+                "rationale": rationale,
+            }
+            self._save_checkpoint(run, checkpoint)
+            run.status = RunStatus.AWAITING_APPROVAL
+            run.checkpoint = checkpoint
+            self.store.save_run(run)
+            return run
+
+        # Allowed: execute now.
+        observation = self._execute_tool(run, manifest, arguments, tool_call_id)
+        observations.append(observation)
+        usage["tool_calls"] = self._int(usage.get("tool_calls")) + 1
+        checkpoint["observations"] = observations
+        checkpoint["usage"] = usage
+        self._save_checkpoint(run, checkpoint)
+        return None
+
+    def _resume_pending_action(
+        self,
+        run: RunRecord,
+        checkpoint: dict[str, Any],
+        playbook: PlaybookDefinition,
+    ) -> RunRecord | None:
+        pending = checkpoint.get("pending_action")
+        if not isinstance(pending, dict):
+            checkpoint.pop("pending_action", None)
+            self._save_checkpoint(run, checkpoint)
+            return None
+        approval_id = str(pending.get("approval_id") or "")
+        approval = self.store.get_approval(approval_id)
+        if approval is None:
+            return self._fail(run, f"approval not found: {approval_id}")
+        if approval.status is ApprovalStatus.PENDING:
+            run.status = RunStatus.AWAITING_APPROVAL
+            self.store.save_run(run)
+            return run
+
+        observations = self._list(checkpoint.get("observations"))
+        usage = self._usage(checkpoint)
+        tool_call_id = str(pending.get("tool_call_id") or new_id("call"))
+        tool_id = str(pending.get("tool_id") or "")
+        arguments = pending.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = {}
+
+        if approval.status is ApprovalStatus.APPROVED:
+            try:
+                manifest = self.gateway.get_manifest(tool_id)
+            except ToolNotFoundError:
+                return self._fail(run, f"tool not found after approval: {tool_id}")
+            observation = self._execute_tool(run, manifest, arguments, tool_call_id)
+            usage["tool_calls"] = self._int(usage.get("tool_calls")) + 1
+            observations.append(observation)
+        else:
+            observations.append(
+                {
+                    "tool_id": tool_id,
+                    "tool_name": str(pending.get("tool_name") or tool_id),
+                    "evidence_id": None,
+                    "result_text": "Tool call denied by analyst approval decision.",
+                    "status": "denied",
+                }
+            )
+        checkpoint.pop("pending_action", None)
+        checkpoint["observations"] = observations
+        checkpoint["usage"] = usage
+        self._save_checkpoint(run, checkpoint)
+        run = self.store.get_run(run.id) or run
+        run.status = RunStatus.RUNNING
+        self.store.save_run(run)
+        _ = playbook
+        return None
+
+    def _execute_tool(
+        self,
+        run: RunRecord,
+        manifest: ToolManifest,
+        arguments: dict[str, Any],
+        tool_call_id: str,
+    ) -> dict[str, Any]:
+        try:
+            result = self.gateway.call_tool(manifest.id, arguments)
+        except ToolGatewayError as exc:
+            self.store.append_event(
+                EventType.TOOL_CALL_EXECUTED,
+                Actor.AGENT,
+                {
+                    "tool_call_id": tool_call_id,
+                    "tool_id": manifest.id,
+                    "tool_name": manifest.name,
+                    "status": "error",
+                    "error": str(exc)[:1000],
+                },
+                run_id=run.id,
+            )
+            return {
+                "tool_id": manifest.id,
+                "tool_name": manifest.name,
+                "evidence_id": None,
+                "result_text": f"Tool execution error: {exc}",
+                "status": "error",
+            }
+
+        raw_bytes = result.raw_text.encode("utf-8")
+        sha256, size_bytes, blob_ref = self.store.blobs.put(raw_bytes)
+        evidence_id = new_id("evi")
+        record = EvidenceRecord(
+            id=evidence_id,
+            case_id=self.case.id,
+            run_id=run.id,
+            source_url=f"mcp://{result.server_id}/{result.tool_name}",
+            retrieved_at=utc_now(),
+            content_type=result.content_type,
+            sha256=sha256,
+            size_bytes=size_bytes,
+            blob_ref=blob_ref,
+            tool_call_id=tool_call_id,
+            tool_inputs=arguments,
+            parser_version=(
+                manifest.parser_version or f"{result.server_id}.{result.tool_name}@0.1.0"
+            ),
+        )
+        evidence_node = EvidenceNode(
+            id=evidence_id,
+            evidence_id=evidence_id,
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind="evidence",
+            summary=(
+                f"{result.tool_name} output via {result.server_id} "
+                f"({result.content_type}, {size_bytes} bytes)"
+            ),
+        )
+        self.store.append_event(
+            EventType.TOOL_CALL_EXECUTED,
+            Actor.AGENT,
+            {
+                "tool_call_id": tool_call_id,
+                "tool_id": manifest.id,
+                "tool_name": manifest.name,
+                "status": "ok",
+                "duration_ms": round(result.duration_ms, 2),
+                "evidence_id": evidence_id,
+                "content_type": result.content_type,
+                "size_bytes": size_bytes,
+            },
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": record.model_dump(mode="json"), "node_id": evidence_node.id},
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": evidence_node.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        return {
+            "tool_id": manifest.id,
+            "tool_name": manifest.name,
+            "evidence_id": evidence_id,
+            "result_text": result.raw_text[:PROMPT_OBSERVATION_CHARS],
+            "status": "ok",
+        }
+
+    def _handle_propose_finding(
+        self,
+        run: RunRecord,
+        action: dict[str, Any],
+        observations: list[Any],
+    ) -> None:
+        claim = str(action.get("claim") or "").strip()
+        raw_ids = action.get("evidence_ids")
+        evidence_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
+        rationale = str(action.get("rationale") or "")
+        verification_error = self._verify_finding_evidence(evidence_ids)
+        if not claim or verification_error is not None:
+            reason = verification_error or "claim is empty"
+            gap = GapNode(
+                id=new_id("gap"),
+                case_id=self.case.id,
+                created_by=Actor.SYSTEM,
+                kind="gap",
+                question="Why was a proposed finding rejected?",
+                reason=f"Verifier rejected unsupported finding: {reason}",
+            )
+            self.store.append_event(
+                EventType.NODE_ADDED,
+                Actor.SYSTEM,
+                {"node": gap.model_dump(mode="json")},
+                run_id=run.id,
+            )
+            self.store.append_event(
+                EventType.GAP_RECORDED,
+                Actor.SYSTEM,
+                {"gap_id": gap.id, "question": gap.question, "reason": gap.reason},
+                run_id=run.id,
+            )
+            observations.append(
+                {
+                    "tool_id": "internal.propose_finding",
+                    "tool_name": "propose_finding",
+                    "evidence_id": None,
+                    "result_text": f"Verifier rejected proposed finding: {reason}",
+                    "status": "verifier_rejected",
+                }
+            )
+            return
+
+        status = (
+            FindingStatus.CONFIRMED
+            if run.mode is AutonomyMode.UNRESTRICTED
+            else FindingStatus.NEEDS_REVIEW
+        )
+        finding = FindingNode(
+            id=new_id("fnd"),
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind="finding",
+            claim=claim,
+            evidence_ids=evidence_ids,
+            status=status,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": finding.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.FINDING_PROPOSED,
+            Actor.AGENT,
+            {
+                "finding_id": finding.id,
+                "claim": claim,
+                "evidence_ids": cast(JsonValue, evidence_ids),
+                "status": status.value,
+                "rationale": rationale,
+            },
+            run_id=run.id,
+        )
+        if status is FindingStatus.CONFIRMED:
+            self.store.append_event(
+                EventType.FINDING_CONFIRMED,
+                Actor.SYSTEM,
+                {
+                    "finding_id": finding.id,
+                    "evidence_ids": cast(JsonValue, evidence_ids),
+                },
+                run_id=run.id,
+            )
+        observations.append(
+            {
+                "tool_id": "internal.propose_finding",
+                "tool_name": "propose_finding",
+                "evidence_id": None,
+                "result_text": f"Finding {finding.id} recorded with status {status.value}",
+                "status": "ok",
+            }
+        )
+
+    def _verify_finding_evidence(self, evidence_ids: list[str]) -> str | None:
+        if not evidence_ids:
+            return "no evidence ids supplied"
+        research_map = self.store.get_map(self.case.id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        for evidence_id in evidence_ids:
+            node = nodes_by_id.get(evidence_id)
+            if not isinstance(node, EvidenceNode):
+                return f"evidence node not found: {evidence_id}"
+            record = self.store.get_evidence(evidence_id)
+            if record is None:
+                return f"evidence record not found: {evidence_id}"
+            if not self.store.blobs.exists(record.blob_ref):
+                return f"evidence blob missing: {evidence_id}"
+        return None
+
+    def _handle_add_hypothesis(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        statement = str(action.get("statement") or "").strip()
+        if not statement:
+            observations.append(
+                {
+                    "tool_id": "internal.add_hypothesis",
+                    "tool_name": "add_hypothesis",
+                    "evidence_id": None,
+                    "result_text": "Rejected empty hypothesis statement.",
+                    "status": "error",
+                }
+            )
+            return
+        hypothesis = HypothesisNode(
+            id=new_id("hyp"),
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind="hypothesis",
+            statement=statement,
+            rationale=str(action.get("rationale") or "") or None,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": hypothesis.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        observations.append(
+            {
+                "tool_id": "internal.add_hypothesis",
+                "tool_name": "add_hypothesis",
+                "evidence_id": None,
+                "result_text": f"Hypothesis {hypothesis.id} recorded.",
+                "status": "ok",
+            }
+        )
+
+    def _handle_record_gap(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        question = str(action.get("question") or "").strip()
+        reason = str(action.get("reason") or "").strip()
+        if not question or not reason:
+            observations.append(
+                {
+                    "tool_id": "internal.record_gap",
+                    "tool_name": "record_gap",
+                    "evidence_id": None,
+                    "result_text": "Rejected gap with missing question or reason.",
+                    "status": "error",
+                }
+            )
+            return
+        gap = GapNode(
+            id=new_id("gap"),
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind="gap",
+            question=question,
+            reason=reason,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": gap.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.GAP_RECORDED,
+            Actor.AGENT,
+            {"gap_id": gap.id, "question": question, "reason": reason},
+            run_id=run.id,
+        )
+        observations.append(
+            {
+                "tool_id": "internal.record_gap",
+                "tool_name": "record_gap",
+                "evidence_id": None,
+                "result_text": f"Gap {gap.id} recorded.",
+                "status": "ok",
+            }
+        )
+
+    # ---------------------------------------------------------------- helpers
+
+    def _build_state(
+        self,
+        *,
+        research_map: Any,
+        manifests: list[ToolManifest],
+        observations: list[Any],
+        usage: dict[str, Any],
+        playbook: PlaybookDefinition,
+    ) -> dict[str, Any]:
+        trimmed_observations: list[dict[str, Any]] = []
+        for obs in observations[-PROMPT_OBSERVATION_WINDOW:]:
+            if not isinstance(obs, dict):
+                continue
+            trimmed_observations.append(
+                {
+                    "tool_id": obs.get("tool_id"),
+                    "tool_name": obs.get("tool_name"),
+                    "evidence_id": obs.get("evidence_id"),
+                    "result_text": str(obs.get("result_text") or "")[:PROMPT_OBSERVATION_CHARS],
+                    "status": obs.get("status"),
+                }
+            )
+        return {
+            "case": {
+                "id": self.case.id,
+                "title": self.case.title,
+                "question": self.case.question,
+                "selector": self.case.selector,
+                "scope": self.case.scope,
+                "authorization": self.case.authorization,
+            },
+            "playbook": {"name": playbook.name, "version": playbook.version},
+            "map": {
+                "nodes": [node.model_dump(mode="json") for node in research_map.nodes],
+                "edges": [edge.model_dump(mode="json") for edge in research_map.edges],
+            },
+            "tools": [
+                {
+                    "id": manifest.id,
+                    "name": manifest.name,
+                    "description": manifest.description,
+                    "tool_class": manifest.tool_class.value,
+                    "noise_level": manifest.noise_level.value,
+                }
+                for manifest in manifests
+            ],
+            "observations": trimmed_observations,
+            "usage": usage,
+        }
+
+    def _maybe_compact(
+        self,
+        run: RunRecord,
+        checkpoint: dict[str, Any],
+        observations: list[Any],
+    ) -> None:
+        if len(observations) <= PROMPT_OBSERVATION_WINDOW:
+            return
+        omitted = len(observations) - PROMPT_OBSERVATION_WINDOW
+        # Keep full data in checkpoint observations but emit a compaction marker when
+        # the prompt window starts dropping older items.
+        if checkpoint.get("compacted_observation_count") == omitted:
+            return
+        checkpoint["compacted_observation_count"] = omitted
+        self.store.append_event(
+            EventType.CONTEXT_COMPACTED,
+            Actor.SYSTEM,
+            {
+                "omitted_observations_from_prompt": omitted,
+                "summary": f"{omitted} older observation(s) omitted from planner prompt window.",
+            },
+            run_id=run.id,
+        )
+
+    def _finish(
+        self,
+        run: RunRecord,
+        checkpoint: dict[str, Any],
+        *,
+        summary: str,
+        stop_reason: str,
+    ) -> RunRecord:
+        report = self.reporter.build()
+        self.store.append_event(
+            EventType.REPORT_GENERATED,
+            Actor.AGENT,
+            {
+                "report_id": report["id"],
+                "summary": report["summary"],
+                "stop_reason": stop_reason,
+            },
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.RUN_COMPLETED,
+            Actor.SYSTEM,
+            {
+                "run_id": run.id,
+                "status": "completed",
+                "stop_reason": stop_reason,
+                "summary": summary,
+                "report_id": report["id"],
+            },
+            run_id=run.id,
+        )
+        run.status = RunStatus.COMPLETED
+        run.ended_at = utc_now()
+        run.checkpoint = checkpoint
+        self.store.save_run(run)
+        return run
+
+    def _fail(self, run: RunRecord, error: str) -> RunRecord:
+        run.status = RunStatus.FAILED
+        run.error = error
+        run.ended_at = utc_now()
+        self.store.save_run(run)
+        self.store.append_event(
+            EventType.RUN_COMPLETED,
+            Actor.SYSTEM,
+            {"run_id": run.id, "status": "failed", "error": error},
+            run_id=run.id,
+        )
+        return run
+
+    def _load_checkpoint(self, run: RunRecord) -> dict[str, Any]:
+        current = self.store.get_run(run.id)
+        source = current.checkpoint if current is not None else run.checkpoint
+        return dict(source)
+
+    def _save_checkpoint(self, run: RunRecord, checkpoint: dict[str, Any]) -> None:
+        run.checkpoint = checkpoint
+        self.store.save_run(run)
+
+    @staticmethod
+    def _int(value: Any) -> int:
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+        return 0
+
+    @staticmethod
+    def _list(value: Any) -> list[Any]:
+        return list(value) if isinstance(value, list) else []
+
+    def _usage(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        raw = checkpoint.get("usage")
+        usage = dict(raw) if isinstance(raw, dict) else {}
+        return {
+            "input_tokens": self._int(usage.get("input_tokens")),
+            "output_tokens": self._int(usage.get("output_tokens")),
+            "cost_usd": float(usage.get("cost_usd", 0.0) or 0.0),
+            "tool_calls": self._int(usage.get("tool_calls")),
+            "elapsed_seconds": float(usage.get("elapsed_seconds", 0.0) or 0.0),
+        }
+
+    @staticmethod
+    def _budget_exceeded(usage: dict[str, Any]) -> bool:
+        tokens = int(usage.get("input_tokens", 0)) + int(usage.get("output_tokens", 0))
+        return (
+            int(usage.get("tool_calls", 0)) >= MAX_TOOL_CALLS
+            or tokens >= MAX_TOKENS
+            or float(usage.get("cost_usd", 0.0)) >= MAX_COST_USD
+            or float(usage.get("elapsed_seconds", 0.0)) >= MAX_SECONDS
+        )

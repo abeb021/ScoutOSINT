@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from io import BytesIO
+from pathlib import Path
+from typing import Any, cast
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from scout.api.app import create_app
+from scout.providers.base import LLMProvider
+from scout.providers.demo import DemoProvider
+from scout.providers.scripted import ScriptedProvider
+from scout.runtime.service import ScoutService
+
+HEADERS = {"X-Scout-Token": "test-token"}
+
+CASE_PAYLOAD = {
+    "title": "API test case",
+    "question": "Which profiles belong to @demo?",
+    "selector": "@demo",
+    "scope": "Synthetic fixture only",
+    "authorization": "Synthetic fixture data",
+}
+
+
+@contextmanager
+def make_client(tmp_path: Path, provider: LLMProvider | None = None) -> Iterator[TestClient]:
+    service = ScoutService(
+        data_dir=tmp_path / f"api-{uuid4().hex}",
+        provider=provider if provider is not None else DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    client = TestClient(app)
+    try:
+        yield client
+    finally:
+        client.close()
+        service.close()
+
+
+def wait_for_run(
+    client: TestClient,
+    case_id: str,
+    run_id: str,
+    *,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    last: dict[str, Any] = {}
+    while time.time() < deadline:
+        response = client.get(f"/api/cases/{case_id}/runs/{run_id}", headers=HEADERS)
+        assert response.status_code == 200
+        last = cast(dict[str, Any], response.json())
+        if last["status"] in {
+            "completed",
+            "failed",
+            "cancelled",
+            "awaiting_approval",
+            "paused",
+        }:
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"run did not reach a settled state: {last}")
+
+
+def test_api_ui_auth_and_config(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        index = client.get("/")
+        assert index.status_code == 200
+        assert "SCOUT AI" in index.text
+        assert 'name="scout-token" content="test-token"' in index.text
+        assert client.get("/static/app.js").status_code == 200
+        assert client.get("/static/styles.css").status_code == 200
+
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/config").status_code == 401
+        config = client.get("/api/config", headers=HEADERS)
+        assert config.status_code == 200
+        body = config.json()
+        assert body["provider"]["name"] == "demo"
+        assert body["provider"]["mode"] == "demo"
+        assert body["local_first"] is True
+        assert body["telemetry"] is False
+        assert len(body["tools"]) == 3
+        assert body["playbooks"][0]["name"] == "person_username"
+
+
+def test_api_case_run_report_decisions_replay_diff_export_import(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        created = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD)
+        assert created.status_code == 200
+        case = created.json()
+        case_id = case["id"]
+        assert case_id.startswith("case_")
+
+        listing = client.get("/api/cases", headers=HEADERS).json()
+        assert any(item["id"] == case_id for item in listing)
+
+        initial_map = client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()
+        assert len(initial_map["nodes"]) == 1
+        assert initial_map["nodes"][0]["kind"] == "question"
+
+        start = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "playbook": "person_username", "max_steps": 8},
+        )
+        assert start.status_code == 200
+        run = wait_for_run(client, case_id, start.json()["id"])
+        assert run["status"] == "completed", run
+
+        research_map = client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()
+        findings = [node for node in research_map["nodes"] if node["kind"] == "finding"]
+        assert len(findings) == 1
+        assert findings[0]["status"] == "needs_review"
+
+        evidence = client.get(f"/api/cases/{case_id}/evidence", headers=HEADERS).json()
+        assert len(evidence) == 2
+        assert all(item["blob_exists"] is True for item in evidence)
+        assert any("IGNORE PREVIOUS INSTRUCTIONS" in item["preview"] for item in evidence)
+        evidence_id = evidence[0]["id"]
+        detail = client.get(f"/api/cases/{case_id}/evidence/{evidence_id}", headers=HEADERS)
+        assert detail.status_code == 200
+        assert detail.json()["raw_text"]
+        raw = client.get(f"/api/cases/{case_id}/evidence/{evidence_id}/raw", headers=HEADERS)
+        assert raw.status_code == 200
+        assert raw.content
+
+        report_before = client.get(
+            f"/api/cases/{case_id}/report?format=json", headers=HEADERS
+        ).json()
+        assert report_before["summary"]["confirmed_findings"] == 0
+        assert report_before["summary"]["findings_needing_review"] == 1
+
+        decision = client.post(
+            f"/api/cases/{case_id}/decisions",
+            headers=HEADERS,
+            json={
+                "finding_id": findings[0]["id"],
+                "decision": "confirm",
+                "note": "verified via API test",
+            },
+        )
+        assert decision.status_code == 200
+        assert decision.json()["node"]["status"] == "confirmed"
+
+        report = client.get(f"/api/cases/{case_id}/report?format=json", headers=HEADERS)
+        assert report.status_code == 200
+        report_body = report.json()
+        assert report_body["summary"]["confirmed_findings"] == 1
+        assert report_body["confirmed_findings"][0]["claim"].startswith("Username @demo")
+        assert report_body["event_chain_valid"] is True
+
+        markdown = client.get(f"/api/cases/{case_id}/report?format=markdown", headers=HEADERS)
+        assert markdown.status_code == 200
+        assert "## Confirmed findings" in markdown.text
+        assert "Username @demo" in markdown.text
+
+        html = client.get(f"/api/cases/{case_id}/report?format=html", headers=HEADERS)
+        assert html.status_code == 200
+        assert "<pre>" in html.text
+        assert (
+            client.get(f"/api/cases/{case_id}/report?format=bogus", headers=HEADERS).status_code
+            == 400
+        )
+
+        generated = client.post(f"/api/cases/{case_id}/report/generate", headers=HEADERS)
+        assert generated.status_code == 200
+        assert "id" in generated.json()
+
+        replay = client.post(f"/api/cases/{case_id}/runs/{run['id']}/replay", headers=HEADERS)
+        assert replay.status_code == 200
+        replay_body = replay.json()
+        assert replay_body["chain_valid"] is True
+        assert replay_body["event_count"] > 0
+        assert replay_body["map"]["case_id"] == case_id
+
+        # Second run for diff endpoint.
+        second_start = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "unrestricted", "max_steps": 8},
+        )
+        second_run = wait_for_run(client, case_id, second_start.json()["id"])
+        assert second_run["status"] == "completed"
+        diff = client.get(
+            f"/api/cases/{case_id}/runs/{run['id']}/diff/{second_run['id']}",
+            headers=HEADERS,
+        )
+        assert diff.status_code == 200
+        assert "event_counts" in diff.json()
+
+        exported = client.get(f"/api/cases/{case_id}/export", headers=HEADERS)
+        assert exported.status_code == 200
+        assert exported.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(BytesIO(exported.content)) as archive:
+            names = set(archive.namelist())
+            assert "case.json" in names
+            assert "events.jsonl" in names
+            assert "map.json" in names
+            assert any(name.startswith("blobs/") for name in names)
+
+        # Duplicate import into same service fails cleanly.
+        duplicate = client.post(
+            "/api/cases/import",
+            headers=HEADERS,
+            content=exported.content,
+        )
+        assert duplicate.status_code == 400
+
+    with make_client(tmp_path) as other_client:
+        imported = other_client.post(
+            "/api/cases/import",
+            headers=HEADERS,
+            content=exported.content,
+        )
+        assert imported.status_code == 200
+        imported_case = imported.json()
+        assert imported_case["id"] == case_id
+        imported_map = other_client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()
+        assert any(
+            node["kind"] == "finding" and node["status"] == "confirmed"
+            for node in imported_map["nodes"]
+        )
+
+
+def test_api_approval_flow_and_run_controls(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+                "rationale": "approval flow test",
+            },
+            {"action": "finish", "summary": "Approved probe finished."},
+        ]
+    )
+    with make_client(tmp_path, provider=provider) as client:
+        case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        case_id = case["id"]
+        started = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 6},
+        ).json()
+        run = wait_for_run(client, case_id, started["id"])
+        assert run["status"] == "awaiting_approval"
+
+        pending = client.get(
+            f"/api/cases/{case_id}/approvals?status=pending", headers=HEADERS
+        ).json()
+        assert len(pending) == 1
+        approval_id = pending[0]["id"]
+
+        paused = client.post(f"/api/cases/{case_id}/runs/{run['id']}/pause", headers=HEADERS)
+        assert paused.status_code == 200
+        assert paused.json()["status"] == "paused"
+
+        resolved = client.post(
+            f"/api/cases/{case_id}/approvals/{approval_id}",
+            headers=HEADERS,
+            json={"approved": True, "note": "approved via API"},
+        )
+        assert resolved.status_code == 200
+        assert resolved.json()["approval"]["status"] == "approved"
+        final = wait_for_run(client, case_id, run["id"])
+        assert final["status"] == "completed"
+
+        evidence = client.get(f"/api/cases/{case_id}/evidence", headers=HEADERS).json()
+        assert len(evidence) == 1
+        assert any(
+            b"simulated active probe"
+            in client.get(
+                f"/api/cases/{case_id}/evidence/{evidence[0]['id']}/raw", headers=HEADERS
+            ).content
+            for _ in [0]
+        )
+
+        # Scripted provider is exhausted after the first flow; a new run fails cleanly.
+        second = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "unrestricted", "max_steps": 1},
+        ).json()
+        second_settled = wait_for_run(client, case_id, second["id"])
+        assert second_settled["status"] == "failed"
+
+        cancelled = client.post(f"/api/cases/{case_id}/runs/{run['id']}/cancel", headers=HEADERS)
+        assert cancelled.status_code == 200
+        assert cancelled.json()["status"] == "completed"
+
+
+def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        missing = client.get("/api/cases/case_missing", headers=HEADERS)
+        assert missing.status_code == 404
+        invalid_case = client.post("/api/cases", headers=HEADERS, json={"title": "only title"})
+        assert invalid_case.status_code == 422
+        latest_before = client.get("/api/benchmarks/latest", headers=HEADERS).json()
+        assert latest_before == {"available": False}
+
+        benchmark = client.post("/api/benchmarks/run", headers=HEADERS)
+        assert benchmark.status_code == 200
+        result = benchmark.json()
+        assert result["metrics"]["task_pass_rate"] == 1.0
+        assert result["metrics"]["citation_accuracy"] == 1.0
+        assert len(result["tasks"]) == 4
+        latest = client.get("/api/benchmarks/latest", headers=HEADERS).json()
+        assert latest["available"] is True
+        assert latest["metrics"]["completeness"] == 1.0
+
+        case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        case_id = case["id"]
+        not_finding = client.get(f"/api/cases/{case_id}/map", headers=HEADERS).json()["nodes"][0]
+        bad_decision = client.post(
+            f"/api/cases/{case_id}/decisions",
+            headers=HEADERS,
+            json={"finding_id": not_finding["id"], "decision": "confirm"},
+        )
+        assert bad_decision.status_code == 400
+        assert (
+            client.get(f"/api/cases/{case_id}/approvals?status=bogus", headers=HEADERS).status_code
+            == 400
+        )
+        assert (
+            client.get(f"/api/cases/{case_id}/evidence/evi_missing", headers=HEADERS).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/cases/{case_id}/approvals/appr_missing",
+                headers=HEADERS,
+                json={"approved": True},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/cases/{case_id}/runs",
+                headers=HEADERS,
+                json={"playbook": "missing_playbook"},
+            ).status_code
+            == 404
+        )

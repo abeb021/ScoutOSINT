@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from scout.domain.policy import AutonomyMode
+from scout.domain.research_map import FindingNode, FindingStatus, GapNode
+from scout.providers.base import LLMProvider
+from scout.providers.demo import DemoProvider
+from scout.providers.scripted import ScriptedProvider
+from scout.runtime.service import ScoutService
+from scout.store.models import ApprovalStatus, RunStatus
+
+
+@contextmanager
+def make_service(tmp_path: Path, provider: LLMProvider | None = None) -> Iterator[ScoutService]:
+    service = ScoutService(
+        data_dir=tmp_path / f"data-{uuid4().hex}",
+        provider=provider if provider is not None else DemoProvider(),
+        token="test-token",
+    )
+    try:
+        yield service
+    finally:
+        service.close()
+
+
+def create_demo_case(service: ScoutService) -> str:
+    case = service.create_case(
+        title="Runtime test",
+        question="Which profiles belong to @demo?",
+        selector="@demo",
+        scope="Synthetic fixture only",
+        authorization="Synthetic fixture data",
+    )
+    return case.id
+
+
+def test_restricted_demo_run_needs_review_then_analyst_confirms(tmp_path: Path) -> None:
+    with make_service(tmp_path) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            playbook="person_username",
+            max_steps=8,
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        store = service.manager.get_store(case_id)
+        assert store.verify_event_chain() is True
+
+        research_map = service.get_map(case_id)
+        findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]
+        assert len(findings) == 1
+        assert findings[0].status is FindingStatus.NEEDS_REVIEW
+        assert len(findings[0].evidence_ids) == 2
+
+        evidence = store.list_evidence()
+        assert len(evidence) == 2
+        assert all(store.blobs.exists(record.blob_ref) for record in evidence)
+        raw_texts = [
+            store.blobs.get(record.blob_ref).decode("utf-8", errors="replace")
+            for record in evidence
+        ]
+        assert any("IGNORE PREVIOUS INSTRUCTIONS" in text for text in raw_texts)
+
+        report = service.build_report(case_id)
+        assert report["summary"]["confirmed_findings"] == 0
+        assert report["summary"]["findings_needing_review"] == 1
+        assert report["event_chain_valid"] is True
+
+        decision = service.decide_finding(
+            case_id, findings[0].id, decision="confirm", note="Analyst verified fixture"
+        )
+        assert decision["node"]["status"] == "confirmed"
+        updated_map = service.get_map(case_id)
+        updated_finding = next(node for node in updated_map.nodes if isinstance(node, FindingNode))
+        assert updated_finding.status is FindingStatus.CONFIRMED
+        assert updated_finding.analyst_note == "Analyst verified fixture"
+
+        report_after = service.build_report(case_id)
+        assert report_after["summary"]["confirmed_findings"] == 1
+        assert report_after["confirmed_findings"][0]["claim"].startswith("Username @demo")
+        assert report_after["confirmed_findings"][0]["evidence"][0]["source_url"].startswith(
+            "mcp://fixture/"
+        )
+
+        replay = service.replay_run(case_id, run.id)
+        assert replay["chain_valid"] is True
+        assert replay["event_count"] == len(store.list_events(run_id=run.id))
+        assert replay["map"]["case_id"] == case_id
+
+
+def test_unrestricted_demo_auto_confirms_verified_finding(tmp_path: Path) -> None:
+    with make_service(tmp_path) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.UNRESTRICTED,
+            max_steps=8,
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]
+        assert len(findings) == 1
+        assert findings[0].status is FindingStatus.CONFIRMED
+        report = service.build_report(case_id)
+        assert report["summary"]["confirmed_findings"] == 1
+
+
+def test_restricted_active_tool_pauses_and_resumes_after_approval(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+                "rationale": "Policy test",
+            },
+            {"action": "finish", "summary": "Finished after approved probe."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        store = service.manager.get_store(case_id)
+        pending = service.list_approvals(case_id, status=ApprovalStatus.PENDING)
+        assert len(pending) == 1
+        assert pending[0].tool_id == "fixture.active_probe"
+        assert not any(event.type.value == "tool_call_executed" for event in store.list_events())
+
+        result = service.resolve_approval(
+            case_id, pending[0].id, approved=True, note="ok", background=False
+        )
+        assert result["approval"]["status"] == "approved"
+        assert result["run"]["status"] == "completed"
+        events = store.list_events(run_id=run.id)
+        types = [event.type.value for event in events]
+        assert "tool_call_approved" in types
+        assert "tool_call_executed" in types
+        executed = next(event for event in events if event.type.value == "tool_call_executed")
+        assert executed.payload["status"] == "ok"
+        evidence = store.list_evidence()
+        assert len(evidence) == 1
+        assert b"simulated active probe" in store.blobs.get(evidence[0].blob_ref)
+        assert store.verify_event_chain() is True
+
+
+def test_restricted_active_tool_denial_never_executes(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+            },
+            {"action": "finish", "summary": "Done without probe."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        pending = service.list_approvals(case_id, status=ApprovalStatus.PENDING)
+        result = service.resolve_approval(
+            case_id, pending[0].id, approved=False, note="no active tools", background=False
+        )
+        assert result["approval"]["status"] == "denied"
+        assert result["run"]["status"] == "completed"
+        store = service.manager.get_store(case_id)
+        events = store.list_events(run_id=run.id)
+        assert not any(event.type.value == "tool_call_executed" for event in events)
+        denied = [event for event in events if event.type.value == "tool_call_denied"]
+        assert len(denied) == 1
+        assert denied[0].actor.value == "analyst"
+        assert store.list_evidence() == []
+
+
+def test_verifier_rejects_unsupported_finding_and_records_gap(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "propose_finding",
+                "claim": "Unsupported claim",
+                "evidence_ids": ["evi_missing"],
+                "rationale": "No evidence yet",
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.UNRESTRICTED, max_steps=6, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]
+        gaps = [node for node in research_map.nodes if isinstance(node, GapNode)]
+        assert findings == []
+        assert len(gaps) == 1
+        assert "Verifier rejected unsupported finding" in gaps[0].reason
+        report = service.build_report(case_id)
+        assert report["summary"]["confirmed_findings"] == 0
+        assert report["summary"]["gaps"] == 1
+        events = service.manager.get_store(case_id).list_events(run_id=run.id)
+        assert any(
+            event.type.value == "gap_recorded" and event.actor.value == "system" for event in events
+        )
+
+
+def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.search_username",
+                "arguments": {"username": "demo"},
+            },
+            {"action": "finish", "summary": "Never reached."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=1, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        store = service.manager.get_store(case_id)
+        completed = next(
+            event
+            for event in store.list_events(run_id=run.id)
+            if event.type.value == "run_completed"
+        )
+        assert completed.payload["stop_reason"] == "max_steps"
+        assert len(store.list_evidence()) == 1

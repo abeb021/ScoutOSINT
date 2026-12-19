@@ -1,6 +1,6 @@
 # Scout AI / ScoutOSINT — Gap, Goals & Product Context
 
-> **Status:** Concept / pre-build — primary ICP and product form decided 2026-12-19  
+> **Status:** Concept + MVP local scaffold implemented 2026-12-19; product name/license still open  
 > **Last updated:** 2026-12-19  
 > **Working directory:** `/home/agent-nix/Programming/ScoutOSINT` (docs only; no code yet)  
 > **Working names:** Scout AI, ScoutOSINT — final name not decided  

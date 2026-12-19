@@ -5,8 +5,14 @@ description = "Open-source agentic harness for OSINT investigations (concept/MVP
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.115",
+    "httpx>=0.27",
     "pydantic>=2.9,<3",
+    "uvicorn>=0.30",
 ]
+
+[project.scripts]
+scout = "scout.cli:main"
 
 [dependency-groups]
 dev = [

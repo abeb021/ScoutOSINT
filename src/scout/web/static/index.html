@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="scout-token" content="__SCOUT_TOKEN__">
+  <title>Scout AI — Local OSINT Harness</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">S</div>
+      <div>
+        <div class="brand-name">SCOUT AI</div>
+        <div class="brand-sub">agentic OSINT harness</div>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <span class="badge badge-green">● LOCAL ONLY</span>
+      <span class="badge">NO TELEMETRY</span>
+      <span class="badge" id="provider-badge">provider: …</span>
+      <button class="btn btn-ghost btn-sm" id="open-config-btn">System</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="eyebrow">CASES</span>
+        <button class="btn btn-primary btn-sm" id="new-case-btn">+ New case</button>
+      </div>
+      <div id="case-list" class="case-list"></div>
+      <div class="sidebar-foot">
+        <div class="foot-line"><span class="dot dot-green"></span> Fully local</div>
+        <div class="foot-line muted">Case state, evidence &amp; runs never leave this machine.</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <section id="empty-state" class="empty-state">
+        <div class="empty-card">
+          <div class="eyebrow">START AN INVESTIGATION</div>
+          <h1>Evidence-first OSINT, under your control.</h1>
+          <p class="muted">
+            Create a local case, run a governed planner → executor → verifier → reporter loop over
+            MCP tools, inspect the research map and retained evidence, approve risky actions, and
+            export a source-linked report.
+          </p>
+          <div class="empty-points">
+            <span>Research map, not just chat</span>
+            <span>Content-addressed evidence</span>
+            <span>Policy gates &amp; approvals</span>
+            <span>Replayable event log</span>
+            <span>Starter benchmark</span>
+          </div>
+          <button class="btn btn-primary" id="empty-new-case-btn">Create your first case</button>
+        </div>
+      </section>
+
+      <section id="case-view" class="hidden">
+        <div class="case-header card">
+          <div class="case-title-row">
+            <div>
+              <div class="eyebrow" id="case-id">CASE</div>
+              <h1 id="case-title">—</h1>
+              <div class="case-meta" id="case-meta"></div>
+            </div>
+            <div class="case-actions">
+              <button class="btn btn-ghost btn-sm" id="refresh-btn">Refresh</button>
+              <button class="btn btn-ghost btn-sm" id="export-btn">Export bundle</button>
+            </div>
+          </div>
+          <div class="run-controls">
+            <label class="field-inline">
+              <span class="eyebrow">AUTONOMY</span>
+              <select id="run-mode">
+                <option value="restricted">restricted · approvals</option>
+                <option value="unrestricted">unrestricted · opt-in</option>
+              </select>
+            </label>
+            <label class="field-inline">
+              <span class="eyebrow">MAX STEPS</span>
+              <input id="run-max-steps" type="number" min="1" max="100" value="12">
+            </label>
+            <button class="btn btn-primary" id="start-run-btn">▶ Start run</button>
+            <span id="active-run-status" class="run-status-pill hidden"></span>
+          </div>
+        </div>
+
+        <nav class="tabs" id="tabs">
+          <button class="tab active" data-tab="map">Research map <span class="count" id="tab-count-map">0</span></button>
+          <button class="tab" data-tab="evidence">Evidence <span class="count" id="tab-count-evidence">0</span></button>
+          <button class="tab" data-tab="review">Approvals &amp; review <span class="count" id="tab-count-review">0</span></button>
+          <button class="tab" data-tab="runs">Runs &amp; replay <span class="count" id="tab-count-runs">0</span></button>
+          <button class="tab" data-tab="report">Report</button>
+          <button class="tab" data-tab="benchmark">Benchmark</button>
+        </nav>
+
+        <section id="tab-map" class="tab-panel card">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
+              <h2>Research map</h2>
+            </div>
+            <div class="muted small" id="map-stats">—</div>
+          </div>
+          <div id="map-board" class="map-board"></div>
+          <div class="split-grid">
+            <div>
+              <h3>Relationships</h3>
+              <div id="edge-list" class="edge-list"></div>
+            </div>
+            <div>
+              <h3>Case scope &amp; authorization</h3>
+              <div id="case-scope" class="scope-box"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-evidence" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">PROVENANCE STORE</div>
+              <h2>Evidence drawer</h2>
+            </div>
+            <div class="muted small">content-addressed · local blobs</div>
+          </div>
+          <div class="evidence-layout">
+            <div id="evidence-list" class="evidence-list"></div>
+            <div id="evidence-detail" class="evidence-detail">
+              <div class="muted">Select an evidence item to inspect raw snapshot and provenance.</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-review" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">HUMAN-IN-THE-LOOP</div>
+              <h2>Approvals &amp; review queue</h2>
+            </div>
+            <div class="muted small">Policy-gated actions and analyst decisions</div>
+          </div>
+          <div class="review-grid">
+            <div>
+              <h3>Pending approvals</h3>
+              <div id="approval-list" class="stack-list"></div>
+              <h3 class="mt">Resolved approvals</h3>
+              <div id="approval-history" class="stack-list"></div>
+            </div>
+            <div>
+              <h3>Findings needing review</h3>
+              <div id="review-findings" class="stack-list"></div>
+              <h3 class="mt">All findings</h3>
+              <div id="all-findings" class="stack-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-runs" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">REPLAYABLE EXECUTION</div>
+              <h2>Runs &amp; event replay</h2>
+            </div>
+            <div class="muted small">append-only · hash-chained events</div>
+          </div>
+          <div id="run-list" class="run-list"></div>
+          <div id="replay-panel" class="replay-panel hidden">
+            <div class="panel-head">
+              <div>
+                <div class="eyebrow">STEP-BY-STEP INSPECTION</div>
+                <h3 id="replay-title">Replay</h3>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="close-replay-btn">Close</button>
+            </div>
+            <div id="replay-summary" class="replay-summary"></div>
+            <div id="replay-steps" class="timeline"></div>
+          </div>
+        </section>
+
+        <section id="tab-report" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">SOURCE-LINKED OUTPUT</div>
+              <h2>Investigation report</h2>
+            </div>
+            <div class="row gap-sm">
+              <button class="btn btn-ghost btn-sm" id="refresh-report-btn">Refresh</button>
+              <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report event</button>
+              <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
+              <button class="btn btn-ghost btn-sm" data-download-report="markdown">Markdown</button>
+              <button class="btn btn-ghost btn-sm" data-download-report="html">HTML</button>
+            </div>
+          </div>
+          <div id="report-body"></div>
+        </section>
+
+        <section id="tab-benchmark" class="tab-panel card hidden">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">MEASURED QUALITY</div>
+              <h2>Starter benchmark</h2>
+            </div>
+            <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
+          </div>
+          <div id="benchmark-body"><div class="muted">Loading…</div></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal card" id="modal">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow" id="modal-eyebrow">NEW CASE</div>
+          <h2 id="modal-title">Create investigation case</h2>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="close-modal-btn">✕</button>
+      </div>
+      <div id="modal-content"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

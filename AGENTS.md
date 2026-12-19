@@ -5,7 +5,7 @@ Read this before proposing changes, running untrusted commands, or changing syst
 ## Project context (Scout AI / ScoutOSINT)
 
 - **Project root:** `/home/agent-nix/Programming/ScoutOSINT`
-- **Current state:** early M0 scaffold; docs + initial Python domain contracts (`src/scout/domain/`) and tests. Git repo with private GitHub origin (`abeb021/ScoutOSINT`).
+- **Current state:** MVP scaffold implemented: FastAPI local API + full web UI (`src/scout/web/static/`), SQLite event/blob store, policy engine, MCP gateway + synthetic fixture server, planner/verifier/reporter runtime, OpenAI-compatible + demo providers, person/username playbook, report exports, case export/import, starter benchmark, and tests. Git repo with private GitHub origin (`abeb021/ScoutOSINT`). Run `uv run scout serve` for the local app or see `README.md` for commands/config.
 - **Canonical intent:** read [`docs/gap-and-goals.md`](docs/gap-and-goals.md) before proposing architecture, features, positioning, or implementation.
 - **MVP plan:** [`docs/mvp-plan.md`](docs/mvp-plan.md).
 - **Harness engineering research/conclusions:** [`docs/harness-landscape.md`](docs/harness-landscape.md).

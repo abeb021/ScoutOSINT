@@ -1,9 +1,22 @@
 # Scout AI / ScoutOSINT — MVP Plan
 
-> **Status:** Draft plan  
+> **Status:** MVP scaffold implemented (M0–M3 local foundation)  
 > **Last updated:** 2026-12-19  
 > **Companion docs:** [`gap-and-goals.md`](./gap-and-goals.md), [`harness-landscape.md`](./harness-landscape.md), [`research.md`](./research.md)  
 > **Working names:** Scout AI, ScoutOSINT — final name not decided (D6)
+
+## Implementation status (2026-12-19)
+
+The current repository implements the MVP local vertical slice:
+
+- **M0:** Python package scaffold, Pydantic domain contracts + JSON Schema export, per-case SQLite store with hash-chained append-only event log/projections, content-addressed blob store, policy engine, OpenAI-compatible + Demo/Scripted provider adapters, synthetic fixture MCP server.
+- **M1:** Stdio MCP gateway + tool registry/manifests, planner → executor → verifier → reporter loop, internal case tools vs external MCP split, approval interrupts, restricted/unrestricted modes, budgets/context tracking, replay/diff, source-linked JSON/Markdown/HTML report exports, local FastAPI API with loopback binding + local token, thin CLI.
+- **M2:** Versioned declarative person/username playbook, starter benchmark with metrics, prompt-injection/verifier/policy/evidence tests, case bundle export/import.
+- **M3:** Self-contained local web UI (`src/scout/web/static/`) consuming the local API: case creation, research map, evidence drawer, approval/review queue, runs/replay, report viewer/downloads, benchmark results, system/config modal.
+
+Checks at time of writing: `uv run pytest` (46 passed), `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests` all clean.
+
+Still open/deferred: final product name (D6), license choice, real-world MCP server presets, OpenCode bridge/native provider adapters, executable plugin API, exposing Scout as an MCP server, TUI/desktop surfaces, and live-web benchmark tasks.
 
 This document turns the decided product intent into a buildable first MVP. It is a plan, not a locked specification; update it as implementation findings come in.
 
