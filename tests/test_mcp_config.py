@@ -65,6 +65,12 @@ def test_mcp_templates_and_server_test() -> None:
     assert len(result["tools"]) == 8
     assert any(tool["tool_class"] == "active" for tool in result["tools"])
 
+    dns_builtin = next(t for t in templates if t.id == "dns-auth-builtin").config
+    dns_result = check_server_config(dns_builtin)
+    assert dns_result["ok"] is True
+    assert len(dns_result["tools"]) == 10
+    assert all(tool["tool_class"] == "passive" for tool in dns_result["tools"])
+
     broken = MCPServerConfig(id="broken", command="definitely-not-a-real-command")
     failed = check_server_config(broken)
     assert failed["ok"] is False
