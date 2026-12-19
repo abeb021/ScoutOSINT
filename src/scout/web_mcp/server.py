@@ -1,0 +1,276 @@
+"""Public-web OSINT stdio MCP server (newline-delimited JSON-RPC 2.0).
+
+Exposes bounded public page fetching plus keyless/keyed search providers:
+web_search, fetch_public_page, wikipedia_search, wikipedia_summary,
+wikidata_search, wikidata_entity, github_user_search, github_user_profile.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from ..web_tools import (
+    WebFetcher,
+    github_user_profile,
+    github_user_search,
+    multi_search,
+    wikidata_entity,
+    wikidata_search,
+    wikipedia_search,
+    wikipedia_summary,
+)
+
+DEFAULT_MAX_RESULTS = 8
+MAX_RESULTS_CAP = 20
+
+PASSIVE_NETWORK_ANNOTATIONS: dict[str, Any] = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "openWorldHint": True,
+}
+
+_STR = {"type": "string", "minLength": 1}
+_MAX_RESULTS = {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS_CAP}
+_OBJECT_OUTPUT_SCHEMA: dict[str, Any] = {"type": "object"}
+
+
+def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "web_search",
+        "description": (
+            "Search public web sources (DuckDuckGo HTML, Wikipedia, Wikidata, or configured "
+            "keyed providers) and return normalized, deduplicated results with provider errors."
+        ),
+        "inputSchema": _schema(
+            {
+                "query": _STR,
+                "providers": {
+                    "type": "string",
+                    "description": "Optional comma-separated provider list",
+                },
+                "max_results": _MAX_RESULTS,
+            },
+            ["query"],
+        ),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "fetch_public_page",
+        "description": (
+            "Fetch a public http(s) page with private/internal address blocking, manual "
+            "redirect validation, size limits, and extracted title/description/text/links."
+        ),
+        "inputSchema": _schema({"url": _STR}, ["url"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "wikipedia_search",
+        "description": "Search Wikipedia articles and return titles, snippets, and page URLs.",
+        "inputSchema": _schema({"query": _STR, "max_results": _MAX_RESULTS}, ["query"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "wikipedia_summary",
+        "description": "Fetch a Wikipedia REST API page summary for a title.",
+        "inputSchema": _schema({"title": _STR}, ["title"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "wikidata_search",
+        "description": "Search Wikidata entities and return ids, labels, descriptions, and URLs.",
+        "inputSchema": _schema({"query": _STR, "max_results": _MAX_RESULTS}, ["query"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "wikidata_entity",
+        "description": "Fetch a Wikidata entity label, description, aliases, and claim count.",
+        "inputSchema": _schema({"entity_id": _STR}, ["entity_id"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "github_user_search",
+        "description": "Search public GitHub user accounts by username or query.",
+        "inputSchema": _schema(
+            {"username": _STR, "max_results": _MAX_RESULTS},
+            ["username"],
+        ),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "github_user_profile",
+        "description": "Fetch a public GitHub user profile by username.",
+        "inputSchema": _schema({"username": _STR}, ["username"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+]
+
+
+def _tool_result(payload: object, *, is_error: bool = False) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, sort_keys=True)}],
+        "isError": is_error,
+    }
+
+
+def _error_result(
+    message: str,
+    *,
+    provider_errors: list[Any] | None = None,
+) -> dict[str, Any]:
+    return _tool_result(
+        {"error": message, "provider_errors": provider_errors or []},
+        is_error=True,
+    )
+
+
+def _required_string(arguments: dict[str, Any], key: str) -> str:
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"missing or invalid required argument: {key}")
+    return value.strip()
+
+
+def _max_results_arg(arguments: dict[str, Any], default: int = DEFAULT_MAX_RESULTS) -> int:
+    raw = arguments.get("max_results", default)
+    if isinstance(raw, bool):
+        raise ValueError("max_results must be an integer")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_results must be an integer") from exc
+    if value < 1 or value > MAX_RESULTS_CAP:
+        raise ValueError(f"max_results must be between 1 and {MAX_RESULTS_CAP}")
+    return value
+
+
+def _providers_arg(arguments: dict[str, Any]) -> str | list[str] | None:
+    raw = arguments.get("providers")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return stripped or None
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    raise ValueError("providers must be a comma-separated string")
+
+
+def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if name == "web_search":
+            query = _required_string(arguments, "query")
+            providers = _providers_arg(arguments)
+            max_results = _max_results_arg(arguments)
+            payload: Any = multi_search(
+                query,
+                providers=providers,
+                max_results=max_results,
+            )
+            return _tool_result(payload)
+        if name == "fetch_public_page":
+            url = _required_string(arguments, "url")
+            return _tool_result(WebFetcher().fetch(url))
+        if name == "wikipedia_search":
+            query = _required_string(arguments, "query")
+            max_results = _max_results_arg(arguments)
+            return _tool_result(wikipedia_search(query, max_results=max_results))
+        if name == "wikipedia_summary":
+            title = _required_string(arguments, "title")
+            return _tool_result(wikipedia_summary(title))
+        if name == "wikidata_search":
+            query = _required_string(arguments, "query")
+            max_results = _max_results_arg(arguments)
+            return _tool_result(wikidata_search(query, max_results=max_results))
+        if name == "wikidata_entity":
+            entity_id = _required_string(arguments, "entity_id")
+            return _tool_result(wikidata_entity(entity_id))
+        if name == "github_user_search":
+            username = _required_string(arguments, "username")
+            max_results = _max_results_arg(arguments, default=5)
+            return _tool_result(github_user_search(username, max_results=max_results))
+        if name == "github_user_profile":
+            username = _required_string(arguments, "username")
+            return _tool_result(github_user_profile(username))
+        return _error_result(f"unknown tool: {name}")
+    except Exception as exc:
+        provider_errors_raw: Any = getattr(exc, "provider_errors", [])
+        provider_errors: list[Any] = (
+            provider_errors_raw if isinstance(provider_errors_raw, list) else []
+        )
+        return _error_result(str(exc) or exc.__class__.__name__, provider_errors=provider_errors)
+
+
+def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
+    method = message.get("method")
+    request_id = message.get("id")
+    if method in {"notifications/initialized", "notifications/cancelled"}:
+        return None
+    if method == "initialize":
+        params = message.get("params") or {}
+        result: Any = {
+            "protocolVersion": params.get("protocolVersion", "2024-11-05"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "scout-web-mcp", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name = str(params.get("name", ""))
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        result = _call_tool(name, arguments)
+    else:
+        if request_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": f"method not found: {method}"},
+        }
+    if request_id is None:
+        return None
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def main() -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        response = handle_message(message)
+        if response is not None:
+            sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
