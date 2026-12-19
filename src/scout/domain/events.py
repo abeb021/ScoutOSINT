@@ -25,6 +25,7 @@ class EventType(StrEnum):
     NODE_ADDED = "node_added"
     NODE_UPDATED = "node_updated"
     EDGE_ADDED = "edge_added"
+    EDGE_UPDATED = "edge_updated"
     TOOL_CALL_REQUESTED = "tool_call_requested"
     APPROVAL_REQUESTED = "approval_requested"
     APPROVAL_RESOLVED = "approval_resolved"

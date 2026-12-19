@@ -17,14 +17,21 @@ from ..domain.base import Actor, new_id, utc_now
 from ..domain.case import CaseRecord
 from ..domain.events import EventType
 from ..domain.policy import AutonomyMode, ToolPolicyRule
-from ..domain.research_map import FindingNode, FindingStatus, ResearchMap
+from ..domain.research_map import (
+    EdgeKind,
+    FindingNode,
+    FindingStatus,
+    ResearchEdge,
+    ResearchMap,
+    SameAsStatus,
+)
 from ..observability import LocalDiagnostics
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
 from ..providers.factory import provider_from_env
 from ..store.case_store import SCHEMA_VERSION, StoreManager
-from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
+from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..team import TeamManager
 from ..tools.gateway import (
     MCPGateway,
@@ -211,6 +218,7 @@ class ScoutService:
         playbook: str = "person_username",
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
+        budget: RunBudget | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         load_playbook(playbook)
@@ -221,6 +229,7 @@ class ScoutService:
             mode=mode,
             status=RunStatus.RUNNING,
             max_steps=max_steps,
+            budget=budget or RunBudget(),
             rules=rules or [],
             provider_name=self.provider.name,
             model_name=self.provider.model,
@@ -236,6 +245,7 @@ class ScoutService:
         playbook: str = "person_username",
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
+        budget: RunBudget | None = None,
         background: bool = False,
     ) -> RunRecord:
         run = self.create_run_record(
@@ -244,6 +254,7 @@ class ScoutService:
             playbook=playbook,
             max_steps=max_steps,
             rules=rules,
+            budget=budget,
         )
         self.diagnostics.log(
             "info",
@@ -528,6 +539,7 @@ class ScoutService:
         mode: AutonomyMode | None = None,
         playbook: str | None = None,
         max_steps: int | None = None,
+        budget: RunBudget | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         parent = self.get_run(case_id, parent_run_id)
@@ -540,6 +552,7 @@ class ScoutService:
             mode=mode or parent.mode,
             status=RunStatus.PAUSED,
             max_steps=max_steps or parent.max_steps,
+            budget=budget or parent.budget,
             rules=parent.rules,
             parent_run_id=parent.id,
             branch_id=branch_id,
@@ -764,6 +777,66 @@ class ScoutService:
         }
 
     # ------------------------------------------------------------------ report
+
+    def decide_edge(
+        self,
+        case_id: str,
+        edge_id: str,
+        *,
+        decision: str,
+        note: str | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        edge = next((item for item in research_map.edges if item.id == edge_id), None)
+        if edge is None:
+            raise KeyError(f"edge not found: {edge_id}")
+        if edge.kind is not EdgeKind.SAME_AS:
+            raise ValueError("only same_as identity edges support analyst decisions")
+        status_by_decision = {
+            "confirm": SameAsStatus.CONFIRMED,
+            "reject": SameAsStatus.REJECTED,
+            "needs_review": SameAsStatus.CANDIDATE,
+            "candidate": SameAsStatus.CANDIDATE,
+        }
+        if decision not in status_by_decision:
+            raise ValueError(f"unknown edge decision: {decision}")
+        new_status = status_by_decision[decision]
+        updated = ResearchEdge.model_validate(
+            {
+                **edge.model_dump(mode="json"),
+                "same_as_status": new_status.value,
+                "note": note if note is not None else edge.note,
+            }
+        )
+        store.append_event(
+            EventType.EDGE_UPDATED,
+            Actor.ANALYST,
+            {"edge": updated.model_dump(mode="json")},
+        )
+        store.append_event(
+            EventType.ANALYST_DECISION,
+            Actor.ANALYST,
+            {
+                "edge_id": updated.id,
+                "decision": decision,
+                "status": new_status.value,
+                "note": note,
+                "operator": operator or "analyst",
+            },
+        )
+        self.diagnostics.log(
+            "info",
+            "identity_edge_decision",
+            case_id=case_id,
+            edge_id=updated.id,
+            decision=decision,
+        )
+        return {
+            "edge": updated.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
 
     def build_report(
         self,

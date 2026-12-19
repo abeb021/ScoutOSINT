@@ -20,6 +20,7 @@ from .models import (
     ApprovalResolveRequest,
     CaseCreateRequest,
     DecisionRequest,
+    EdgeDecisionRequest,
     ForkRunRequest,
     RunCreateRequest,
     SteerRequest,
@@ -304,6 +305,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             playbook=body.playbook,
             max_steps=body.max_steps,
             rules=body.rules,
+            budget=body.budget,
             background=True,
         )
         return run.model_dump(mode="json")
@@ -379,6 +381,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 mode=body.mode,
                 playbook=body.playbook,
                 max_steps=body.max_steps,
+                budget=body.budget,
             )
             .model_dump(mode="json")
         )
@@ -454,6 +457,21 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         return current_service(request).decide_finding(
             case_id,
             body.finding_id,
+            decision=body.decision,
+            note=body.note,
+            operator=actor.id,
+        )
+
+    @app.post("/api/cases/{case_id}/edge-decisions")
+    def decide_edge(
+        case_id: str,
+        body: EdgeDecisionRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).decide_edge(
+            case_id,
+            body.edge_id,
             decision=body.decision,
             note=body.note,
             operator=actor.id,

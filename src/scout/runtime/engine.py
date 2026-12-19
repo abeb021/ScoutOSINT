@@ -13,17 +13,22 @@ from ..domain.events import EventType
 from ..domain.evidence import EvidenceRecord
 from ..domain.policy import AutonomyMode, PolicyDecisionType
 from ..domain.research_map import (
+    EdgeKind,
+    EntityNode,
+    EntityType,
     EvidenceNode,
     FindingNode,
     FindingStatus,
     GapNode,
     HypothesisNode,
+    ResearchEdge,
+    SameAsStatus,
 )
 from ..domain.tools import ToolManifest
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider, ProviderError
 from ..store.case_store import CaseStore
-from ..store.models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
+from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..tools.gateway import MCPGateway, ToolGatewayError, ToolNotFoundError
 from .playbooks import PlaybookDefinition, load_playbook
 from .prompts import build_planner_messages, parse_action
@@ -229,6 +234,10 @@ class RunEngine:
                     self._handle_add_hypothesis(run, action, observations)
                 elif action_name == "record_gap":
                     self._handle_record_gap(run, action, observations)
+                elif action_name == "add_entity":
+                    self._handle_add_entity(run, action, observations)
+                elif action_name == "propose_same_as":
+                    self._handle_propose_same_as(run, action, observations)
                 elif action_name == "finish":
                     summary = str(action.get("summary") or "Investigation finished.")
                     return self._finish(
@@ -295,7 +304,7 @@ class RunEngine:
             },
             run_id=run.id,
         )
-        budget_exceeded = self._budget_exceeded(usage)
+        budget_exceeded = self._budget_exceeded(usage, run.budget)
         decision = self.policy.evaluate(
             manifest,
             run.mode,
@@ -610,6 +619,21 @@ class RunEngine:
             },
             run_id=run.id,
         )
+        for evidence_id in evidence_ids:
+            edge = ResearchEdge(
+                id=new_id("edge"),
+                case_id=self.case.id,
+                created_by=Actor.AGENT,
+                kind=EdgeKind.SUPPORTS,
+                source_id=evidence_id,
+                target_id=finding.id,
+            )
+            self.store.append_event(
+                EventType.EDGE_ADDED,
+                Actor.AGENT,
+                {"edge": edge.model_dump(mode="json")},
+                run_id=run.id,
+            )
         if status is FindingStatus.CONFIRMED:
             self.store.append_event(
                 EventType.FINDING_CONFIRMED,
@@ -727,6 +751,144 @@ class RunEngine:
                 "tool_name": "record_gap",
                 "evidence_id": None,
                 "result_text": f"Gap {gap.id} recorded.",
+                "status": "ok",
+            }
+        )
+
+    def _handle_add_entity(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        name = str(action.get("name") or "").strip()
+        raw_type = str(action.get("entity_type") or "other").strip().lower()
+        try:
+            entity_type = EntityType(raw_type)
+        except ValueError:
+            observations.append(
+                {
+                    "tool_id": "internal.add_entity",
+                    "tool_name": "add_entity",
+                    "evidence_id": None,
+                    "result_text": f"Unsupported entity_type: {raw_type}",
+                    "status": "error",
+                }
+            )
+            return
+        if not name:
+            observations.append(
+                {
+                    "tool_id": "internal.add_entity",
+                    "tool_name": "add_entity",
+                    "evidence_id": None,
+                    "result_text": "Rejected entity with empty name.",
+                    "status": "error",
+                }
+            )
+            return
+        raw_identifiers = action.get("identifiers")
+        identifiers = (
+            [str(item) for item in raw_identifiers if str(item).strip()]
+            if isinstance(raw_identifiers, list)
+            else []
+        )
+        raw_attributes = action.get("attributes")
+        attributes: dict[str, Any] = (
+            dict(raw_attributes) if isinstance(raw_attributes, dict) else {}
+        )
+        try:
+            entity = EntityNode(
+                id=new_id("ent"),
+                case_id=self.case.id,
+                created_by=Actor.AGENT,
+                kind="entity",
+                entity_type=entity_type,
+                name=name,
+                identifiers=identifiers,
+                attributes=attributes,
+                notes=str(action.get("notes") or "") or None,
+            )
+        except Exception as exc:
+            observations.append(
+                {
+                    "tool_id": "internal.add_entity",
+                    "tool_name": "add_entity",
+                    "evidence_id": None,
+                    "result_text": f"Rejected entity: {exc}",
+                    "status": "error",
+                }
+            )
+            return
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": entity.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        observations.append(
+            {
+                "tool_id": "internal.add_entity",
+                "tool_name": "add_entity",
+                "evidence_id": None,
+                "result_text": f"Entity {entity.id} recorded ({entity.name}).",
+                "status": "ok",
+            }
+        )
+
+    def _handle_propose_same_as(
+        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+    ) -> None:
+        source_id = str(action.get("source_id") or "").strip()
+        target_id = str(action.get("target_id") or "").strip()
+        rationale = str(action.get("rationale") or "").strip()
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        source = nodes_by_id.get(source_id)
+        target = nodes_by_id.get(target_id)
+        if not isinstance(source, EntityNode) or not isinstance(target, EntityNode):
+            observations.append(
+                {
+                    "tool_id": "internal.propose_same_as",
+                    "tool_name": "propose_same_as",
+                    "evidence_id": None,
+                    "result_text": "same_as requires two existing entity node ids.",
+                    "status": "error",
+                }
+            )
+            return
+        if source_id == target_id:
+            observations.append(
+                {
+                    "tool_id": "internal.propose_same_as",
+                    "tool_name": "propose_same_as",
+                    "evidence_id": None,
+                    "result_text": "Cannot link an entity to itself.",
+                    "status": "error",
+                }
+            )
+            return
+        edge = ResearchEdge(
+            id=new_id("edge"),
+            case_id=self.case.id,
+            created_by=Actor.AGENT,
+            kind=EdgeKind.SAME_AS,
+            source_id=source_id,
+            target_id=target_id,
+            note=rationale or None,
+            same_as_status=SameAsStatus.CANDIDATE,
+        )
+        self.store.append_event(
+            EventType.EDGE_ADDED,
+            Actor.AGENT,
+            {"edge": edge.model_dump(mode="json")},
+            run_id=run.id,
+        )
+        observations.append(
+            {
+                "tool_id": "internal.propose_same_as",
+                "tool_name": "propose_same_as",
+                "evidence_id": None,
+                "result_text": (
+                    f"Candidate same_as edge {edge.id} recorded; requires analyst review."
+                ),
                 "status": "ok",
             }
         )
@@ -917,11 +1079,11 @@ class RunEngine:
         }
 
     @staticmethod
-    def _budget_exceeded(usage: dict[str, Any]) -> bool:
+    def _budget_exceeded(usage: dict[str, Any], budget: RunBudget) -> bool:
         tokens = int(usage.get("input_tokens", 0)) + int(usage.get("output_tokens", 0))
         return (
-            int(usage.get("tool_calls", 0)) >= MAX_TOOL_CALLS
-            or tokens >= MAX_TOKENS
-            or float(usage.get("cost_usd", 0.0)) >= MAX_COST_USD
-            or float(usage.get("elapsed_seconds", 0.0)) >= MAX_SECONDS
+            int(usage.get("tool_calls", 0)) >= budget.max_tool_calls
+            or tokens >= budget.max_tokens
+            or float(usage.get("cost_usd", 0.0)) >= budget.max_cost_usd
+            or float(usage.get("elapsed_seconds", 0.0)) >= budget.max_seconds
         )

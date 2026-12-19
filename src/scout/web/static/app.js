@@ -524,6 +524,51 @@ function renderReview() {
     ? findings.map((node) => findingCard(node, false)).join("")
     : `<div class="empty-note">No findings yet.</div>`;
   bindFindingButtons(allBox);
+
+  const edges = (state.map?.edges || []).filter((edge) => edge.kind === "same_as");
+  const edgesBox = document.getElementById("identity-edges");
+  if (!edges.length) {
+    edgesBox.innerHTML = `<div class="empty-note">No same_as identity candidate edges yet.</div>`;
+  } else {
+    edgesBox.innerHTML = edges.map((edge) => {
+      const statusClass = edge.same_as_status === "confirmed" ? "pass" : (edge.same_as_status === "rejected" ? "fail" : "status-awaiting_approval");
+      return `
+        <div class="item-card">
+          <div class="row wrap gap-sm">
+            <span class="pill ${statusClass}">same_as · ${esc(edge.same_as_status || "candidate")}</span>
+            <span class="item-card-title">${esc(edge.source_id)} → ${esc(edge.target_id)}</span>
+          </div>
+          <div class="item-card-meta">${esc(edge.id)}${edge.note ? ` · ${esc(edge.note)}` : ""}</div>
+          <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…">
+          <div class="item-card-actions">
+            <button class="btn btn-green btn-sm" data-edge-decision="confirm" data-edge="${esc(edge.id)}">Confirm match</button>
+            <button class="btn btn-danger btn-sm" data-edge-decision="reject" data-edge="${esc(edge.id)}">Reject</button>
+            <button class="btn btn-ghost btn-sm" data-edge-decision="needs_review" data-edge="${esc(edge.id)}">Needs review</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    edgesBox.querySelectorAll("[data-edge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const noteInput = document.getElementById(`edge-note-${btn.dataset.edge}`);
+        decideEdge(btn.dataset.edge, btn.dataset.edgeDecision, noteInput ? noteInput.value.trim() : "");
+      });
+    });
+  }
+}
+
+async function decideEdge(edgeId, decision, note) {
+  try {
+    await api(`/api/cases/${state.activeCaseId}/edge-decisions`, {
+      method: "POST",
+      body: { edge_id: edgeId, decision, note: note || null },
+    });
+    toast(`Identity edge decision recorded: ${decision}`);
+    await refreshCaseData(false);
+    if (state.activeTab === "report") await loadReport(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function findingCard(node, withActions) {

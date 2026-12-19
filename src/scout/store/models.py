@@ -19,6 +19,13 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class RunBudget(ScoutModel):
+    max_tool_calls: int = Field(default=12, ge=1)
+    max_tokens: int = Field(default=120_000, ge=1)
+    max_cost_usd: float = Field(default=5.0, ge=0.0)
+    max_seconds: float = Field(default=300.0, ge=0.0)
+
+
 class RunRecord(ScoutModel):
     id: NonEmptyStr
     case_id: NonEmptyStr
@@ -26,6 +33,7 @@ class RunRecord(ScoutModel):
     mode: AutonomyMode = AutonomyMode.RESTRICTED
     status: RunStatus = RunStatus.RUNNING
     max_steps: int = Field(default=12, ge=1, le=100)
+    budget: RunBudget = Field(default_factory=RunBudget)
     rules: list[ToolPolicyRule] = Field(default_factory=list)
     checkpoint: dict[str, JsonValue] = Field(default_factory=dict)
     parent_run_id: NonEmptyStr | None = None

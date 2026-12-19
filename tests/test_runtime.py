@@ -8,13 +8,22 @@ from uuid import uuid4
 
 import pytest
 
+from scout.domain.base import Actor
+from scout.domain.events import EventType
 from scout.domain.policy import AutonomyMode
-from scout.domain.research_map import FindingNode, FindingStatus, GapNode
+from scout.domain.research_map import (
+    EdgeKind,
+    EntityNode,
+    EntityType,
+    FindingNode,
+    FindingStatus,
+    GapNode,
+)
 from scout.providers.base import LLMProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
-from scout.store.models import ApprovalStatus, RunStatus
+from scout.store.models import ApprovalStatus, RunBudget, RunStatus
 
 
 @contextmanager
@@ -60,6 +69,12 @@ def test_restricted_demo_run_needs_review_then_analyst_confirms(tmp_path: Path) 
         assert len(findings) == 1
         assert findings[0].status is FindingStatus.NEEDS_REVIEW
         assert len(findings[0].evidence_ids) == 2
+        support_edges = [
+            edge
+            for edge in research_map.edges
+            if edge.kind is EdgeKind.SUPPORTS and edge.target_id == findings[0].id
+        ]
+        assert {edge.source_id for edge in support_edges} == set(findings[0].evidence_ids)
 
         evidence = store.list_evidence()
         assert len(evidence) == 2
@@ -373,6 +388,124 @@ def test_branch_fork_isolates_map_and_merge_copies_new_nodes(tmp_path: Path) -> 
         assert any(event.type.value == "branch_merged" for event in store.list_events())
         with pytest.raises(ValueError, match="not a branch"):
             service.merge_run(case_id, main_run.id)
+
+
+def test_add_entity_action_creates_entity_node(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "add_entity",
+                "entity_type": "username",
+                "name": "@demo",
+                "identifiers": ["@demo"],
+                "notes": "Seed selector",
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        entities = [node for node in service.get_map(case_id).nodes if isinstance(node, EntityNode)]
+        assert len(entities) == 1
+        assert entities[0].name == "@demo"
+        assert entities[0].entity_type is EntityType.USERNAME
+        assert entities[0].identifiers == ["@demo"]
+
+
+def test_identity_same_as_edge_created_and_decided(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "propose_same_as",
+                "source_id": "ent_a",
+                "target_id": "ent_b",
+                "rationale": "Matching avatar and bio",
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        store = service.manager.get_store(case_id)
+        for entity_id, name in [("ent_a", "@demo"), ("ent_b", "Demo Person")]:
+            entity = EntityNode(
+                id=entity_id,
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="entity",
+                entity_type=EntityType.USERNAME,
+                name=name,
+            )
+            store.append_event(
+                EventType.NODE_ADDED,
+                Actor.ANALYST,
+                {"node": entity.model_dump(mode="json")},
+            )
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        same_as_edges = [edge for edge in research_map.edges if edge.kind is EdgeKind.SAME_AS]
+        assert len(same_as_edges) == 1
+        edge = same_as_edges[0]
+        assert edge.same_as_status is not None
+        assert edge.same_as_status.value == "candidate"
+
+        decision = service.decide_edge(
+            case_id, edge.id, decision="confirm", note="Analyst confirmed identity"
+        )
+        assert decision["edge"]["same_as_status"] == "confirmed"
+        assert decision["edge"]["note"] == "Analyst confirmed identity"
+        updated_map = service.get_map(case_id)
+        updated_edge = next(item for item in updated_map.edges if item.id == edge.id)
+        assert updated_edge.same_as_status is not None
+        assert updated_edge.same_as_status.value == "confirmed"
+        report = service.build_report(case_id)
+        assert report["summary"]["identity_candidates"] == 1
+        assert report["identity_candidates"][0]["status"] == "confirmed"
+
+        with pytest.raises(KeyError):
+            service.decide_edge(case_id, "edge_missing", decision="confirm")
+
+
+def test_run_budget_max_tool_calls_denies_excess_call(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.search_username",
+                "arguments": {"username": "demo"},
+            },
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.search_username",
+                "arguments": {"username": "demo"},
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            max_steps=8,
+            budget=RunBudget(max_tool_calls=1),
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        assert run.budget.max_tool_calls == 1
+        store = service.manager.get_store(case_id)
+        assert len(store.list_evidence()) == 1
+        events = store.list_events(run_id=run.id)
+        denied = [event for event in events if event.type is EventType.TOOL_CALL_DENIED]
+        assert len(denied) == 1
+        assert denied[0].payload["decision"] == "budget_exceeded"
 
 
 def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:

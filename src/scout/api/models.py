@@ -8,6 +8,7 @@ from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
+from ..store.models import RunBudget
 from ..team import Role
 
 
@@ -24,6 +25,7 @@ class RunCreateRequest(ScoutModel):
     playbook: NonEmptyStr = "person_username"
     max_steps: int = Field(default=12, ge=1, le=100)
     rules: list[ToolPolicyRule] = Field(default_factory=list)
+    budget: RunBudget | None = None
 
 
 class ApprovalResolveRequest(ScoutModel):
@@ -54,3 +56,10 @@ class ForkRunRequest(ScoutModel):
     mode: AutonomyMode | None = None
     playbook: NonEmptyStr | None = None
     max_steps: int | None = Field(default=None, ge=1, le=100)
+    budget: RunBudget | None = None
+
+
+class EdgeDecisionRequest(ScoutModel):
+    edge_id: NonEmptyStr
+    decision: Literal["confirm", "reject", "needs_review"]
+    note: str | None = None

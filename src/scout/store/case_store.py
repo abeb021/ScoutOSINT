@@ -328,7 +328,7 @@ class CaseStore:
                     raise ValueError(f"event {event.id} missing node payload")
                 node = _NODE_ADAPTER.validate_python(raw_node)
                 nodes[node.id] = node
-            elif event.type is EventType.EDGE_ADDED:
+            elif event.type in {EventType.EDGE_ADDED, EventType.EDGE_UPDATED}:
                 raw_edge = event.payload.get("edge")
                 if not isinstance(raw_edge, dict):
                     raise ValueError(f"event {event.id} missing edge payload")

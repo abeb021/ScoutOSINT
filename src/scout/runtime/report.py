@@ -9,6 +9,7 @@ from ..domain.base import new_id, utc_now
 from ..domain.evidence import EvidenceRecord
 from ..domain.research_map import (
     ContradictionNode,
+    EdgeKind,
     EntityNode,
     FindingNode,
     FindingStatus,
@@ -103,6 +104,17 @@ class ReportBuilder:
             for n in research_map.nodes
             if isinstance(n, GapNode)
         ]
+        identity_candidates = [
+            {
+                "id": edge.id,
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "status": edge.same_as_status.value if edge.same_as_status else None,
+                "note": edge.note,
+            }
+            for edge in research_map.edges
+            if edge.kind is EdgeKind.SAME_AS
+        ]
 
         source_appendix = [
             self._evidence_summary(record)
@@ -135,6 +147,7 @@ class ReportBuilder:
                 "evidence_items": len(source_appendix),
                 "events": len(event_log),
                 "runs": len(runs),
+                "identity_candidates": len(identity_candidates),
             },
             "confirmed_findings": confirmed,
             "findings_needing_review": needs_review,
@@ -145,6 +158,7 @@ class ReportBuilder:
             "entities": entities,
             "contradictions": contradictions,
             "gaps": gaps,
+            "identity_candidates": identity_candidates,
             "source_appendix": source_appendix,
             "runs": runs,
             "event_log": event_log,
@@ -221,6 +235,14 @@ class ReportBuilder:
             lines += ["## Contradictions", ""]
             for item in report["contradictions"]:
                 lines.append(f"- {item['description']}")
+            lines.append("")
+        if report.get("identity_candidates"):
+            lines += ["## Identity match candidates", ""]
+            for edge in report["identity_candidates"]:
+                lines.append(
+                    f"- `{edge['source_id']}` same_as `{edge['target_id']}` "
+                    f"({edge['status']}) — {edge.get('note') or 'no note'}"
+                )
             lines.append("")
 
         lines += ["## Source appendix", ""]
