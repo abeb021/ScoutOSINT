@@ -1,86 +1,239 @@
-/* Artifacts pane */
+/* Artifacts pane — secondary flat surface that only appears when populated */
 .artifacts-pane {
   display: flex;
   flex-direction: column;
   min-width: 0;
   height: 100%;
   min-height: 0;
+  background: transparent;
+  border-left: 1px solid var(--border);
+  padding-left: 14px;
 }
+
 .artifacts-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  padding: 2px 2px 10px;
+  padding: 0 2px 8px;
   flex-shrink: 0;
 }
-.artifacts-head h2 { font-size: 16px; margin-top: 3px; }
+.artifacts-head h2 {
+  font-size: 15px;
+  line-height: 1.2;
+  margin: 1px 0 0;
+  color: var(--text);
+}
+.artifacts-head .eyebrow {
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  color: var(--faint);
+}
+.artifacts-head .muted.small {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* Tabs: quiet single-row scroll, no bright active blocks */
 .artifacts-pane .tabs {
+  display: flex;
   flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 0 0 5px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
   overflow-x: auto;
   overflow-y: hidden;
-  margin: 0 0 12px;
-  padding: 4px;
   flex-shrink: 0;
   scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
 }
 .artifacts-pane .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
   flex-shrink: 0;
-  padding: 7px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 8px;
   font-size: 11.5px;
-  gap: 5px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--muted);
+  box-shadow: none;
+  transition: background 0.14s ease, color 0.14s ease;
 }
-.artifacts-pane .tab > span[aria-hidden="true"] { font-size: 11px; opacity: 0.8; }
+.artifacts-pane .tab:hover {
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  color: var(--text);
+}
+.artifacts-pane .tab.active {
+  background: var(--surface-2);
+  color: color-mix(in srgb, var(--accent) 62%, var(--text));
+}
+.artifacts-pane .tab > span[aria-hidden="true"] {
+  font-size: 10.5px;
+  opacity: 0.7;
+}
+.artifacts-pane .tab .count {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 9px;
+  color: var(--faint);
+}
+.artifacts-pane .tab.active .count {
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+}
+
+/* Quiet secondary tabs (used for secondary artifacts / more menu) */
+.tab-secondary,
+.artifacts-pane .tab.tab-secondary,
+.artifact-more-menu .tab.tab-secondary {
+  color: var(--faint);
+  font-weight: 500;
+}
+.tab-secondary:hover,
+.artifacts-pane .tab.tab-secondary:hover,
+.artifact-more-menu .tab.tab-secondary:hover {
+  color: var(--muted);
+}
+.artifacts-pane .tab.tab-secondary.active,
+.artifact-more-menu .tab.tab-secondary.active {
+  color: color-mix(in srgb, var(--accent) 62%, var(--text));
+  font-weight: 550;
+}
+
+/* Compact overflow menu for Benchmark / Team */
+.artifacts-more {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+.artifact-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.artifact-more-btn:hover,
+.artifact-more-btn[aria-expanded="true"],
+.artifact-more-btn.open {
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  color: var(--text);
+}
+.artifact-more-btn:focus-visible {
+  outline: none;
+  border-color: var(--border-strong);
+}
+.artifact-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+}
+.artifact-more-menu .tab,
+.artifact-more-menu .artifact-more-item {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 8px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+  cursor: pointer;
+}
+.artifact-more-menu .tab:hover,
+.artifact-more-menu .artifact-more-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.artifact-more-menu .tab.active,
+.artifact-more-menu .artifact-more-item.active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-3));
+  color: color-mix(in srgb, var(--accent) 62%, var(--text));
+}
+
 .artifacts-body {
   flex: 1;
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 4px;
+  padding-right: 2px;
+  scrollbar-width: thin;
 }
+
+/* Flat tab panels inside the secondary pane */
 .artifacts-body .tab-panel.card {
-  padding: 18px;
-  border-radius: 12px;
+  padding: 2px 2px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   min-width: 0;
 }
-.artifacts-body .panel-head { margin-bottom: 14px; }
+.artifacts-body .panel-head {
+  margin-bottom: 11px;
+  gap: 8px 12px;
+  align-items: flex-start;
+}
+.artifacts-body .panel-head h2 {
+  font-size: 16px;
+  line-height: 1.25;
+  margin-top: 2px;
+  color: var(--text);
+}
+.artifacts-body .panel-head .eyebrow {
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  color: var(--faint);
+}
+.artifacts-body .panel-head .eyebrow.accent {
+  color: color-mix(in srgb, var(--accent) 55%, var(--muted));
+}
+.artifacts-body .panel-head .hint {
+  max-width: 680px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
 .artifacts-body .dossier-panel { overflow: hidden; }
 .artifacts-body .evidence-list { max-height: 58vh; }
 .artifacts-body .timeline { max-height: 48vh; }
 .artifacts-body .map-timeline-list { max-height: 52vh; }
-
-/* Responsive chat layout */
-@media (max-width: 1100px) {
-  .session-workspace {
-    grid-template-columns: 1fr;
-    height: auto;
-    min-height: 0;
-    align-items: stretch;
-  }
-  .chat-pane {
-    height: min(72vh, 720px);
-    min-height: 480px;
-  }
-  .artifacts-pane { height: auto; }
-  .artifacts-body { overflow: visible; padding-right: 0; }
-  .artifacts-pane .tabs { flex-wrap: nowrap; overflow-x: auto; }
-  .artifacts-body .evidence-list,
-  .artifacts-body .timeline,
-  .artifacts-body .map-timeline-list { max-height: none; }
-}
-
-@media (max-width: 640px) {
-  .empty-starters, .chat-starters-grid { grid-template-columns: 1fr; }
-  .chat-hero { padding: 24px 18px 22px; }
-  .chat-composer-hint { flex-direction: column; gap: 2px; }
-  .chat-bubble { max-width: 92%; }
-  .chat-activity-wrap, .chat-approval-wrap, .chat-starters { margin-left: 0; max-width: 100%; }
-  .chat-msg-stack { max-width: calc(100% - 36px); }
-  .composer-select { max-width: 128px; }
-  .chat-pane { padding: 12px 10px 10px; }
-  .artifacts-body .tab-panel.card { padding: 13px; }
-}
