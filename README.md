@@ -38,14 +38,14 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
 - **Run lifecycle:** pause, cancel, resume, steering notes, context-compaction summaries, event cursor pagination, replay, and run diff.
 - **Parallel run branches:** fork a run into an isolated branch snapshot, run it independently, inspect branch map/report, and merge new/updated nodes and edges back into the main map.
 - **Identity workflow:** entity nodes, candidate `same_as` edges, analyst confirm/reject decisions, identity candidates in reports, plus candidate **suggestions** with transparent score/confidence/reasons from the built-in heuristic matcher or optional OpenAI-compatible embeddings adapter (`SCOUT_IDENTITY_MATCHER=embedding`); side-by-side entity review in the web UI.
-- **MCP gateway:** stdio JSON-RPC client with tool registry/manifests, output JSON Schema validation (`jsonschema`), timeouts, output caps, per-tool rate-limit enforcement, failure circuit breakers, env scrubbing, optional `bubblewrap`/Docker sandbox launch modes, response-caching wrapper, and built-in synthetic fixture, public-web and passive DNS/email-auth/WHOIS servers. Configurable through the topbar **MCP** manager UI, API, `scout connect`, or `<data_dir>/mcp_servers.json`; the MCP manager also offers installable templates (built-in web/DNS plus user-supplied search/DNS/internal examples) without bundling proprietary data.
+- **MCP gateway:** stdio JSON-RPC client with tool registry/manifests, output JSON Schema validation (`jsonschema`), timeouts, output caps, per-tool rate-limit enforcement, failure circuit breakers, env scrubbing, optional `bubblewrap`/Docker sandbox launch modes, response-caching wrapper, and built-in public-web and passive DNS/email-auth/WHOIS servers. Configurable through the topbar **MCP** manager UI, API, `scout connect`, or `<data_dir>/mcp_servers.json`; the MCP manager also offers installable templates (built-in web/DNS plus user-supplied search/DNS/internal examples) without bundling proprietary data.
 - **MCP preflight:** `scout doctor` validates data dir, SQLite, provider, redaction, MCP servers/sandbox availability, cases integrity; `scout connect --list/--test/--file/--templates` manages MCP configs.
 - **Scout MCP server:** expose Scout itself to other MCP clients (`scout mcp-server` / `python -m scout.mcp_server.server`).
 - **LLM providers:** capability-aware adapter interface with:
   - OpenAI-compatible adapter (DeepSeek API, OpenRouter, Ollama, vLLM, etc. via env), including JSON Schema structured outputs with automatic fallback
   - Native Anthropic Messages API adapter with forced tool calling (`emit_planner_action`) for structured planner actions
   - OpenCode / generic command provider bridge (configurable argv, `{prompt}` placeholder or stdin)
-  - Deterministic `DemoProvider`/`web-local` fallback for offline/no-key runs and `ScriptedProvider` for tests
+  - Deterministic `web-local` fallback planner for no-key runs and `ScriptedProvider` for tests
   - **Connect Your AI** UI + `/api/providers` + SDK: add/edit/test/delete provider profiles (OpenAI-compatible, Anthropic, OpenCode, presets for DeepSeek/Ollama), write-only API keys stored locally in `provider_secrets.json` (0600) never returned by API/logs, env-var references, choose and persist default provider profile.
 
 ### Playbooks, reports, evaluation, diagnostics
@@ -62,7 +62,7 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
   - sessions search, local bundle import/export, attachment step rendering
   - identity-match candidates, runs pause/cancel/resume/steer/fork/merge, report downloads (JSON/Markdown/HTML/PDF), team & roles, system diagnostics, MCP manager, Connect AI provider manager
 - **Python SDK** (`scout.sdk.ScoutClient`): sync client covering config, team, providers, cases, maps, evidence, attachments, runs (including `message`), approvals, decisions, reports, export/import, benchmarks, diagnostics.
-- **CLI** (`scout`): `serve`, `demo`, `benchmark`, `mcp-server`, `export-schemas`, `attachment-upload`, `attachment-analyze`, plus client automation commands `status`, `cases`, `case-create`, `case-map`, `run`, `approve`, `case-report`, `diagnostics`, `team`, `team-add`.
+- **CLI** (`scout`): `serve`, `benchmark`, `mcp-server`, `export-schemas`, `attachment-upload`, `attachment-analyze`, plus client automation commands `status`, `cases`, `case-create`, `case-map`, `run`, `approve`, `case-report`, `diagnostics`, `team`, `team-add`.
 - **Local team roles:** admin/analyst/viewer with hashed local tokens in `<data_dir>/team.json` (mode 0600); owner implicit via local API token; event/audit records include operator IDs.
 - **Docker packaging:** `Dockerfile` and `docker-compose.yml` with non-root user and localhost-only port mapping.
 
@@ -77,7 +77,7 @@ uv run scout serve --host 127.0.0.1 --port 8765
 
 Open <http://127.0.0.1:8765>. The token is injected into the served local page; for direct API/SDK/CLI calls it is stored at `<data_dir>/api_token` (default data dir `~/.local/share/scout`, override with `SCOUT_DATA_DIR`).
 
-Without provider env vars Scout uses the offline `DemoProvider` + fixture MCP server, so the whole app works offline for demos/tests.
+With no external model configured, Scout falls back to the deterministic local planner when public-web tools are configured; use Connect AI to connect your own provider.
 
 Other CLI examples:
 
@@ -85,13 +85,12 @@ Other CLI examples:
 uv run scout doctor
 uv run scout connect --list
 uv run scout connect --templates
-uv run scout demo
 uv run scout benchmark
 uv run scout benchmark --suite live
 uv run scout mcp-server
 uv run scout status
-uv run scout case-create --title "Demo" --question "Which profiles belong to @demo?" \
-  --selector "@demo" --scope "Synthetic fixture only" --authorization "Fixture data"
+uv run scout case-create --title "Example" --question "What public sources mention example.com?" \
+  --selector "example.com" --scope "Public domain investigation" --authorization "Public sources only"
 uv run scout cases
 uv run scout run CASE_ID --mode restricted --playbook person_username --max-steps 8
 uv run scout case-report CASE_ID --format pdf --output report.pdf
@@ -114,12 +113,17 @@ from scout.sdk import ScoutClient
 with ScoutClient() as client:
     case = client.create_case(
         title="SDK case",
-        question="Which profiles belong to @demo?",
-        selector="@demo",
-        scope="Synthetic fixture only",
-        authorization="Synthetic fixture data",
+        question="What public sources mention example.com?",
+        selector="example.com",
+        scope="Public domain investigation",
+        authorization="Public sources only",
     )
-    run = client.start_run(case["id"], mode="restricted", wait=True)
+    run = client.start_run(
+        case["id"],
+        mode="restricted",
+        playbook="domain_infrastructure",
+        wait=True,
+    )
     finding = next(n for n in client.get_map(case["id"])["nodes"] if n["kind"] == "finding")
     client.decide_finding(case["id"], finding["id"], decision="confirm", note="verified")
     pdf = client.export_report(case["id"], "pdf")
@@ -131,13 +135,13 @@ with ScoutClient() as client:
 |---|---|
 | `SCOUT_DATA_DIR` | Local data directory (default `~/.local/share/scout`). Cases live under `cases/<case_id>/`; logs under `logs/`. |
 | `SCOUT_API_TOKEN` | Optional token override for the SDK/CLI clients. |
-| `SCOUT_LLM_PROVIDER` | `openai` (default/OpenAI-compatible), `anthropic`, or `opencode`. Unset with no base URL/model falls back to `DemoProvider`. |
+| `SCOUT_LLM_PROVIDER` | `openai` (default/OpenAI-compatible), `anthropic`, or `opencode`. Unset with no base URL/model uses the deterministic local fallback planner (or `web-local` when public-web tools are configured). |
 | `SCOUT_LLM_BASE_URL` / `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` | OpenAI-compatible provider configuration (e.g. `https://api.deepseek.com/v1`, `deepseek-chat`). Keys can also come from `DEEPSEEK_API_KEY`/`OPENAI_API_KEY`. |
 | `SCOUT_ANTHROPIC_BASE_URL` / `SCOUT_ANTHROPIC_MAX_TOKENS` | Anthropic adapter overrides (uses `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` or `ANTHROPIC_API_KEY`). |
 | `SCOUT_OPENCODE_COMMAND` | Command argv for OpenCode bridge (default `opencode run {prompt}`; `{prompt}` substituted as an argv element, else prompt passed on stdin). |
 | `SCOUT_LLM_TIMEOUT` | Provider request timeout seconds. |
 | `SCOUT_LLM_INPUT_COST_PER_1M` / `SCOUT_LLM_OUTPUT_COST_PER_1M` | Optional rates for usage cost accounting. |
-| `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in fixture MCP server. |
+| `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in local MCP server configuration; add public-web/DNS servers via the MCP manager or `scout connect`. |
 | `SCOUT_REDACTION_PRESETS` | Comma-separated redaction presets (`secret` default, `pii_email`, `pii_phone`, `credit_card`). |
 | `SCOUT_REDACTION_PATTERNS` | Optional JSON list `[{"name": "...", "pattern": "regex"}]` merged with preset rules. |
 | `SCOUT_RETENTION_POLICY` / `SCOUT_RETENTION_DAYS` | Retention label recorded on evidence / default TTL days for new evidence (also per-case `retention_ttl_days`). |
@@ -160,9 +164,9 @@ src/scout/
   domain/       # Pydantic contracts: research map, evidence, events, tools, policy, case
   store/        # SQLite event/case store, content-addressed blobs, export/import, run/approval models
   policy/       # deterministic policy engine
-  providers/    # provider adapters (OpenAI-compatible, Anthropic, command/OpenCode, Demo, web-local, Scripted) + profiles
+  providers/    # provider adapters (OpenAI-compatible, Anthropic, command/OpenCode, web-local, Scripted) + profiles
   tools/        # MCP stdio gateway + tool registry/manifests + output validation
-  mcp_fixture/  # synthetic fixture MCP server (person/company/domain tools + active probe)
+  mcp_fixture/  # internal synthetic fixture MCP server for hermetic tests/benchmarks
   web_tools/    # public web search/fetch/Wikipedia/Wikidata/GitHub tools + SSRF-safe fetcher
   web_mcp/      # public web tools MCP server
   dns_tools/    # passive DoH DNS, SPF/DKIM/DMARC, RDAP WHOIS, bank-domain allowlist

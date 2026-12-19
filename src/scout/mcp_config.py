@@ -41,17 +41,6 @@ def mcp_templates() -> list[MCPTemplate]:
 
     return [
         MCPTemplate(
-            id="fixture",
-            name="Synthetic fixture server (offline)",
-            description=(
-                "Built-in synthetic fixture MCP server with person/company/domain tools "
-                "and an active probe for policy tests. No network access."
-            ),
-            category="demo",
-            config=default_mcp_configs()[0],
-            requires_env=[],
-        ),
-        MCPTemplate(
             id="web-public-sources",
             name="Public web sources (search, fetch, Wikipedia, Wikidata, GitHub)",
             description=(
