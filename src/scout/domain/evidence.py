@@ -28,6 +28,7 @@ class EvidenceRecord(ScoutModel):
     tool_inputs: dict[str, JsonValue] = Field(default_factory=dict)
     parser_version: NonEmptyStr
     retention_policy: NonEmptyStr | None = None
+    expires_at: UtcDatetime | None = None
     redactions: list[NonEmptyStr] = Field(default_factory=list)
     created_at: UtcDatetime = Field(default_factory=utc_now)
     created_by: Actor = Actor.SYSTEM

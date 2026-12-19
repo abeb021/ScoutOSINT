@@ -24,6 +24,7 @@ class PolicyEngine:
         rules: Sequence[ToolPolicyRule] = (),
         *,
         budget_exceeded: bool = False,
+        rate_limit_exceeded: bool = False,
         run_id: str | None = None,
     ) -> PolicyDecision:
         if budget_exceeded:
@@ -31,6 +32,19 @@ class PolicyEngine:
                 tool_id=tool.id,
                 decision=PolicyDecisionType.BUDGET_EXCEEDED,
                 reason="run budget exceeded",
+                run_id=run_id,
+            )
+        if rate_limit_exceeded:
+            reason = "tool rate limit exceeded"
+            if tool.rate_limit is not None:
+                reason = (
+                    f"tool rate limit exceeded: max {tool.rate_limit.max_calls} calls "
+                    f"per {tool.rate_limit.per_seconds}s"
+                )
+            return PolicyDecision(
+                tool_id=tool.id,
+                decision=PolicyDecisionType.RATE_LIMITED,
+                reason=reason,
                 run_id=run_id,
             )
 

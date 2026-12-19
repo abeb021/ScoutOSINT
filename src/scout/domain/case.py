@@ -22,5 +22,6 @@ class CaseRecord(ScoutModel):
     scope: NonEmptyStr
     authorization: NonEmptyStr
     status: CaseStatus = CaseStatus.OPEN
+    retention_ttl_days: int | None = Field(default=None, ge=0)
     created_at: UtcDatetime = Field(default_factory=utc_now)
     updated_at: UtcDatetime = Field(default_factory=utc_now)

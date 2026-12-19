@@ -31,6 +31,7 @@ class PolicyDecisionType(StrEnum):
     NEEDS_APPROVAL = "needs_approval"
     DENY = "deny"
     BUDGET_EXCEEDED = "budget_exceeded"
+    RATE_LIMITED = "rate_limited"
 
 
 class ToolPolicyRule(ScoutModel):
