@@ -1,0 +1,151 @@
+async function resolveApproval(approvalId, approved, explicitNote) {
+  let note = typeof explicitNote === "string" ? explicitNote.trim() : "";
+  if (typeof explicitNote !== "string") {
+    const noteInput = document.getElementById(`approval-note-${approvalId}`);
+    note = noteInput ? noteInput.value.trim() : "";
+  }
+  try {
+    await api(`/api/cases/${state.activeCaseId}/approvals/${approvalId}`, {
+      method: "POST",
+      body: { approved, note: note || null },
+    });
+    toast(approved ? "Approval granted" : "Approval denied");
+    await refreshCaseData(false);
+    schedulePoll();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function decideFinding(findingId, decision, note) {
+  try {
+    await api(`/api/cases/${state.activeCaseId}/decisions`, {
+      method: "POST",
+      body: { finding_id: findingId, decision, note: note || null },
+    });
+    toast(`Finding decision recorded: ${decision}`);
+    await refreshCaseData(false);
+    if (state.activeTab === "report") await loadReport(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function loadReport(silent = false) {
+  if (!state.activeCaseId) return;
+  try {
+    state.report = await api(`/api/cases/${state.activeCaseId}/report?format=json`);
+    renderReport();
+  } catch (error) {
+    if (!silent) toast(error.message, true);
+  }
+}
+
+async function generateReport() {
+  try {
+    await api(`/api/cases/${state.activeCaseId}/report/generate`, { method: "POST" });
+    toast("Report generation event recorded");
+    await loadReport(true);
+    await refreshCaseData(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function downloadReport(format) {
+  try {
+    const response = await fetch(`/api/cases/${state.activeCaseId}/report?format=${format}`, {
+      headers: { "X-Scout-Token": TOKEN },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const ext = format === "markdown" ? "md" : format;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${state.activeCaseId}-scout-report.${ext}`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function exportCase() {
+  if (!state.activeCaseId) return;
+  try {
+    const response = await fetch(`/api/cases/${state.activeCaseId}/export`, {
+      headers: { "X-Scout-Token": TOKEN },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${state.activeCaseId}-scout-bundle.zip`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    toast("Case bundle exported");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function steerActiveRun() {
+  const input = document.getElementById("steer-note");
+  const note = input ? input.value.trim() : "";
+  if (!note) {
+    toast("Write a steering note first", true);
+    return;
+  }
+  const activeRun = state.runs.find((run) =>
+    ["running", "awaiting_approval", "paused"].includes(run.status)
+  );
+  if (!activeRun) {
+    toast("No active run to steer", true);
+    return;
+  }
+  try {
+    await api(`/api/cases/${state.activeCaseId}/runs/${activeRun.id}/steer`, {
+      method: "POST",
+      body: { note },
+    });
+    if (input) input.value = "";
+    toast(`Steering note sent to ${activeRun.id.slice(0, 14)}…`);
+    await refreshCaseData(false);
+    if (activeRun.status === "running") schedulePoll();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function importCaseBundle(file) {
+  try {
+    const buffer = await file.arrayBuffer();
+    const response = await fetch("/api/cases/import", {
+      method: "POST",
+      headers: { "X-Scout-Token": TOKEN },
+      body: buffer,
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const parsed = await response.json();
+        detail = parsed.detail ? String(parsed.detail) : detail;
+      } catch (_) {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const imported = await response.json();
+    toast(`Case imported: ${imported.id}`);
+    await loadCases();
+    await selectCase(imported.id);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}

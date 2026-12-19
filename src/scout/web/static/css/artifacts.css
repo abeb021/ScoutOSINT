@@ -1,0 +1,86 @@
+/* Artifacts pane */
+.artifacts-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+}
+.artifacts-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 10px;
+  flex-shrink: 0;
+}
+.artifacts-head h2 { font-size: 16px; margin-top: 3px; }
+.artifacts-pane .tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0 0 12px;
+  padding: 4px;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.artifacts-pane .tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+.artifacts-pane .tab > span[aria-hidden="true"] { font-size: 11px; opacity: 0.8; }
+.artifacts-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+.artifacts-body .tab-panel.card {
+  padding: 18px;
+  border-radius: 12px;
+  min-width: 0;
+}
+.artifacts-body .panel-head { margin-bottom: 14px; }
+.artifacts-body .dossier-panel { overflow: hidden; }
+.artifacts-body .evidence-list { max-height: 58vh; }
+.artifacts-body .timeline { max-height: 48vh; }
+.artifacts-body .map-timeline-list { max-height: 52vh; }
+
+/* Responsive chat layout */
+@media (max-width: 1100px) {
+  .session-workspace {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 0;
+    align-items: stretch;
+  }
+  .chat-pane {
+    height: min(72vh, 720px);
+    min-height: 480px;
+  }
+  .artifacts-pane { height: auto; }
+  .artifacts-body { overflow: visible; padding-right: 0; }
+  .artifacts-pane .tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .artifacts-body .evidence-list,
+  .artifacts-body .timeline,
+  .artifacts-body .map-timeline-list { max-height: none; }
+}
+
+@media (max-width: 640px) {
+  .empty-starters, .chat-starters-grid { grid-template-columns: 1fr; }
+  .chat-hero { padding: 24px 18px 22px; }
+  .chat-composer-hint { flex-direction: column; gap: 2px; }
+  .chat-bubble { max-width: 92%; }
+  .chat-activity-wrap, .chat-approval-wrap, .chat-starters { margin-left: 0; max-width: 100%; }
+  .chat-msg-stack { max-width: calc(100% - 36px); }
+  .composer-select { max-width: 128px; }
+  .chat-pane { padding: 12px 10px 10px; }
+  .artifacts-body .tab-panel.card { padding: 13px; }
+}

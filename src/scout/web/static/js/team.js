@@ -1,0 +1,175 @@
+async function loadMe() {
+  try {
+    state.actor = await api("/api/me");
+    const badge = document.getElementById("actor-badge");
+    badge.textContent = `actor: ${state.actor.name} · ${state.actor.role}`;
+    renderTeam();
+  } catch (_) {
+    // ignore; auth errors handled elsewhere
+  }
+}
+
+async function loadTeam() {
+  try {
+    const data = await api("/api/team");
+    state.team = data.members || [];
+    const counter = document.getElementById("tab-count-team");
+    if (counter) counter.textContent = state.team.length;
+    renderTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderTeam() {
+  const box = document.getElementById("team-body");
+  if (!box) return;
+  if (!state.team) {
+    box.innerHTML = `<div class="muted">Loading team…</div>`;
+    return;
+  }
+  const actor = state.actor;
+  const canManage = actor && actor.role === "admin";
+  const membersHtml = state.team.map((member) => {
+    const isOwner = member.owner;
+    const isSelf = actor && actor.id === member.id;
+    const controls = canManage && !isOwner ? `
+      <div class="row wrap gap-sm">
+        <select data-team-role="${esc(member.id)}">
+          ${["viewer", "analyst", "admin"].map((role) => `<option value="${role}" ${member.role === role ? "selected" : ""}>${role}</option>`).join("")}
+        </select>
+        <button class="btn btn-danger btn-sm" data-team-remove="${esc(member.id)}">Remove</button>
+      </div>
+    ` : "";
+    return `
+      <div class="item-card team-member">
+        <div>
+          <div class="item-card-title">${esc(member.name)} ${isOwner ? `<span class="pill">owner</span>` : ""} ${isSelf ? `<span class="pill">you</span>` : ""}</div>
+          <div class="item-card-meta">${esc(member.id)} · ${esc(member.role)} · created ${esc(fmtTime(member.created_at))}</div>
+        </div>
+        ${controls || `<span class="pill">${esc(member.role)}</span>`}
+      </div>
+    `;
+  }).join("");
+  const tokenBox = state.newMemberToken
+    ? `<div class="token-box">
+        <div><strong>Token for ${esc(state.newMemberToken.memberName)}</strong> — shown once; store it safely:</div>
+        <div style="margin-top:6px">${esc(state.newMemberToken.token)}</div>
+        <div class="item-card-actions">
+          <button class="btn btn-ghost btn-sm" id="copy-team-token-btn">Copy token</button>
+          <button class="btn btn-ghost btn-sm" id="dismiss-team-token-btn">Dismiss</button>
+        </div>
+      </div>`
+    : "";
+  const addForm = canManage
+    ? `<div class="item-card">
+        <h3>Add local member</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label for="team-new-name">Display name</label>
+            <input id="team-new-name" placeholder="e.g. Dana Analyst">
+          </div>
+          <div class="field">
+            <label for="team-new-role">Role</label>
+            <select id="team-new-role">
+              <option value="viewer">viewer · read-only</option>
+              <option value="analyst" selected>analyst · create/run/decide</option>
+              <option value="admin">admin · manage team/import</option>
+            </select>
+          </div>
+          <button class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
+        </div>
+        <p class="hint">Tokens are generated locally and stored only as SHA-256 hashes in team.json.</p>
+      </div>`
+    : `<div class="empty-note">Admin role required to manage team members.</div>`;
+  box.innerHTML = `
+    <div class="kv-table-wrapper" style="margin-bottom:14px">
+      <table class="kv-table">
+        <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "—")}</td></tr>
+        <tr><td>Role</td><td class="mono">${esc(actor ? actor.role : "—")}</td></tr>
+        <tr><td>Access model</td><td>viewer read-only · analyst create/run/approve/decide · admin manage team/import</td></tr>
+      </table>
+    </div>
+    ${tokenBox}
+    <div class="team-grid">
+      <div>
+        <h3>Members (${state.team.length})</h3>
+        <div class="stack">${membersHtml}</div>
+      </div>
+      <div>${addForm}</div>
+    </div>
+  `;
+  box.querySelectorAll("[data-team-role]").forEach((select) => {
+    select.addEventListener("change", () => updateTeamMember(select.dataset.teamRole, select.value));
+  });
+  box.querySelectorAll("[data-team-remove]").forEach((button) => {
+    button.addEventListener("click", () => removeTeamMember(button.dataset.teamRemove));
+  });
+  const addButton = document.getElementById("team-add-btn");
+  if (addButton) addButton.addEventListener("click", addTeamMember);
+  const copyButton = document.getElementById("copy-team-token-btn");
+  if (copyButton) {
+    copyButton.addEventListener("click", async () => {
+      if (!state.newMemberToken) return;
+      try {
+        await navigator.clipboard.writeText(state.newMemberToken.token);
+        toast("Token copied");
+      } catch (_) {
+        toast("Clipboard unavailable; select the token manually", true);
+      }
+    });
+  }
+  const dismissButton = document.getElementById("dismiss-team-token-btn");
+  if (dismissButton) {
+    dismissButton.addEventListener("click", () => {
+      state.newMemberToken = null;
+      renderTeam();
+    });
+  }
+}
+
+async function addTeamMember() {
+  const nameInput = document.getElementById("team-new-name");
+  const roleInput = document.getElementById("team-new-role");
+  const name = nameInput ? nameInput.value.trim() : "";
+  const role = roleInput ? roleInput.value : "viewer";
+  if (!name) {
+    toast("Member name is required", true);
+    return;
+  }
+  try {
+    const result = await api("/api/team/members", {
+      method: "POST",
+      body: { name, role },
+    });
+    state.newMemberToken = { token: result.token, memberName: name };
+    toast(`Member created: ${name} (${role})`);
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function updateTeamMember(memberId, role) {
+  try {
+    await api(`/api/team/members/${memberId}`, {
+      method: "PATCH",
+      body: { role },
+    });
+    toast(`Role updated to ${role}`);
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+    await loadTeam();
+  }
+}
+
+async function removeTeamMember(memberId) {
+  try {
+    await api(`/api/team/members/${memberId}`, { method: "DELETE" });
+    toast("Member removed");
+    await loadTeam();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}

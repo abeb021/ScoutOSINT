@@ -1,0 +1,118 @@
+async function init() {
+  document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
+  document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
+  const chatNewInput = document.getElementById("chat-new-input");
+  const chatNewSend = document.getElementById("chat-new-send-btn");
+  if (chatNewInput) {
+    chatNewInput.addEventListener("input", () => autoResizeTextarea(chatNewInput));
+    chatNewInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        sendNewChat();
+      }
+    });
+  }
+  if (chatNewSend) chatNewSend.addEventListener("click", sendNewChat);
+  document.querySelectorAll("[data-new-suggestion]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!chatNewInput) return;
+      chatNewInput.value = btn.dataset.newSuggestion || "";
+      autoResizeTextarea(chatNewInput);
+      chatNewInput.focus();
+    });
+  });
+  const chatMessageInput = document.getElementById("chat-message-input");
+  const chatMessageSend = document.getElementById("chat-message-send-btn");
+  if (chatMessageInput) {
+    chatMessageInput.addEventListener("input", () => autoResizeTextarea(chatMessageInput));
+    chatMessageInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        sendChatMessage();
+      }
+    });
+  }
+  if (chatMessageSend) chatMessageSend.addEventListener("click", sendChatMessage);
+  document.getElementById("close-modal-btn").addEventListener("click", closeModal);
+  document.getElementById("modal-overlay").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeModal();
+  });
+  document.getElementById("open-config-btn").addEventListener("click", openConfigModal);
+  document.getElementById("open-providers-btn").addEventListener("click", openProvidersModal);
+  const bannerProvidersBtn = document.getElementById("open-providers-banner-btn");
+  if (bannerProvidersBtn) bannerProvidersBtn.addEventListener("click", openProvidersModal);
+  const providerBadge = document.getElementById("provider-badge");
+  if (providerBadge) {
+    providerBadge.addEventListener("click", openProvidersModal);
+    providerBadge.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openProvidersModal();
+      }
+    });
+  }
+  document.getElementById("open-mcp-btn").addEventListener("click", openMCPModal);
+  document.getElementById("refresh-btn").addEventListener("click", async () => {
+    await refreshCaseData(false);
+    if (state.activeTab === "report") await loadReport(false);
+    toast("Refreshed");
+  });
+  document.getElementById("export-btn").addEventListener("click", exportCase);
+  document.getElementById("start-run-btn").addEventListener("click", startRun);
+  document.getElementById("close-replay-btn").addEventListener("click", () => {
+    state.replay = null;
+    renderReplay();
+  });
+  document.getElementById("refresh-report-btn").addEventListener("click", () => loadReport(false));
+  document.getElementById("generate-report-btn").addEventListener("click", generateReport);
+  document.querySelectorAll("[data-download-report]").forEach((btn) => {
+    btn.addEventListener("click", () => downloadReport(btn.dataset.downloadReport));
+  });
+  document.getElementById("run-benchmark-btn").addEventListener("click", runBenchmark);
+  document.getElementById("run-live-benchmark-btn").addEventListener("click", runLiveBenchmark);
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  document.querySelectorAll("[data-map-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.mapView = btn.dataset.mapView;
+      renderMap();
+    });
+  });
+  document.getElementById("steer-btn").addEventListener("click", steerActiveRun);
+  document.getElementById("case-search").addEventListener("input", (event) => {
+    state.caseSearch = event.target.value || "";
+    renderCaseList();
+  });
+  document.getElementById("import-file").addEventListener("change", (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    importCaseBundle(file).finally(() => {
+      event.target.value = "";
+    });
+  });
+
+  await loadConfig();
+  await loadMe();
+  await loadCases();
+  await loadBenchmark();
+  if (!state.cases.length) {
+    document.getElementById("empty-state").classList.remove("hidden");
+    document.getElementById("case-view").classList.add("hidden");
+  } else {
+    document.getElementById("empty-state").classList.add("hidden");
+    document.getElementById("case-view").classList.remove("hidden");
+    await selectCase(state.cases[0].id);
+  }
+}
+
+init().catch((error) => toast(error.message, true));
+
+// Legacy global hooks preserved for tests and integrations.
+window.scoutLegacyHooks = {
+  renderGraphView,
+  renderTeam,
+  steerActiveRun,
+  importCaseBundle,
+  decideEdge,
+};
