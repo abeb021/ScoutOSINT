@@ -60,7 +60,31 @@ Scout selects a provider via `SCOUT_LLM_PROVIDER` (factory in `src/scout/provide
 | `opencode` | `SCOUT_OPENCODE_COMMAND` (default `opencode run {prompt}`), `SCOUT_LLM_MODEL` | Generic command bridge; `{prompt}` is substituted as an argv element (no shell), otherwise prompt is passed on stdin. |
 | demo (fallback) | none | Deterministic offline provider for demos/tests/benchmarks against the fixture MCP server. |
 
-Common cost/timeout env vars: `SCOUT_LLM_TIMEOUT`, `SCOUT_LLM_INPUT_COST_PER_1M`, `SCOUT_LLM_OUTPUT_COST_PER_1M`.
+Common cost/timeout/retry env vars: `SCOUT_LLM_TIMEOUT`, `SCOUT_LLM_INPUT_COST_PER_1M`, `SCOUT_LLM_OUTPUT_COST_PER_1M`, `SCOUT_LLM_MAX_RETRIES`, `SCOUT_LLM_RETRY_BACKOFF`. Malformed planner JSON is automatically repaired/retried (`SCOUT_PLANNER_MAX_REPAIR`, default 2).
+
+Named provider profiles can be defined in `<data_dir>/providers.json` (no raw secrets; reference env var names) and selected per run in the UI/API/SDK:
+
+```json
+[
+  {
+    "id": "deepseek",
+    "label": "DeepSeek chat",
+    "kind": "openai",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "input_cost_per_million": 0.2,
+    "output_cost_per_million": 0.8
+  },
+  {
+    "id": "demo",
+    "label": "Offline DemoProvider",
+    "kind": "demo"
+  }
+]
+```
+
+Built-in profiles: `default` (environment-configured provider) and `demo` (offline fixture planner). Real-provider smoke test: `SCOUT_RUN_REAL_PROVIDER_SMOKE=1 uv run pytest tests/test_provider_smoke_opt_in.py`.
 
 **Provider safety:**
 - Keys come from the environment only and are never written into case data, evidence, or event payloads.
@@ -73,7 +97,7 @@ Common cost/timeout env vars: `SCOUT_LLM_TIMEOUT`, `SCOUT_LLM_INPUT_COST_PER_1M`
 
 ### Consuming external MCP servers
 
-Configure stdio MCP servers in JSON and point `SCOUT_MCP_CONFIG` at it:
+Run `uv run scout doctor` for a full preflight check, or manage servers from the web UI **MCP** button (add/edit/test/remove, templates, sandbox settings, health, import/export JSON). CLI `scout connect --list/--test/--file/--templates` manages `<data_dir>/mcp_servers.json`; alternatively point `SCOUT_MCP_CONFIG` at a JSON file.
 
 ```json
 [
@@ -81,17 +105,33 @@ Configure stdio MCP servers in JSON and point `SCOUT_MCP_CONFIG` at it:
     "id": "fixture",
     "command": "python3",
     "args": ["-m", "scout.mcp_fixture.server"],
-    "env": {},
+    "env": {"API_TOKEN": "${MY_API_TOKEN}"},
+    "timeout_seconds": 20,
+    "sandbox": "direct",
+    "allow_network": true,
+    "sandbox_image": "python:3.12-slim",
+    "memory_limit_mb": 256,
+    "cpu_limit": 0.5,
+    "pids_limit": 64,
+    "max_failures": 3,
+    "cooldown_seconds": 30,
     "tool_overrides": {
-      "active_probe": {"tool_class": "active", "noise_level": "high"}
+      "active_probe": {
+        "tool_class": "active",
+        "noise_level": "high",
+        "rate_limit": {"max_calls": 5, "per_seconds": 60}
+      }
     }
   }
 ]
 ```
 
-- Each server is launched as a subprocess with a scrubbed environment: only allowlisted vars (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `VIRTUAL_ENV`) plus explicit `env` entries from config. Do not pass long-lived secrets unless required.
+- Secrets are `${ENV_VAR}` references resolved at process launch (UI/API reject literal env values); placeholders are also supported in command/args and `${VAR:-default}` defaults.
+- Each server is launched as a subprocess with a scrubbed environment: only allowlisted vars (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `VIRTUAL_ENV`) plus explicit resolved `env` entries from config.
+- Sandbox modes: `direct`, `bubblewrap` (`bwrap`, read-only root, isolated PID/UTS, optional `--unshare-net` when `allow_network: false`), or `docker` (`--rm -i --read-only --cap-drop ALL --security-opt no-new-privileges`, network `bridge`/`none`, optional memory/cpu/pids limits, `-e` env references passed without logging values). `scout doctor` reports missing sandbox binaries.
 - Tool metadata (passive/active, noise, input/output schema, cost/rate/auth/retention metadata) is turned into a tool manifest; read-only MCP annotations map to passive/noise none unless overridden.
 - Tool JSON outputs are validated against the tool's `outputSchema` when provided (`json-schema@2020-12`); invalid outputs fail the call rather than entering evidence silently.
+- Per-tool rate limits are enforced as `rate_limited` denials in the runtime in addition to run budgets. Repeated tool failures open a circuit breaker after `max_failures` for `cooldown_seconds` and report via health snapshot/UI; failures/successes are tracked locally.
 - Tool calls are governed by the policy engine before execution: restricted mode allows passive low-noise tools by default and requires approval for active/noisy tools unless explicit `allow`/`ask`/`deny` rules are configured. Unrestricted mode is explicit opt-in and still honors explicit deny rules and budgets.
 
 ### Exposing Scout to other MCP clients
@@ -148,7 +188,11 @@ The response includes the member token once; only its SHA-256 hash is stored. Ap
 - **Passive-by-default:** active/noisy tools require approval or explicit policy rules; tool manifests carry classification/noise metadata.
 - **Prompt-injection isolation:** retrieved tool/web content is stored as evidence and supplied to the planner as data; fixture tests include an injection string to verify it does not become instructions.
 - **Redaction:** built-in rules redact bearer tokens and `api_key`/`access_token`/`secret`/`password` assignments before evidence blob storage, observations, and model-turn event logging. Add custom rules with `SCOUT_REDACTION_PATTERNS='[{"name":"email","pattern":"[\\w.+-]+@[\\w.-]+"}]'`. Matched rule names are stored in `EvidenceRecord.redactions`.
-- **Retention:** `SCOUT_RETENTION_POLICY` labels each evidence record (default `local-case`). Scout does not silently delete evidence; remove case directories under `<data_dir>/cases/` yourself when local policy allows, or export a bundle and remove the local case.
-- **Secrets:** keys stay in environment/config; do not put private keys or long-lived credentials in case data or git. `team.json` stores only token hashes.
+- **Retention:** `SCOUT_RETENTION_POLICY` labels each evidence record (default `local-case`); `SCOUT_RETENTION_DAYS` or per-case `retention_ttl_days` sets `expires_at` on new evidence. `scout prune --dry-run` previews expired items; `scout prune --yes` (or UI System → Prune expired) deletes expired evidence rows/blob files only when no other evidence references the blob and appends `evidence_pruned` audit tombstones. Findings referencing removed evidence are excluded from confirmed claims and listed under excluded findings in reports. Scout never silently deletes unexpired evidence.
+- **Backup/restore/verify:** `scout backup FILE.zip` archives cases and safe config (excludes `api_token` and logs); `scout restore FILE.zip [--overwrite]` safely restores with path traversal guards; `scout verify` (or UI System → Verify integrity / `GET /api/verify`) verifies event chains and blob integrity for every case. API: `GET /api/backup` (admin), `POST /api/restore` (admin), `GET /api/verify`.
+- **Redaction presets:** `SCOUT_REDACTION_PRESETS` accepts `secret` (default: bearer/API-key patterns), `pii_email`, `pii_phone`, `credit_card`; custom regex rules via `SCOUT_REDACTION_PATTERNS`. Export redaction: `scout export-case CASE --redact` / `GET /api/cases/{id}/export?redact=true` omits raw blobs with `REDACTION_NOTICE.txt` while preserving metadata/hashes/event audit.
+- **Identity resolution:** `SCOUT_IDENTITY_MATCHER=heuristic` (default deterministic scoring with explanations) or `embedding` (`SCOUT_EMBEDDING_BASE_URL`, `SCOUT_EMBEDDING_MODEL`, `SCOUT_EMBEDDING_API_KEY`) using an OpenAI-compatible embeddings endpoint; candidates are scored with confidence bands/reasons, proposed as `same_as` candidate edges, and require analyst confirm/reject. Custom matcher factories can be registered via `scout.identity.register_identity_matcher`.
+- **Live benchmark:** `scout benchmark --suite live` / `POST /api/benchmarks/live/run` runs configured tasks over configured MCP tools/provider with response caching under `<data_dir>/benchmarks/live_cache`; each task writes a snapshot manifest and case bundle; results report live/cached data modes, policy adherence, injection resistance, tool error rate, identity P/R/F1. See [`benchmark.md`](./benchmark.md).
+- **Secrets:** keys stay in environment/config; do not put private keys or long-lived credentials in case data or git. `team.json` stores only token hashes; MCP env references only show `${VAR}` placeholders.
 - **No anonymity:** tool providers see queries; Scout is an investigation harness, not an anonymity system.
 - **Human accountability:** identity matches require analyst confirmation in restricted mode; only confirmed evidence-backed findings appear as confirmed claims in reports.

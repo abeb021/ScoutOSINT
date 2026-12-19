@@ -1,6 +1,6 @@
 # Scout AI / ScoutOSINT — MVP Plan
 
-> **Status:** MVP scaffold + extended local product features implemented (M0–M3 + Phase 3 local items)  
+> **Status:** MVP scaffold + extended local product features + Next MVP A (v0.2 real-world pilot) implemented (2026-12-19)  
 > **Last updated:** 2026-12-19  
 > **Companion docs:** [`gap-and-goals.md`](./gap-and-goals.md), [`harness-landscape.md`](./harness-landscape.md), [`research.md`](./research.md)  
 > **Working names:** Scout AI, ScoutOSINT — final name not decided (D6)
@@ -308,6 +308,8 @@ The current implementation is a complete local prototype and hermetic benchmark.
 The next work is split into two shippable slices: **Next MVP A (v0.2 — real-world pilot)** and **Next MVP B (v0.3 — scale, team & polish)**.
 
 ### 11.1 Next MVP A (v0.2) — Real-world pilot
+
+> **Status (2026-12-19): implemented.** A1 MCP config UI/doctor/connect/templates/sandbox controls; A2 provider retry/capability repair + named profiles + per-run provider/budget UI + opt-in smoke test; A3 sandbox launch modes/env scrubbing/health circuit breakers/per-tool rate limits/export redaction; A4 retention TTL/prune tombstones/redaction presets/backup-restore-verify; A5 heuristic + embedding identity matcher, suggestions/side-by-side review, precision/recall/F1; A6 hermetic policy/injection checks, live-web suite with response caching/snapshot manifests, methodology/baselines in [`benchmark.md`](./benchmark.md). UI updated for MCP manager, provider/budget selection, identity suggestions, retention/backup actions, and live benchmark controls. Tests cover all slices.
 
 Priority order: real MCP onboarding → reliable planner/provider → sandbox/rate limits → retention/privacy → live-web evaluation → identity review.
 
