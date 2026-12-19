@@ -377,7 +377,7 @@ function chatAssistantRun(run, runEvents) {
   if (status === "unknown" && completed) status = "completed";
   let body = "";
   if (summary) {
-    body = `<div class="chat-summary-text">${esc(summary)}</div>`;
+    body = `<div class="chat-summary-text md">${renderMarkdown(summary)}</div>`;
   } else if (status === "failed") {
     body = `<div class="muted">Failed</div>`;
   } else if (status === "cancelled") {

@@ -44,7 +44,9 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="new-run-mode"' in text
         assert 'role="separator"' in text
         assert "/static/js/providers.js" in text
+        assert "/static/js/markdown.js" in text
         assert "/static/js/chat.js" in text
+        assert text.index("/static/js/markdown.js") < text.index("/static/js/chat.js")
         assert text.index("/static/js/resize.js") < text.index("/static/js/app.js")
 
         assets = sorted(set(re.findall(r'(?:src|href)="(/static/[^"]+)"', text)))

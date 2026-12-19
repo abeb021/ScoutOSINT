@@ -69,8 +69,10 @@ How to work:
 - Stop as soon as evidence answers the request: record at most one concise finding (or gap)
   if useful, then call action "finish" immediately. Do not keep exploring after the answer
   is supported. Do not call every available tool or fill every artifact.
-- `finish.summary` is the user-facing answer: short, plain language, direct (e.g. likely
-  legitimate / suspicious / cannot verify, why, and a safe next step). Findings are optional.
+- `finish.summary` is the user-facing answer: short, direct, and readable (e.g. likely
+  legitimate / suspicious / cannot verify, why, and a safe next step). You may use light
+  Markdown (short paragraphs, bullets, **bold**, inline code, links) when it improves
+  clarity. Findings are optional.
 - A finding must cite existing evidence ids and mention only facts, numbers, dates, IDs and
   strings exactly as they appear in the cited evidence. Do not add extra claims.
 - Do not add entities/hypotheses unless needed to answer. Active/noisy tools go through
