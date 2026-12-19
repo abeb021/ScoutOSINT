@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from scout.mcp_config import (
+    MCPConfigStore,
+    mask_server_config,
+    mcp_templates,
+    validate_config_for_api,
+)
+from scout.mcp_config import test_server_config as check_server_config
+from scout.tools.gateway import MCPServerConfig
+
+
+def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
+    store = MCPConfigStore(tmp_path)
+    configs = store.load()
+    assert [config.id for config in configs] == ["fixture"]
+
+    new_config = MCPServerConfig(
+        id="custom",
+        command="${SCOUT_MCP_PYTHON:-python3}",
+        args=["-m", "custom_server"],
+        env={"API_TOKEN": "${CUSTOM_TOKEN}"},
+    )
+    store.upsert(new_config)
+    loaded = store.load()
+    assert {config.id for config in loaded} == {"fixture", "custom"}
+    assert store.path.exists()
+    assert store.path.stat().st_mode & 0o777 == 0o600
+
+    masked = mask_server_config(new_config)
+    assert masked["env"]["API_TOKEN"] == "${CUSTOM_TOKEN}"
+
+    literal = MCPServerConfig(
+        id="literal",
+        command="python3",
+        env={"API_TOKEN": "raw-secret-value"},
+    )
+    masked_literal = mask_server_config(literal)
+    assert masked_literal["env"]["API_TOKEN"] == "***"
+    with pytest.raises(ValueError, match="environment reference"):
+        validate_config_for_api(literal)
+
+    store.delete("custom")
+    assert [config.id for config in store.load()] == ["fixture"]
+    with pytest.raises(KeyError):
+        store.delete("missing")
+
+
+def test_mcp_templates_and_server_test() -> None:
+    templates = mcp_templates()
+    ids = {template.id for template in templates}
+    assert {"fixture", "passive-dns-whois", "public-search", "internal-data"} <= ids
+
+    fixture = next(t for t in templates if t.id == "fixture").config
+    fixture = fixture.model_copy(
+        update={"command": sys.executable, "args": ["-m", "scout.mcp_fixture.server"]}
+    )
+    result = check_server_config(fixture)
+    assert result["ok"] is True
+    assert len(result["tools"]) == 8
+    assert any(tool["tool_class"] == "active" for tool in result["tools"])
+
+    broken = MCPServerConfig(id="broken", command="definitely-not-a-real-command")
+    failed = check_server_config(broken)
+    assert failed["ok"] is False
+    assert failed["error"]

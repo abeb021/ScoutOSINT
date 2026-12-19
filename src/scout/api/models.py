@@ -10,6 +10,7 @@ from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
 from ..store.models import RunBudget
 from ..team import Role
+from ..tools.gateway import MCPServerConfig
 
 
 class CaseCreateRequest(ScoutModel):
@@ -63,3 +64,8 @@ class EdgeDecisionRequest(ScoutModel):
     edge_id: NonEmptyStr
     decision: Literal["confirm", "reject", "needs_review"]
     note: str | None = None
+
+
+class MCPTestRequest(ScoutModel):
+    config: MCPServerConfig | None = None
+    server_id: NonEmptyStr | None = None

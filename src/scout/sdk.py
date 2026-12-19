@@ -111,6 +111,42 @@ class ScoutClient:
     def me(self) -> dict[str, Any]:
         return cast(dict[str, Any], self._request("GET", "/api/me"))
 
+    # --------------------------------------------------------------------- MCP
+
+    def mcp_config(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/mcp/config"))
+
+    def save_mcp_server(self, config: dict[str, Any]) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/mcp/servers", json_body=config),
+        )
+
+    def delete_mcp_server(self, server_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("DELETE", f"/api/mcp/servers/{server_id}"),
+        )
+
+    def test_mcp_server(
+        self,
+        *,
+        config: dict[str, Any] | None = None,
+        server_id: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if config is not None:
+            body["config"] = config
+        if server_id is not None:
+            body["server_id"] = server_id
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/mcp/test", json_body=body),
+        )
+
+    def reload_mcp(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("POST", "/api/mcp/reload"))
+
     # -------------------------------------------------------------------- team
 
     def list_team(self) -> dict[str, Any]:

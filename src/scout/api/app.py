@@ -16,12 +16,14 @@ from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
 from ..store.models import ApprovalStatus
 from ..team import ActorContext, Role, role_allows
+from ..tools.gateway import MCPServerConfig
 from .models import (
     ApprovalResolveRequest,
     CaseCreateRequest,
     DecisionRequest,
     EdgeDecisionRequest,
     ForkRunRequest,
+    MCPTestRequest,
     RunCreateRequest,
     SteerRequest,
     TeamMemberCreate,
@@ -167,6 +169,56 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_token)],
     ) -> dict[str, Any]:
         return actor.model_dump(mode="json")
+
+    # --------------------------------------------------------------------- MCP
+
+    @app.get("/api/mcp/config", dependencies=[Depends(require_token)])
+    def get_mcp_config(request: Request) -> dict[str, Any]:
+        return current_service(request).get_mcp_config()
+
+    @app.post("/api/mcp/servers")
+    def save_mcp_server(
+        body: MCPServerConfig,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).save_mcp_server(body)
+
+    @app.put("/api/mcp/servers/{server_id}")
+    def update_mcp_server(
+        server_id: str,
+        body: MCPServerConfig,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        if body.id != server_id:
+            raise ValueError("server id in body must match path")
+        return current_service(request).save_mcp_server(body)
+
+    @app.delete("/api/mcp/servers/{server_id}")
+    def delete_mcp_server(
+        server_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).delete_mcp_server(server_id)
+
+    @app.post("/api/mcp/test")
+    def test_mcp_server(
+        body: MCPTestRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).test_mcp_server(
+            config=body.config, server_id=body.server_id
+        )
+
+    @app.post("/api/mcp/reload")
+    def reload_mcp(
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_admin)],
+    ) -> dict[str, Any]:
+        return current_service(request).reload_gateway()
 
     # -------------------------------------------------------------------- team
 
