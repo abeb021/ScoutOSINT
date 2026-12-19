@@ -255,8 +255,7 @@ function isFallbackProvider(provider) {
   const name = String(provider.name || "").toLowerCase();
   const mode = String(provider.mode || "").toLowerCase();
   if (mode === "configured") return false;
-  if (name && name !== "web-local" && name !== "demo") return false;
-  return name === "web-local" || name === "demo" || mode === "demo" || mode === "local-web-planner";
+  return ["demo", "web-local"].includes(name) || ["demo", "local-web-planner"].includes(mode);
 }
 
 function updateProviderIndicators() {
@@ -264,10 +263,15 @@ function updateProviderIndicators() {
   const badge = document.getElementById("provider-badge");
   if (badge) {
     if (provider) {
-      const model = provider.model ? ` · ${provider.model}` : "";
-      badge.textContent = `provider: ${provider.name}${model} · ${provider.mode}`;
+      const fallback = isFallbackProvider(provider);
+      if (fallback) {
+        badge.textContent = "provider: local fallback";
+      } else {
+        const model = provider.model ? ` · ${provider.model}` : "";
+        badge.textContent = `provider: ${provider.name}${model} · ${provider.mode}`;
+      }
       badge.title = "Connect your AI";
-      badge.classList.toggle("badge-fallback", isFallbackProvider(provider));
+      badge.classList.toggle("badge-fallback", fallback);
     } else {
       badge.textContent = "provider: …";
       badge.classList.remove("badge-fallback");
@@ -291,8 +295,8 @@ async function loadConfig() {
     }
     const providerSelect = document.getElementById("run-provider");
     if (providerSelect) {
-      const profiles = Array.isArray(state.config.provider_profiles) ? state.config.provider_profiles : [];
-      const defaultId = state.config.default_provider_profile || "default";
+      const profiles = filterProviderProfiles(state.config.provider_profiles);
+      const defaultId = sanitizeProviderDefaultId(state.config.default_provider_profile || "default");
       providerSelect.innerHTML = profiles.map((profile) => {
         const id = profile.id;
         const label = profile.label || id;
@@ -498,26 +502,26 @@ function openNewCaseModal() {
     <form id="new-case-form" class="form-grid">
       <div class="field">
         <label for="case-title-input">Title</label>
-        <input id="case-title-input" required placeholder="e.g. Synthetic @demo investigation">
+        <input id="case-title-input" required placeholder="Investigation title">
       </div>
       <div class="field">
         <label for="case-question-input">Question</label>
-        <input id="case-question-input" required value="Which profiles belong to @demo?">
+        <input id="case-question-input" required placeholder="What should Scout look into?">
       </div>
       <div class="field-row">
         <div class="field">
           <label for="case-selector-input">Selector</label>
-          <input id="case-selector-input" required value="@demo">
+          <input id="case-selector-input" required placeholder="username, @handle, domain or email">
         </div>
         <div class="field">
           <label for="case-scope-input">Scope</label>
-          <input id="case-scope-input" required value="Synthetic fixture only; offline">
+          <input id="case-scope-input" required value="Public web and configured MCP sources; local session">
         </div>
       </div>
       <div class="field-row">
         <div class="field">
           <label for="case-auth-input">Authorization / legal basis</label>
-          <input id="case-auth-input" required value="Synthetic fixture data; authorized test case">
+          <input id="case-auth-input" required value="User-provided session request; analyst authorized local investigation">
         </div>
         <div class="field">
           <label for="case-retention-input">Retention TTL days (optional)</label>

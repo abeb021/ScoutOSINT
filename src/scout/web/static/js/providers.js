@@ -1,31 +1,18 @@
 const PROVIDER_PRESETS = [
   {
-    key: "deepseek",
-    name: "DeepSeek",
-    description: "DeepSeek API via OpenAI-compatible endpoint",
-    profile: {
-      id: "deepseek",
-      label: "DeepSeek API",
-      kind: "openai",
-      model: "deepseek-chat",
-      base_url: "https://api.deepseek.com/v1",
-      api_key_env: "DEEPSEEK_API_KEY",
-      timeout: 60,
-      json_mode: true,
-      input_cost_per_million: 0,
-      output_cost_per_million: 0,
-    },
-  },
-  {
-    key: "openai-compatible",
-    name: "OpenAI-compatible",
-    description: "Any /v1 chat-completions compatible endpoint",
+    key: "openai",
+    name: "OpenAI",
+    tag: "api",
+    description: "OpenAI API",
+    needsKey: true,
+    showBaseUrlMain: false,
+    models: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
     profile: {
       id: "openai",
-      label: "OpenAI-compatible",
+      label: "OpenAI",
       kind: "openai",
       model: "gpt-4o-mini",
-      base_url: "",
+      base_url: "https://api.openai.com/v1",
       api_key_env: "OPENAI_API_KEY",
       timeout: 60,
       json_mode: true,
@@ -36,7 +23,11 @@ const PROVIDER_PRESETS = [
   {
     key: "anthropic",
     name: "Anthropic",
-    description: "Claude API via the Anthropic Messages API",
+    tag: "api",
+    description: "Claude API",
+    needsKey: true,
+    showBaseUrlMain: false,
+    models: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"],
     profile: {
       id: "anthropic",
       label: "Anthropic",
@@ -51,12 +42,84 @@ const PROVIDER_PRESETS = [
     },
   },
   {
+    key: "deepseek",
+    name: "DeepSeek",
+    tag: "api",
+    description: "DeepSeek API",
+    needsKey: true,
+    showBaseUrlMain: false,
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    profile: {
+      id: "deepseek",
+      label: "DeepSeek",
+      kind: "openai",
+      model: "deepseek-chat",
+      base_url: "https://api.deepseek.com/v1",
+      api_key_env: "DEEPSEEK_API_KEY",
+      timeout: 60,
+      json_mode: true,
+      input_cost_per_million: 0,
+      output_cost_per_million: 0,
+    },
+  },
+  {
+    key: "openrouter",
+    name: "OpenRouter",
+    tag: "api",
+    description: "OpenRouter API",
+    needsKey: true,
+    showBaseUrlMain: false,
+    models: [
+      "openai/gpt-4o-mini",
+      "anthropic/claude-sonnet-4",
+      "deepseek/deepseek-chat",
+      "meta-llama/llama-3.1-70b-instruct",
+    ],
+    profile: {
+      id: "openrouter",
+      label: "OpenRouter",
+      kind: "openai",
+      model: "openai/gpt-4o-mini",
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_env: "OPENROUTER_API_KEY",
+      timeout: 60,
+      json_mode: true,
+      input_cost_per_million: 0,
+      output_cost_per_million: 0,
+    },
+  },
+  {
+    key: "ollama",
+    name: "Ollama (local)",
+    tag: "local",
+    description: "Local model server",
+    needsKey: false,
+    showBaseUrlMain: true,
+    models: ["llama3.1", "llama3.2", "qwen2.5", "mistral", "deepseek-r1"],
+    profile: {
+      id: "ollama",
+      label: "Ollama (local)",
+      kind: "openai",
+      model: "llama3.1",
+      base_url: "http://localhost:11434/v1",
+      api_key_env: "",
+      timeout: 120,
+      json_mode: true,
+      input_cost_per_million: 0,
+      output_cost_per_million: 0,
+    },
+  },
+  {
     key: "opencode",
-    name: "OpenCode",
-    description: "Drive Scout with your local OpenCode CLI agent",
+    name: "OpenCode CLI",
+    tag: "cli",
+    description: "Local CLI agent",
+    needsKey: false,
+    showBaseUrlMain: false,
+    models: ["opencode"],
     profile: {
       id: "opencode",
-      label: "OpenCode",
+      label: "OpenCode CLI",
       kind: "opencode",
       model: "opencode",
       base_url: "",
@@ -69,17 +132,21 @@ const PROVIDER_PRESETS = [
     },
   },
   {
-    key: "ollama",
-    name: "Local / Ollama",
-    description: "Local OpenAI-compatible model server on 127.0.0.1",
+    key: "custom",
+    name: "Custom OpenAI-compatible",
+    tag: "openai-compatible",
+    description: "Any /v1 endpoint",
+    needsKey: true,
+    showBaseUrlMain: true,
+    models: ["gpt-4o-mini", "gpt-4o", "llama3.1", "deepseek-chat", "qwen2.5"],
     profile: {
-      id: "ollama",
-      label: "Local / Ollama",
+      id: "custom",
+      label: "Custom OpenAI-compatible",
       kind: "openai",
-      model: "llama3.1",
-      base_url: "http://127.0.0.1:11434/v1",
-      api_key_env: "",
-      timeout: 120,
+      model: "gpt-4o-mini",
+      base_url: "",
+      api_key_env: "OPENAI_API_KEY",
+      timeout: 60,
       json_mode: true,
       input_cost_per_million: 0,
       output_cost_per_million: 0,
@@ -87,10 +154,87 @@ const PROVIDER_PRESETS = [
   },
 ];
 
+const DEFAULT_PROVIDER_PRESET_KEY = "openai";
+const CUSTOM_MODEL_VALUE = "__custom__";
+// Defensive hidden built-in provider identifier: keep it out of the profile UI.
+const HIDDEN_PROVIDER_KEY = "demo";
+
+function isHiddenProviderProfile(profile) {
+  if (!profile) return true;
+  return profile.id === HIDDEN_PROVIDER_KEY || profile.kind === HIDDEN_PROVIDER_KEY;
+}
+
+function filterProviderProfiles(profiles) {
+  return (Array.isArray(profiles) ? profiles : []).filter((profile) => !isHiddenProviderProfile(profile));
+}
+
+function sanitizeProviderDefaultId(value) {
+  const id = String(value || "").trim();
+  if (!id || id === HIDDEN_PROVIDER_KEY) return "default";
+  return id;
+}
+
+function providerPresetByKey(key) {
+  return PROVIDER_PRESETS.find((preset) => preset.key === key) || PROVIDER_PRESETS[0];
+}
+
+function providerSelectedPreset() {
+  return providerPresetByKey(state.providersPresetKey || DEFAULT_PROVIDER_PRESET_KEY);
+}
+
+function providerPresetModels(preset) {
+  const models = Array.isArray(preset?.models) ? preset.models.slice() : [];
+  if (preset?.profile?.model && !models.includes(preset.profile.model)) {
+    models.unshift(preset.profile.model);
+  }
+  return models;
+}
+
+function providerSlug(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function providerModelOptionsHtml(preset) {
+  return [
+    ...providerPresetModels(preset).map((model) => `<option value="${esc(model)}">${esc(model)}</option>`),
+    `<option value="${CUSTOM_MODEL_VALUE}">Custom model…</option>`,
+  ].join("");
+}
+
+function providerModelValue() {
+  const select = document.getElementById("provider-model");
+  const custom = document.getElementById("provider-model-custom");
+  if (select && select.value === CUSTOM_MODEL_VALUE) return (custom?.value || "").trim();
+  if (select) return (select.value || "").trim();
+  return (custom?.value || "").trim();
+}
+
+function presetKeyForProfile(profile) {
+  if (!profile) return DEFAULT_PROVIDER_PRESET_KEY;
+  const id = String(profile.id || "");
+  const direct = PROVIDER_PRESETS.find((preset) => preset.key === id || preset.profile.id === id);
+  if (direct) return direct.key;
+  const kind = String(profile.kind || "");
+  if (kind === "opencode") return "opencode";
+  if (kind === "anthropic") return "anthropic";
+  if (kind === "openai" || kind === "env") {
+    const base = String(profile.base_url || "").toLowerCase();
+    if (base.includes("openrouter.ai")) return "openrouter";
+    if (base.includes("api.deepseek.com")) return "deepseek";
+    if (base.includes("11434") || base.includes("localhost") || base.includes("127.0.0.1")) return "ollama";
+    if (base.includes("api.openai.com")) return "openai";
+    return "custom";
+  }
+  return "custom";
+}
+
 function providerPayloadFromConfig() {
   const cfg = state.config || {};
   const raw = Array.isArray(cfg.provider_profiles) ? cfg.provider_profiles : [];
-  const profiles = raw.map((profile) => ({ ...profile }));
+  const profiles = filterProviderProfiles(raw).map((profile) => ({ ...profile }));
   if (!profiles.some((profile) => profile.id === "default")) {
     const configured = Boolean(cfg.provider && cfg.provider.mode === "configured");
     profiles.unshift({
@@ -109,34 +253,29 @@ function providerPayloadFromConfig() {
       available: configured,
     });
   }
-  if (!profiles.some((profile) => profile.id === "demo")) {
-    profiles.push({
-      id: "demo",
-      label: "Offline DemoProvider",
-      kind: "demo",
-      model: "fixture",
-      base_url: null,
-      api_key_env: null,
-      command: null,
-      timeout: 60,
-      json_mode: false,
-      input_cost_per_million: 0,
-      output_cost_per_million: 0,
-      api_key_set: false,
-      available: true,
-    });
+  let defaultProfile = sanitizeProviderDefaultId(cfg.default_provider_profile || "default");
+  if (defaultProfile !== "default" && !profiles.some((profile) => profile.id === defaultProfile)) {
+    defaultProfile = "default";
   }
   return {
     profiles,
-    default_profile: cfg.default_provider_profile || "default",
+    default_profile: defaultProfile,
     active_provider: cfg.provider || null,
   };
 }
 
 function applyProvidersPayload(payload) {
   const base = providerPayloadFromConfig();
-  const profiles = Array.isArray(payload?.profiles) ? payload.profiles : base.profiles;
-  const defaultProfile = payload?.default_profile || base.default_profile || "default";
+  const rawProfiles = Array.isArray(payload?.profiles) ? payload.profiles : base.profiles;
+  const profiles = filterProviderProfiles(rawProfiles).map((profile) => ({ ...profile }));
+  if (!profiles.some((profile) => profile.id === "default")) {
+    const fallbackDefault = (base.profiles || []).find((profile) => profile.id === "default");
+    if (fallbackDefault) profiles.unshift({ ...fallbackDefault });
+  }
+  let defaultProfile = sanitizeProviderDefaultId(payload?.default_profile || base.default_profile || "default");
+  if (defaultProfile !== "default" && !profiles.some((profile) => profile.id === defaultProfile)) {
+    defaultProfile = "default";
+  }
   const active = payload?.active_provider || state.config?.provider || null;
   state.providers = {
     profiles,
@@ -161,7 +300,7 @@ async function loadProviders() {
 
 function providerProfilesList() {
   const payload = state.providers || providerPayloadFromConfig();
-  return Array.isArray(payload.profiles) ? payload.profiles : [];
+  return filterProviderProfiles(payload.profiles);
 }
 
 function providerBuiltins() {
@@ -173,15 +312,8 @@ function providerBuiltins() {
     available: false,
     api_key_set: false,
   };
-  const demoProfile = profiles.find((profile) => profile.id === "demo") || {
-    id: "demo",
-    label: "Offline DemoProvider",
-    kind: "demo",
-    available: true,
-    api_key_set: false,
-  };
-  const custom = profiles.filter((profile) => !["default", "demo"].includes(profile.id));
-  return { defaultProfile, demoProfile, custom };
+  const custom = profiles.filter((profile) => profile.id !== "default");
+  return { defaultProfile, custom };
 }
 
 function providerEditingProfile() {
@@ -205,17 +337,46 @@ function providerFormDefaults() {
   };
 }
 
+function generateProviderProfileId() {
+  const preset = providerSelectedPreset();
+  const model = providerModelValue() || preset.profile.model || "";
+  const modelSlug = providerSlug(model);
+  let base = providerSlug(preset.key) || "provider";
+  if (modelSlug && modelSlug !== base) base = `${base}-${modelSlug}`;
+  base = base.replace(/-+/g, "-").replace(/^-+|-+$/g, "") || "provider";
+  const existing = new Set(providerProfilesList().map((profile) => profile.id));
+  let candidate = base;
+  let suffix = 2;
+  while (existing.has(candidate) || candidate === "default") {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
 function syncProviderFormState() {
+  const preset = providerSelectedPreset();
   const kindEl = document.getElementById("provider-kind");
-  const kind = kindEl?.value || "openai";
+  const kind = (kindEl?.value || preset.profile.kind || "openai").trim();
+  const needsKey = Boolean(preset.needsKey) && kind !== "opencode" && kind !== "env";
   const baseField = document.querySelector('[data-provider-field="base_url"]');
-  const authField = document.querySelector('[data-provider-field="auth"]');
+  const apiKeyField = document.querySelector('[data-provider-field="api_key"]');
+  const envField = document.querySelector('[data-provider-field="env"]');
   const commandField = document.querySelector('[data-provider-field="command"]');
   const jsonField = document.querySelector('[data-provider-field="json_mode"]');
-  if (baseField) baseField.classList.toggle("hidden", kind === "opencode");
-  if (authField) authField.classList.toggle("hidden", kind === "opencode");
+  if (baseField) baseField.classList.toggle("hidden", kind === "opencode" || kind === "env");
+  if (apiKeyField) apiKeyField.classList.toggle("hidden", !needsKey);
+  if (envField) envField.classList.toggle("hidden", !needsKey);
   if (commandField) commandField.classList.toggle("hidden", kind !== "opencode");
   if (jsonField) jsonField.classList.toggle("hidden", kind !== "openai");
+
+  const modelSelect = document.getElementById("provider-model");
+  const modelCustom = document.getElementById("provider-model-custom");
+  if (modelSelect && modelCustom) {
+    const isCustom = modelSelect.value === CUSTOM_MODEL_VALUE;
+    modelCustom.classList.toggle("hidden", !isCustom);
+  }
+
   const baseUrl = document.getElementById("provider-base-url");
   const baseHint = document.getElementById("provider-base-url-hint");
   if (baseUrl) {
@@ -226,48 +387,79 @@ function syncProviderFormState() {
   if (baseHint) {
     baseHint.textContent = kind === "anthropic"
       ? "Optional — defaults to https://api.anthropic.com."
-      : "Required for OpenAI-compatible endpoints (e.g. https://api.deepseek.com/v1 or http://127.0.0.1:11434/v1).";
+      : "OpenAI-compatible endpoint, e.g. https://api.openai.com/v1 or a local server.";
   }
+
   const command = document.getElementById("provider-command");
   if (kind === "opencode" && command && !command.value.trim()) {
     command.value = "opencode run {prompt}";
   }
+
+  const editing = providerEditingProfile();
   const title = document.getElementById("provider-form-title");
   if (title) {
-    title.textContent = state.providersEditingId
-      ? `Edit profile: ${state.providersEditingId}`
-      : "Add custom profile";
+    title.textContent = editing
+      ? `Edit ${editing.label || editing.id}`
+      : `Connect ${preset.name}`;
   }
   const idInput = document.getElementById("provider-id");
-  if (idInput) idInput.disabled = Boolean(state.providersEditingId);
+  if (idInput) {
+    idInput.disabled = Boolean(state.providersEditingId);
+    idInput.placeholder = state.providersEditingId
+      ? ""
+      : "Auto-generated from provider + model";
+  }
+  const labelInput = document.getElementById("provider-label");
+  if (labelInput) {
+    const model = providerModelValue();
+    labelInput.placeholder = `Auto: ${preset.name}${model ? ` · ${model}` : ""}`;
+  }
   const apiKeyInput = document.getElementById("provider-api-key");
   const apiKeyHint = document.getElementById("provider-api-key-hint");
-  const existing = providerEditingProfile();
   if (apiKeyInput) {
-    apiKeyInput.placeholder = existing && existing.api_key_set
-      ? "Stored locally (0600) — never shown again"
-      : "Optional — stored locally (0600) and never returned";
+    apiKeyInput.placeholder = editing && editing.api_key_set
+      ? "Stored locally — leave blank to keep"
+      : "sk-…";
   }
   if (apiKeyHint) {
-    apiKeyHint.textContent = existing && existing.api_key_set
-      ? "A key is stored locally (0600) and never shown. Leave blank to keep it; type a new key to replace it."
-      : "Write-only: stored locally (0600) and never returned by the API.";
+    apiKeyHint.textContent = editing && editing.api_key_set
+      ? "Stored locally, never returned. Leave blank to keep the saved key; type a new key to replace it."
+      : "Stored locally, never returned.";
   }
 }
 
 function fillProviderForm(profile) {
-  const values = { ...providerFormDefaults(), ...(profile || {}) };
+  const preset = providerSelectedPreset();
+  const editing = Boolean(state.providersEditingId);
+  const values = { ...providerFormDefaults(), ...(preset.profile || {}), ...(profile || {}) };
   const setValue = (id, value) => {
     const element = document.getElementById(id);
     if (element) element.value = value;
   };
-  setValue("provider-id", values.id || "");
-  setValue("provider-label", values.label || "");
-  setValue(
-    "provider-kind",
-    ["openai", "anthropic", "opencode"].includes(values.kind) ? values.kind : "openai"
-  );
-  setValue("provider-model", values.model || "");
+  setValue("provider-id", editing ? (values.id || "") : "");
+  setValue("provider-label", editing ? (values.label || "") : "");
+  setValue("provider-kind", values.kind || preset.profile.kind || "openai");
+
+  const modelSelect = document.getElementById("provider-model");
+  const modelCustom = document.getElementById("provider-model-custom");
+  const currentModel = String(values.model || "");
+  const models = providerPresetModels(preset);
+  if (modelSelect) {
+    modelSelect.innerHTML = providerModelOptionsHtml(preset);
+    if (currentModel && models.includes(currentModel)) {
+      modelSelect.value = currentModel;
+      if (modelCustom) modelCustom.value = "";
+    } else if (currentModel) {
+      modelSelect.value = CUSTOM_MODEL_VALUE;
+      if (modelCustom) modelCustom.value = currentModel;
+    } else {
+      modelSelect.value = models[0] || CUSTOM_MODEL_VALUE;
+      if (modelCustom) modelCustom.value = "";
+    }
+  } else if (modelCustom) {
+    modelCustom.value = currentModel;
+  }
+
   setValue("provider-base-url", values.base_url || "");
   setValue("provider-api-key", "");
   setValue("provider-api-key-env", values.api_key_env || "");
@@ -279,17 +471,25 @@ function fillProviderForm(profile) {
   if (jsonMode) jsonMode.checked = values.json_mode !== false;
   const setDefault = document.getElementById("provider-set-default");
   if (setDefault) {
-    setDefault.checked = Boolean(profile && profile.id && profile.id === state.providersDefault);
+    if (state.providersEditingId) {
+      const existing = providerEditingProfile();
+      setDefault.checked = Boolean(existing && existing.id === state.providersDefault);
+    } else {
+      setDefault.checked = true;
+    }
   }
   syncProviderFormState();
 }
 
 function providerFormConfig() {
   const value = (id) => (document.getElementById(id)?.value || "").trim();
-  const id = value("provider-id");
-  const kind = value("provider-kind") || "openai";
-  const label = value("provider-label") || id;
-  const model = value("provider-model");
+  const preset = providerSelectedPreset();
+  const kind = value("provider-kind") || preset.profile.kind || "openai";
+  const model = providerModelValue();
+  let id = value("provider-id");
+  if (!id) id = state.providersEditingId || generateProviderProfileId();
+  const labelInput = value("provider-label");
+  const label = labelInput || `${preset.name}${model ? ` · ${model}` : ""}`;
   const baseUrl = value("provider-base-url");
   const envName = value("provider-api-key-env");
   const command = value("provider-command");
@@ -312,8 +512,8 @@ function providerFormConfig() {
     label,
     kind,
     model,
-    base_url: kind === "opencode" ? null : (baseUrl || null),
-    api_key_env: kind === "opencode" ? null : (envName || null),
+    base_url: kind === "opencode" || kind === "env" ? null : (baseUrl || null),
+    api_key_env: kind === "opencode" || kind === "env" ? null : (envName || null),
     command: kind === "opencode" ? (command || null) : null,
     timeout,
     json_mode: kind === "openai" ? Boolean(document.getElementById("provider-json-mode")?.checked) : false,
@@ -328,9 +528,12 @@ function validateProviderProfile(profile, { requireId = true } = {}) {
     if (!/^[a-z0-9_-]+$/.test(profile.id)) {
       throw new Error("Profile ID may only contain lowercase letters, numbers, hyphens and underscores");
     }
-    if (!state.providersEditingId && ["default", "demo"].includes(profile.id)) {
-      throw new Error("Profile ID 'default' and 'demo' are reserved for built-in profiles");
+    if (!state.providersEditingId && profile.id === "default") {
+      throw new Error("Profile ID 'default' is reserved for a built-in profile");
     }
+  }
+  if (!profile.model) {
+    throw new Error("Model is required");
   }
   if (profile.kind === "openai" && !profile.base_url) {
     throw new Error("Base URL is required for OpenAI-compatible profiles");
@@ -429,11 +632,6 @@ function renderProviderStatusPills(profile) {
     else pills.push(`<span class="pill fail">not configured</span>`);
     return pills.join("");
   }
-  if (profile.id === "demo") {
-    pills.push(`<span class="pill">offline</span>`);
-    if (profile.available !== false) pills.push(`<span class="pill pass">ready</span>`);
-    return pills.join("");
-  }
   if (profile.api_key_set) pills.push(`<span class="pill pass">API key set</span>`);
   if (profile.api_key_env && !profile.api_key_set) {
     pills.push(
@@ -451,27 +649,18 @@ function renderProviderStatusPills(profile) {
 
 function renderProviderCard(profile, { builtin = false } = {}) {
   const isDefault = profile.id === state.providersDefault;
-  const kind = profile.kind || (profile.id === "default" ? "env" : profile.id === "demo" ? "demo" : "custom");
+  const kind = profile.kind || (profile.id === "default" ? "env" : "custom");
   const label = profile.id === "default"
     ? "Environment-configured provider"
-    : profile.id === "demo"
-      ? "Offline DemoProvider"
-      : (profile.label || profile.id);
-  const description = profile.id === "default"
-    ? "Uses provider settings from your local environment (env)."
-    : profile.id === "demo"
-      ? "Offline fixture planner — no internet sources; for tests/demos"
-      : "Custom provider profile stored locally in Scout.";
+    : (profile.label || profile.id);
+  const subBits = [profile.id, kind];
+  if (profile.model) subBits.push(profile.model);
   const meta = [];
-  if (profile.id !== "default" && profile.id !== "demo") {
-    meta.push(`id: ${profile.id}`);
-  }
-  if (profile.model) meta.push(`model: ${profile.model}`);
-  if (profile.base_url) meta.push(`base URL: ${profile.base_url}`);
-  if (profile.api_key_env && !profile.api_key_set) meta.push(`env: ${profile.api_key_env}`);
+  if (profile.base_url && profile.id !== "default") meta.push(`base ${profile.base_url}`);
+  if (profile.api_key_env && !profile.api_key_set) meta.push(`env ${profile.api_key_env}`);
   if (profile.id === "default" && profile.label && profile.label !== label) meta.push(profile.label);
   const buttons = [
-    `<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" ${isDefault ? "disabled" : ""}>Make default</button>`,
+    `<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" ${isDefault ? "disabled" : ""}>Set default</button>`,
     `<button class="btn btn-ghost btn-sm" data-provider-test="${esc(profile.id)}">Test</button>`,
   ];
   if (!builtin) {
@@ -483,14 +672,14 @@ function renderProviderCard(profile, { builtin = false } = {}) {
       <div class="provider-card-head">
         <div>
           <div class="provider-card-title">${esc(label)}</div>
-          <div class="provider-card-sub">${esc(profile.id)}${builtin ? "" : ` · kind ${esc(kind)}`}</div>
+          <div class="provider-card-sub">${esc(subBits.join(" · "))}</div>
         </div>
         <div class="provider-pills">
           ${isDefault ? `<span class="pill pill-default">default</span>` : ""}
+          ${isDefault ? `<span class="pill pass">active</span>` : ""}
           <span class="pill provider-kind kind-${esc(kind)}">${esc(kind)}</span>
         </div>
       </div>
-      <p class="provider-card-desc">${esc(description)}</p>
       <div class="provider-pills">${renderProviderStatusPills(profile)}</div>
       ${meta.length ? `<div class="provider-meta">${esc(meta.join(" · "))}</div>` : ""}
       <div class="provider-card-actions">${buttons.join("")}</div>
@@ -499,31 +688,33 @@ function renderProviderCard(profile, { builtin = false } = {}) {
 }
 
 function renderProviderActiveSummary(profiles, defaultId) {
-  const defaultProfile = profiles.find((profile) => profile.id === defaultId) || {
-    id: defaultId,
-    label: defaultId,
+  const cleanDefaultId = sanitizeProviderDefaultId(defaultId);
+  const defaultProfile = profiles.find((profile) => profile.id === cleanDefaultId) || {
+    id: cleanDefaultId,
+    label: cleanDefaultId,
     available: false,
   };
   const active = state.providersActive || state.config?.provider || {};
   const fallback = isFallbackProvider(active);
+  const activeName = fallback ? "Local planner" : (active.name || "—");
+  const activeModel = fallback ? "deterministic" : (active.model || "—");
+  const activeMode = fallback ? "local fallback" : (active.mode || "—");
   const defaultLabel = defaultProfile.id === "default"
     ? "Environment-configured provider"
-    : defaultProfile.id === "demo"
-      ? "Offline DemoProvider"
-      : (defaultProfile.label || defaultProfile.id);
+    : (defaultProfile.label || defaultProfile.id);
   return `
     <div class="provider-active-summary">
       <div class="provider-summary-card">
         <span class="eyebrow">DEFAULT PROFILE</span>
-        <div class="provider-summary-value">${esc(defaultLabel)} <span class="pill">${esc(defaultId)}</span></div>
+        <div class="provider-summary-value">${esc(defaultLabel)} <span class="pill">${esc(cleanDefaultId)}</span></div>
         <div class="provider-pills">
           ${defaultProfile.available ? `<span class="pill pass">available</span>` : `<span class="pill">not available</span>`}
         </div>
       </div>
       <div class="provider-summary-card">
         <span class="eyebrow">ACTIVE PROVIDER</span>
-        <div class="provider-summary-value">${esc(active.name || "—")} · ${esc(active.model || "—")}</div>
-        <div class="provider-pills"><span class="pill">mode ${esc(active.mode || "—")}</span></div>
+        <div class="provider-summary-value">${esc(activeName)} · ${esc(activeModel)}</div>
+        <div class="provider-pills"><span class="pill">mode ${esc(activeMode)}</span></div>
       </div>
       <div class="provider-summary-card">
         <span class="eyebrow">STATUS</span>
@@ -533,7 +724,7 @@ function renderProviderActiveSummary(profiles, defaultId) {
             : `<span class="pill pass">external AI connected</span>`}
         </div>
         <div class="hint">${fallback
-          ? "No external AI yet — pick a real preset below or fill the form."
+          ? "No external AI yet — choose a provider above to connect."
           : "Your model is driving Scout's tools, map, evidence and policy gates."}</div>
       </div>
     </div>
@@ -546,137 +737,145 @@ function renderProvidersModal() {
   if (modal) modal.classList.add("modal-wide");
   document.getElementById("modal-eyebrow").textContent = "BRING YOUR AI · SCOUT IS THE SHOVEL";
   document.getElementById("modal-title").textContent = "Connect your AI";
-  const { defaultProfile, demoProfile, custom } = providerBuiltins();
-  const profiles = [defaultProfile, demoProfile, ...custom];
+  const { defaultProfile, custom } = providerBuiltins();
+  const profiles = [defaultProfile, ...custom];
   const activeSummary = renderProviderActiveSummary(profiles, state.providersDefault || "default");
   const defaultCard = renderProviderCard(defaultProfile, { builtin: true });
-  const demoCard = renderProviderCard(demoProfile, { builtin: true });
   const customCards = custom.map((profile) => renderProviderCard(profile)).join("");
   const customEmpty = custom.length
     ? ""
-    : `<div class="empty-note" style="margin:-8px 0 22px">No custom provider profiles yet. Pick a preset below or fill the form to connect your AI.</div>`;
-  const presetsHtml = PROVIDER_PRESETS.map((preset) => `
-    <button type="button" class="preset-card" data-provider-preset="${esc(preset.key)}">
-      <span class="preset-kind">${esc(preset.profile.kind)}</span>
-      <span class="preset-name">${esc(preset.name)}</span>
-      <span class="preset-desc">${esc(preset.description)}</span>
-    </button>
-  `).join("");
+    : `<div class="empty-note">No saved provider profiles yet. Pick a provider above to connect your AI.</div>`;
   const editing = providerEditingProfile();
-  const formValues = editing || providerFormDefaults();
+  const selectedPreset = providerSelectedPreset();
+  const selectedKind = (editing && editing.kind) || selectedPreset.profile.kind || "openai";
+  const needsKey = Boolean(selectedPreset.needsKey) && selectedKind !== "opencode" && selectedKind !== "env";
+  const showBaseMain = Boolean(selectedPreset.showBaseUrlMain) && selectedKind !== "opencode" && selectedKind !== "env";
+  const presetsHtml = PROVIDER_PRESETS.map((preset) => {
+    const isSelected = preset.key === selectedPreset.key;
+    return `
+      <button type="button" class="preset-card provider-preset ${isSelected ? "active is-active" : ""}" data-provider-preset="${esc(preset.key)}" aria-pressed="${isSelected ? "true" : "false"}">
+        <span class="preset-kind">${esc(preset.tag || preset.profile.kind)}</span>
+        <span class="preset-name">${esc(preset.name)}</span>
+        <span class="preset-desc">${esc(preset.description)}</span>
+      </button>
+    `;
+  }).join("");
+  const baseFieldHtml = `
+    <div class="field ${selectedKind === "opencode" || selectedKind === "env" ? "hidden" : ""}" data-provider-field="base_url">
+      <label for="provider-base-url">Base URL</label>
+      <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off">
+      <span class="hint" id="provider-base-url-hint">OpenAI-compatible endpoint URL.</span>
+    </div>
+  `;
+  const keyFieldHtml = needsKey
+    ? `
+      <div class="field" data-provider-field="api_key">
+        <label for="provider-api-key">API key</label>
+        <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…">
+        <span class="hint" id="provider-api-key-hint">Stored locally, never returned.</span>
+      </div>
+    `
+    : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
+      ? "Uses your local OpenCode CLI — no API key needed."
+      : selectedKind === "env"
+        ? "Uses local environment configuration."
+        : "Local endpoint — no API key needed."}</p>`;
   document.getElementById("modal-content").innerHTML = `
     <div class="providers-modal">
-      <div class="provider-intro">
-        Scout doesn't ship a model. Connect your provider — OpenCode, DeepSeek API, OpenAI-compatible endpoint, or Anthropic. Your key stays local; the agent gets only real registered MCP tools, the research map, evidence and policy gates.
-      </div>
       ${state.providersError ? `<div class="provider-notice">Provider management API unavailable (${esc(state.providersError)}). Showing local config fallback; saving changes requires the backend provider routes.</div>` : ""}
       ${activeSummary}
+      <div class="provider-section-head">
+        <div>
+          <div class="eyebrow">${editing ? "EDIT PROFILE" : "CONNECT PROVIDER"}</div>
+          <h3>${editing ? "Update your provider" : "Choose a provider"}</h3>
+        </div>
+        <div class="muted small">${editing ? "Leave the key blank to keep the saved key." : "Pick a provider, add a key, connect."}</div>
+      </div>
+      <div class="preset-grid provider-preset-grid" role="group" aria-label="Provider presets">
+        ${presetsHtml}
+      </div>
+      <div class="provider-form-card provider-connect-card">
+        <input type="hidden" id="provider-kind" value="${esc(selectedKind)}">
+        <div class="provider-form-head">
+          <div>
+            <div class="eyebrow">${editing ? "EDIT" : "CONNECT"}</div>
+            <h3 id="provider-form-title">${editing ? `Edit ${esc(editing.label || editing.id)}` : `Connect ${esc(selectedPreset.name)}`}</h3>
+          </div>
+          <span class="pill">write-only key</span>
+        </div>
+        <div class="form-grid provider-connect-fields">
+          ${keyFieldHtml}
+          <div class="field">
+            <label for="provider-model">Model</label>
+            <select id="provider-model">${providerModelOptionsHtml(selectedPreset)}</select>
+            <input id="provider-model-custom" class="hidden" placeholder="Enter model name" autocomplete="off" spellcheck="false" aria-label="Custom model">
+          </div>
+          ${showBaseMain ? baseFieldHtml : ""}
+          <label class="checkbox-line provider-default-line"><input type="checkbox" id="provider-set-default" checked> Set as default</label>
+        </div>
+        <details class="provider-advanced">
+          <summary>Advanced settings</summary>
+          <div class="form-grid provider-advanced-body">
+            <div class="field-row">
+              <div class="field">
+                <label for="provider-id">Profile ID</label>
+                <input id="provider-id" placeholder="Auto-generated from provider + model" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="provider-label">Label</label>
+                <input id="provider-label" placeholder="Auto from provider + model">
+              </div>
+            </div>
+            ${showBaseMain ? "" : baseFieldHtml}
+            <div class="field" data-provider-field="env">
+              <label for="provider-api-key-env">Environment variable for key</label>
+              <input id="provider-api-key-env" placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off">
+              <span class="hint">Optional env var fallback when no stored key is set.</span>
+            </div>
+            <div class="field ${selectedKind === "opencode" ? "" : "hidden"}" data-provider-field="command">
+              <label for="provider-command">Command</label>
+              <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false" autocomplete="off">
+              <span class="hint">Include the {prompt} placeholder.</span>
+            </div>
+            <div class="field-row provider-small-grid">
+              <div class="field"><label for="provider-timeout">Timeout (seconds)</label><input id="provider-timeout" type="number" min="1" value="60"></div>
+              <div class="field"><label for="provider-input-cost">Input $ / 1M tokens</label><input id="provider-input-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
+              <div class="field"><label for="provider-output-cost">Output $ / 1M tokens</label><input id="provider-output-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
+            </div>
+            <label class="checkbox-line" data-provider-field="json_mode"><input type="checkbox" id="provider-json-mode" checked> JSON mode (structured responses for OpenAI-compatible endpoints)</label>
+          </div>
+        </details>
+        <div class="provider-form-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="provider-save-btn">${editing ? "Save & use" : "Connect"}</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="provider-test-form-btn">Test connection</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="provider-reset-btn">${editing ? "Cancel edit" : "Reset"}</button>
+        </div>
+      </div>
       <div id="provider-test-result" class="provider-test-result hidden"></div>
       <div class="provider-section-head">
         <div>
-          <div class="eyebrow">YOUR PROVIDERS</div>
-          <h3>Profiles &amp; built-ins</h3>
+          <div class="eyebrow">SAVED PROFILES</div>
+          <h3>Your providers</h3>
         </div>
         <div class="muted small">Secrets are write-only and stay on this machine.</div>
       </div>
       <div class="provider-cards-grid">
         ${defaultCard}
-        ${demoCard}
         ${customCards}
       </div>
       ${customEmpty}
-      <div class="provider-section-head">
-        <div>
-          <div class="eyebrow">QUICK PRESETS</div>
-          <h3>Start from a provider preset</h3>
-        </div>
-        <div class="muted small">Presets only prefill the form — nothing is saved until you click Save profile.</div>
-      </div>
-      <div class="preset-grid">${presetsHtml}</div>
-      <div class="provider-form-card">
-        <div class="provider-form-head">
-          <div>
-            <div class="eyebrow">CUSTOM PROFILE</div>
-            <h3 id="provider-form-title">${editing ? `Edit profile: ${esc(editing.id)}` : "Add custom profile"}</h3>
-          </div>
-          <span class="pill">write-only keys</span>
-        </div>
-        <div class="form-grid">
-          <div class="field-row">
-            <div class="field">
-              <label for="provider-id">Profile ID</label>
-              <input id="provider-id" placeholder="e.g. deepseek" autocomplete="off" spellcheck="false">
-              <span class="hint">Lowercase letters, numbers, - and _ only. Shown as the profile id.</span>
-            </div>
-            <div class="field">
-              <label for="provider-label">Label</label>
-              <input id="provider-label" placeholder="e.g. DeepSeek API">
-            </div>
-          </div>
-          <div class="field-row">
-            <div class="field">
-              <label for="provider-kind">Kind</label>
-              <select id="provider-kind">
-                <option value="openai">openai · OpenAI-compatible</option>
-                <option value="anthropic">anthropic</option>
-                <option value="opencode">opencode · CLI command</option>
-              </select>
-              <span class="hint">Built-in env and demo profiles stay in Scout's built-in list.</span>
-            </div>
-            <div class="field">
-              <label for="provider-model">Model</label>
-              <input id="provider-model" placeholder="deepseek-chat">
-            </div>
-          </div>
-          <div class="field" data-provider-field="base_url">
-            <label for="provider-base-url">Base URL</label>
-            <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false">
-            <span class="hint" id="provider-base-url-hint">Required for OpenAI-compatible endpoints (e.g. https://api.deepseek.com/v1 or http://127.0.0.1:11434/v1).</span>
-          </div>
-          <div class="field-row" data-provider-field="auth">
-            <div class="field">
-              <label for="provider-api-key">API key (write-only)</label>
-              <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="Optional — stored locally (0600) and never returned">
-              <span class="hint" id="provider-api-key-hint">Write-only: stored locally (0600) and never returned by the API.</span>
-            </div>
-            <div class="field">
-              <label for="provider-api-key-env">Environment variable for key</label>
-              <input id="provider-api-key-env" placeholder="DEEPSEEK_API_KEY" spellcheck="false">
-              <span class="hint">Optional env var name (e.g. DEEPSEEK_API_KEY or ANTHROPIC_API_KEY). If both key and env are set, the stored key takes precedence.</span>
-            </div>
-          </div>
-          <div class="field" data-provider-field="command">
-            <label for="provider-command">Command (opencode only)</label>
-            <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false">
-            <span class="hint">OpenCode CLI command template; include the {prompt} placeholder. For example: opencode run {prompt}</span>
-          </div>
-          <div class="field-row provider-small-grid">
-            <div class="field"><label for="provider-timeout">Timeout (seconds)</label><input id="provider-timeout" type="number" min="1" value="60"></div>
-            <div class="field"><label for="provider-input-cost">Input $ / 1M tokens</label><input id="provider-input-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
-            <div class="field"><label for="provider-output-cost">Output $ / 1M tokens</label><input id="provider-output-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
-          </div>
-          <label class="checkbox-line" data-provider-field="json_mode"><input type="checkbox" id="provider-json-mode" checked> JSON mode (request structured JSON from OpenAI-compatible endpoints)</label>
-          <label class="checkbox-line"><input type="checkbox" id="provider-set-default"> Use as default AI</label>
-          <div class="provider-form-actions">
-            <button type="button" class="btn btn-ghost btn-sm" id="provider-test-form-btn">Test connection</button>
-            <button type="button" class="btn btn-primary btn-sm" id="provider-save-btn">Save profile</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="provider-reset-btn">Reset</button>
-          </div>
-        </div>
-      </div>
     </div>
   `;
-  fillProviderForm(formValues);
+  fillProviderForm(editing || selectedPreset.profile);
   renderProviderTestResult();
   document.querySelectorAll("[data-provider-preset]").forEach((button) => {
     button.addEventListener("click", () => {
-      const preset = PROVIDER_PRESETS.find((item) => item.key === button.dataset.providerPreset);
-      if (!preset) return;
+      const presetKey = button.dataset.providerPreset;
+      if (!state.providersEditingId && state.providersPresetKey === presetKey) return;
       state.providersEditingId = null;
+      state.providersPresetKey = presetKey;
       state.providersTestResult = null;
-      fillProviderForm(preset.profile);
-      renderProviderTestResult();
-      toast(`Preset loaded: ${preset.name}`);
+      renderProvidersModal();
     });
   });
   document.querySelectorAll("[data-provider-default]").forEach((button) => {
@@ -694,7 +893,10 @@ function renderProvidersModal() {
   });
   document.querySelectorAll("[data-provider-edit]").forEach((button) => {
     button.addEventListener("click", () => {
-      state.providersEditingId = button.dataset.providerEdit;
+      const profile = providerProfilesList().find((item) => item.id === button.dataset.providerEdit);
+      if (!profile) return;
+      state.providersEditingId = profile.id;
+      state.providersPresetKey = presetKeyForProfile(profile);
       state.providersTestResult = null;
       renderProvidersModal();
     });
@@ -702,8 +904,10 @@ function renderProvidersModal() {
   document.querySelectorAll("[data-provider-delete]").forEach((button) => {
     button.addEventListener("click", () => deleteProviderProfile(button.dataset.providerDelete));
   });
-  const kindSelect = document.getElementById("provider-kind");
-  if (kindSelect) kindSelect.addEventListener("change", syncProviderFormState);
+  const modelSelect = document.getElementById("provider-model");
+  if (modelSelect) modelSelect.addEventListener("change", syncProviderFormState);
+  const modelCustom = document.getElementById("provider-model-custom");
+  if (modelCustom) modelCustom.addEventListener("input", syncProviderFormState);
   const testFormBtn = document.getElementById("provider-test-form-btn");
   if (testFormBtn) testFormBtn.addEventListener("click", testProviderForm);
   const saveBtn = document.getElementById("provider-save-btn");
@@ -713,8 +917,7 @@ function renderProvidersModal() {
     resetBtn.addEventListener("click", () => {
       state.providersEditingId = null;
       state.providersTestResult = null;
-      fillProviderForm(providerFormDefaults());
-      renderProviderTestResult();
+      renderProvidersModal();
     });
   }
 }
@@ -724,6 +927,7 @@ async function openProvidersModal() {
   state.providersEditingId = null;
   state.providersTestResult = null;
   state.providersError = null;
+  state.providersPresetKey = DEFAULT_PROVIDER_PRESET_KEY;
   openModal(
     "BRING YOUR AI · SCOUT IS THE SHOVEL",
     "Connect your AI",
@@ -733,6 +937,10 @@ async function openProvidersModal() {
   if (modal) modal.classList.add("modal-wide");
   await loadProviders();
   if (state.modalMode !== "providers") return;
+  const defaultProfile = providerProfilesList().find((profile) => profile.id === state.providersDefault);
+  if (defaultProfile && defaultProfile.id !== "default" && defaultProfile.kind !== "env") {
+    state.providersPresetKey = presetKeyForProfile(defaultProfile);
+  }
   renderProvidersModal();
 }
 
@@ -798,7 +1006,7 @@ async function saveProviderProfile() {
     state.providersEditingId = null;
     state.providersTestResult = null;
     renderProvidersModal();
-    toast(editingId ? `Profile updated: ${editingId}` : `Profile saved: ${profile.id}`);
+    toast(editingId ? `Profile updated: ${editingId}` : `Connected: ${profile.label}`);
   } catch (error) {
     toast(error.message, true);
   } finally {

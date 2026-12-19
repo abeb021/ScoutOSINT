@@ -295,9 +295,9 @@ function renderChat(options = {}) {
 
   if (!(state.runs || []).length) {
     const starters = [
-      "Who is @demo? Map public profiles and linked accounts.",
-      "Check domain example.com for infrastructure and DNS.",
-      "Is this email sender legitimate? Assess sender@example.com.",
+      "Map public profiles and linked accounts for @username.",
+      "Check domain example.com for DNS, WHOIS and infrastructure.",
+      "Assess whether an email sender is legitimate: sender@example.com",
     ];
     parts.push(`
       <div class="chat-starters">
