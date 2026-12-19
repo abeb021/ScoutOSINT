@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -12,6 +13,26 @@ from ..domain.base import NonEmptyStr, ScoutModel
 
 class ProviderError(RuntimeError):
     """Normalized provider failure."""
+
+
+def retry_settings() -> tuple[int, float]:
+    """Return (max_retries, base_backoff_seconds) from environment."""
+
+    raw_retries = os.environ.get("SCOUT_LLM_MAX_RETRIES", "2").strip()
+    raw_backoff = os.environ.get("SCOUT_LLM_RETRY_BACKOFF", "0.1").strip()
+    try:
+        max_retries = max(0, int(raw_retries))
+    except ValueError:
+        max_retries = 2
+    try:
+        backoff = max(0.0, float(raw_backoff))
+    except ValueError:
+        backoff = 0.1
+    return max_retries, backoff
+
+
+def is_retryable_http_status(status_code: int) -> bool:
+    return status_code in {408, 409, 425, 429, 500, 502, 503, 504, 529}
 
 
 class ProviderCapabilities(ScoutModel):

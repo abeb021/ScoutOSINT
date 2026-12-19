@@ -14,7 +14,13 @@ from .base import (
     ProviderCapabilities,
     ProviderError,
     ProviderUsage,
+    is_retryable_http_status,
+    retry_settings,
 )
+
+
+class _RetryableProviderError(ProviderError):
+    """Provider error that is safe to retry (transient status/network)."""
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -86,12 +92,33 @@ class OpenAICompatibleProvider(LLMProvider):
         if self.json_mode:
             payload["response_format"] = {"type": "json_object"}
         started = time.monotonic()
-        try:
-            data = self._post(endpoint, headers, payload, retry_without_json_mode=True)
-        except httpx.TimeoutException as exc:
-            raise ProviderError(f"provider request timed out: {exc}") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"provider request failed: {exc}") from exc
+        max_retries, backoff = retry_settings()
+        data: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for attempt in range(max_retries + 1):
+            try:
+                data = self._post(endpoint, headers, payload, retry_without_json_mode=True)
+                break
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                if attempt < max_retries:
+                    time.sleep(backoff * (2**attempt))
+                    continue
+                raise ProviderError(f"provider request timed out: {exc}") from exc
+            except httpx.HTTPError as exc:
+                last_error = exc
+                if attempt < max_retries:
+                    time.sleep(backoff * (2**attempt))
+                    continue
+                raise ProviderError(f"provider request failed: {exc}") from exc
+            except _RetryableProviderError as exc:
+                last_error = exc
+                if attempt < max_retries:
+                    time.sleep(backoff * (2**attempt))
+                    continue
+                raise ProviderError(str(exc)) from exc
+        if data is None:  # pragma: no cover - defensive
+            raise ProviderError(f"provider request failed: {last_error}")
         latency = (time.monotonic() - started) * 1000.0
         try:
             choice = data["choices"][0]
@@ -151,7 +178,10 @@ class OpenAICompatibleProvider(LLMProvider):
                 response = client.post(endpoint, headers=headers, json=retry_payload)
             if response.status_code >= 400:
                 snippet = response.text[:500]
-                raise ProviderError(f"provider returned HTTP {response.status_code}: {snippet}")
+                message = f"provider returned HTTP {response.status_code}: {snippet}"
+                if is_retryable_http_status(response.status_code):
+                    raise _RetryableProviderError(message)
+                raise ProviderError(message)
             data = response.json()
         finally:
             if owns_client:

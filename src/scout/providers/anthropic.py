@@ -8,12 +8,14 @@ from typing import Any
 
 import httpx
 
-from .base import (
+from ..providers.base import (
     LLMProvider,
     LLMResponse,
     ProviderCapabilities,
     ProviderError,
     ProviderUsage,
+    is_retryable_http_status,
+    retry_settings,
 )
 
 
@@ -104,18 +106,34 @@ class AnthropicProvider(LLMProvider):
         started = time.monotonic()
         client = self._client or httpx.Client(timeout=self.timeout)
         owns_client = self._client is None
+        max_retries, backoff = retry_settings()
+        data: Any = None
         try:
-            response = client.post(endpoint, headers=headers, json=payload)
-            if response.status_code >= 400:
-                raise ProviderError(
-                    f"anthropic provider returned HTTP {response.status_code}: "
-                    f"{response.text[:500]}"
-                )
-            data = response.json()
-        except httpx.TimeoutException as exc:
-            raise ProviderError(f"provider request timed out: {exc}") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"provider request failed: {exc}") from exc
+            for attempt in range(max_retries + 1):
+                try:
+                    response = client.post(endpoint, headers=headers, json=payload)
+                    if response.status_code >= 400:
+                        message = (
+                            f"anthropic provider returned HTTP {response.status_code}: "
+                            f"{response.text[:500]}"
+                        )
+                        if is_retryable_http_status(response.status_code):
+                            if attempt < max_retries:
+                                time.sleep(backoff * (2**attempt))
+                                continue
+                        raise ProviderError(message)
+                    data = response.json()
+                    break
+                except httpx.TimeoutException as exc:
+                    if attempt < max_retries:
+                        time.sleep(backoff * (2**attempt))
+                        continue
+                    raise ProviderError(f"provider request timed out: {exc}") from exc
+                except httpx.HTTPError as exc:
+                    if attempt < max_retries:
+                        time.sleep(backoff * (2**attempt))
+                        continue
+                    raise ProviderError(f"provider request failed: {exc}") from exc
         finally:
             if owns_client:
                 client.close()
