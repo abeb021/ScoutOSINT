@@ -324,10 +324,15 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
         if parsed.get("final_url") or parsed.get("url")
     }
     if fetch_tool and candidates and len(fetch_obs) < min(2, len(candidates)):
-        next_candidate = next(
-            (item for item in candidates if str(item.get("url")) not in fetched_urls),
-            None,
-        )
+        attempted = len(fetch_obs)
+        next_candidate = None
+        index = attempted
+        while index < len(candidates):
+            candidate = candidates[index]
+            if str(candidate.get("url")) not in fetched_urls:
+                next_candidate = candidate
+                break
+            index += 1
         if next_candidate is not None:
             return {
                 "action": "call_tool",
