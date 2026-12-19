@@ -252,10 +252,8 @@ function updateCounts() {
 
 function isFallbackProvider(provider) {
   if (!provider) return false;
-  const name = String(provider.name || "").toLowerCase();
   const mode = String(provider.mode || "").toLowerCase();
-  if (mode === "configured") return false;
-  return ["demo", "web-local"].includes(name) || ["demo", "local-web-planner"].includes(mode);
+  return mode !== "configured";
 }
 
 function updateProviderIndicators() {

@@ -156,22 +156,14 @@ const PROVIDER_PRESETS = [
 
 const DEFAULT_PROVIDER_PRESET_KEY = "openai";
 const CUSTOM_MODEL_VALUE = "__custom__";
-// Defensive hidden built-in provider identifier: keep it out of the profile UI.
-const HIDDEN_PROVIDER_KEY = "demo";
-
-function isHiddenProviderProfile(profile) {
-  if (!profile) return true;
-  return profile.id === HIDDEN_PROVIDER_KEY || profile.kind === HIDDEN_PROVIDER_KEY;
-}
 
 function filterProviderProfiles(profiles) {
-  return (Array.isArray(profiles) ? profiles : []).filter((profile) => !isHiddenProviderProfile(profile));
+  return (Array.isArray(profiles) ? profiles : []).filter(Boolean);
 }
 
 function sanitizeProviderDefaultId(value) {
   const id = String(value || "").trim();
-  if (!id || id === HIDDEN_PROVIDER_KEY) return "default";
-  return id;
+  return id || "default";
 }
 
 function providerPresetByKey(key) {
