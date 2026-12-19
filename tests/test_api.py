@@ -75,7 +75,28 @@ def test_api_ui_auth_and_config(tmp_path: Path) -> None:
         assert index.status_code == 200
         assert "SCOUT AI" in index.text
         assert 'name="scout-token" content="test-token"' in index.text
-        assert client.get("/static/app.js").status_code == 200
+        for feature_marker in [
+            'data-map-view="graph"',
+            'data-map-view="timeline"',
+            'data-map-view="questions"',
+            'data-map-view="evidence"',
+            'id="steer-btn"',
+            'id="import-file"',
+            'id="tab-team"',
+            'id="identity-edges"',
+            'data-download-report="pdf"',
+        ]:
+            assert feature_marker in index.text
+        app_js = client.get("/static/app.js")
+        assert app_js.status_code == 200
+        for hook in [
+            "renderGraphView",
+            "renderTeam",
+            "steerActiveRun",
+            "importCaseBundle",
+            "decideEdge",
+        ]:
+            assert hook in app_js.text
         assert client.get("/static/styles.css").status_code == 200
 
         assert client.get("/api/health").status_code == 200

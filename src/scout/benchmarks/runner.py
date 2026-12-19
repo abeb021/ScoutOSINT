@@ -211,6 +211,10 @@ def run_benchmark(
             total_false_positives / total_findings if total_findings else 0.0, 4
         ),
         "completeness": round(matched_positive / len(positive_tasks) if positive_tasks else 1.0, 4),
+        "identity_resolution_accuracy": round(
+            sum(1 for item in task_results if item["matched_gold_answer"]) / total_tasks,
+            4,
+        ),
         "reproducibility_traceability": round(
             sum(1 for item in task_results if item["trace_complete"]) / total_tasks, 4
         ),

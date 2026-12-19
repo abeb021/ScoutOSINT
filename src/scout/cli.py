@@ -1,4 +1,4 @@
-"""Scout CLI: local server, demo, benchmark, and schema export."""
+"""Scout CLI: local server, client automation commands, demo, benchmark, schema export."""
 
 from __future__ import annotations
 
@@ -11,6 +11,30 @@ from typing import Any
 
 from .domain.export import write_json_schemas
 from .domain.policy import AutonomyMode
+
+
+def _print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True, default=str))
+
+
+def _add_client_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--url",
+        default="http://127.0.0.1:8765",
+        help="Scout local API base URL",
+    )
+    parser.add_argument("--token", default=None, help="Local API token (default env/file)")
+    parser.add_argument("--token-file", default=None, help="Path to local API token file")
+
+
+def _client(args: argparse.Namespace) -> Any:
+    from .sdk import ScoutClient
+
+    return ScoutClient(
+        base_url=args.url,
+        token=args.token,
+        token_path=args.token_file,
+    )
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -37,7 +61,11 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     from .runtime.service import ScoutService
 
     def run_in(data_dir: Path) -> int:
-        service = ScoutService(data_dir=data_dir, provider=DemoProvider(), token="cli-demo-token")
+        service = ScoutService(
+            data_dir=data_dir,
+            provider=DemoProvider(),
+            token="cli-demo-token",
+        )
         try:
             case = service.create_case(
                 title="Demo — @demo synthetic fixture",
@@ -75,7 +103,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     from .benchmarks.runner import run_benchmark
 
     result: dict[str, Any] = run_benchmark()
-    print(json.dumps(result, indent=2, sort_keys=True))
+    _print_json(result)
     return 0
 
 
@@ -89,6 +117,128 @@ def _cmd_mcp_server(_: argparse.Namespace) -> int:
     from .mcp_server.server import main as mcp_main
 
     mcp_main()
+    return 0
+
+
+# --------------------------------------------------------------- API client CLI
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        config = client.config()
+        diagnostics = client.diagnostics()
+        _print_json(
+            {
+                "me": client.me(),
+                "provider": config["provider"],
+                "tools": len(config.get("tools", [])),
+                "playbooks": [pb["name"] for pb in config.get("playbooks", [])],
+                "local_first": config.get("local_first"),
+                "settings": diagnostics.get("settings"),
+                "log_path": diagnostics.get("log_path"),
+            }
+        )
+    return 0
+
+
+def _cmd_cases(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.list_cases())
+    return 0
+
+
+def _cmd_case_create(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        case = client.create_case(
+            title=args.title,
+            question=args.question,
+            selector=args.selector,
+            scope=args.scope,
+            authorization=args.authorization,
+        )
+        _print_json(case)
+    return 0
+
+
+def _cmd_case_map(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.get_map(args.case_id))
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        run = client.start_run(
+            args.case_id,
+            mode=args.mode,
+            playbook=args.playbook,
+            max_steps=args.max_steps,
+            wait=not args.no_wait,
+        )
+        _print_json(run)
+        if run.get("status") == "awaiting_approval":
+            print(
+                "Run is awaiting approval. Use `scout approve CASE_ID` or the web UI.",
+                file=sys.stderr,
+            )
+    return 0
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        approval_id = args.approval_id
+        if not approval_id:
+            pending = client.list_approvals(args.case_id, status="pending")
+            if len(pending) != 1:
+                raise SystemExit(
+                    f"expected exactly one pending approval; found {len(pending)}; "
+                    "pass APPROVAL_ID explicitly"
+                )
+            approval_id = str(pending[0]["id"])
+        result = client.resolve_approval(
+            args.case_id,
+            approval_id,
+            approved=not args.deny,
+            note=args.note,
+            wait=not args.no_wait,
+        )
+        _print_json(result)
+    return 0
+
+
+def _cmd_case_report(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        data = client.export_report(args.case_id, args.format)
+        if args.output:
+            Path(args.output).write_bytes(data)
+            print(f"Wrote report to {args.output}")
+        else:
+            if args.format == "pdf":
+                raise SystemExit("PDF output is binary; pass --output FILE")
+            sys.stdout.write(data.decode("utf-8", errors="replace"))
+            if not data.endswith(b"\n"):
+                sys.stdout.write("\n")
+    return 0
+
+
+def _cmd_diagnostics(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        if args.case_id:
+            _print_json(client.case_diagnostics(args.case_id))
+        else:
+            _print_json(client.diagnostics())
+    return 0
+
+
+def _cmd_team(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.list_team())
+    return 0
+
+
+def _cmd_team_add(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.add_team_member(args.name, args.role))
     return 0
 
 
@@ -121,6 +271,76 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_server = sub.add_parser("mcp-server", help="Expose Scout as a stdio MCP server")
     mcp_server.set_defaults(func=_cmd_mcp_server)
+
+    status = sub.add_parser("status", help="Show local API status via client SDK")
+    _add_client_args(status)
+    status.set_defaults(func=_cmd_status)
+
+    cases = sub.add_parser("cases", help="List local cases via client SDK")
+    _add_client_args(cases)
+    cases.set_defaults(func=_cmd_cases)
+
+    case_create = sub.add_parser("case-create", help="Create a case via client SDK")
+    _add_client_args(case_create)
+    case_create.add_argument("--title", required=True)
+    case_create.add_argument("--question", required=True)
+    case_create.add_argument("--selector", required=True)
+    case_create.add_argument("--scope", required=True)
+    case_create.add_argument("--authorization", required=True)
+    case_create.set_defaults(func=_cmd_case_create)
+
+    case_map = sub.add_parser("case-map", help="Show a case research map")
+    _add_client_args(case_map)
+    case_map.add_argument("case_id")
+    case_map.set_defaults(func=_cmd_case_map)
+
+    run = sub.add_parser("run", help="Start an investigation run for a case")
+    _add_client_args(run)
+    run.add_argument("case_id")
+    run.add_argument(
+        "--mode",
+        choices=[AutonomyMode.RESTRICTED.value, AutonomyMode.UNRESTRICTED.value],
+        default=AutonomyMode.RESTRICTED.value,
+    )
+    run.add_argument("--playbook", default="person_username")
+    run.add_argument("--max-steps", type=int, default=12)
+    run.add_argument("--no-wait", action="store_true")
+    run.set_defaults(func=_cmd_run)
+
+    approve = sub.add_parser("approve", help="Approve or deny a pending tool call")
+    _add_client_args(approve)
+    approve.add_argument("case_id")
+    approve.add_argument("approval_id", nargs="?")
+    approve.add_argument("--deny", action="store_true")
+    approve.add_argument("--note", default=None)
+    approve.add_argument("--no-wait", action="store_true")
+    approve.set_defaults(func=_cmd_approve)
+
+    case_report = sub.add_parser("case-report", help="Export a case report")
+    _add_client_args(case_report)
+    case_report.add_argument("case_id")
+    case_report.add_argument(
+        "--format",
+        choices=["json", "markdown", "md", "html", "pdf"],
+        default="markdown",
+    )
+    case_report.add_argument("--output", default=None)
+    case_report.set_defaults(func=_cmd_case_report)
+
+    diagnostics = sub.add_parser("diagnostics", help="Show local diagnostics")
+    _add_client_args(diagnostics)
+    diagnostics.add_argument("case_id", nargs="?")
+    diagnostics.set_defaults(func=_cmd_diagnostics)
+
+    team = sub.add_parser("team", help="List local team members")
+    _add_client_args(team)
+    team.set_defaults(func=_cmd_team)
+
+    team_add = sub.add_parser("team-add", help="Create a local team member + token")
+    _add_client_args(team_add)
+    team_add.add_argument("name")
+    team_add.add_argument("--role", choices=["viewer", "analyst", "admin"], default="viewer")
+    team_add.set_defaults(func=_cmd_team_add)
 
     return parser
 
