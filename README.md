@@ -1,6 +1,8 @@
 # Scout AI / ScoutOSINT
 
-Open-source agentic harness for OSINT investigations: an investigation environment where AI agents plan, execute, verify, and document investigations across MCP tools, with every claim mapped to evidence and every action auditable.
+> *AI agents are already a powerful OSINT tool in the right hands—but it felt like digging with a stick. This is the shovel you were looking for.*
+
+**Scout is the OSINT harness for people who already have an AI.** Bring your own model/provider (OpenCode, DeepSeek, OpenAI-compatible, Anthropic, etc.) or agent; Scout gives it real registered MCP tools, a navigable research map, evidence provenance, policy/approval gates, a subject dossier workflow, replay and evaluation. The agent plans the investigation, but it cannot invent tools: only manifests from configured MCP servers exist, every call is schema/policy-checked, and every finding must resolve to retained evidence.
 
 > **Status:** Local-first product concept implemented as a working MVP+ scaffold (local API, full web UI, Python SDK, MCP server exposure, CLI, local team roles, parallel branches, playbooks, benchmark, diagnostics). Working names are Scout AI and ScoutOSINT; final product name and license remain OPEN.
 

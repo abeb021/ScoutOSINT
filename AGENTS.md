@@ -13,6 +13,7 @@ Read this before proposing changes, running untrusted commands, or changing syst
 
 Core rules for this project:
 
+- **Credo / positioning:** *“AI agents are already a powerful OSINT tool in the right hands—but it felt like digging with a stick. This is the shovel you were looking for.”* Scout is a harness for users who **already have an AI** (own LLM/provider/agent, e.g. OpenCode, DeepSeek API, OpenAI-compatible, Anthropic): the user brings the AI; Scout provides the shovel — real registered MCP tools, research map/navigation, evidence/provenance, policy/approvals, dossier, replay and evaluation. The agent must never invent tools or capabilities: only configured registry tools may be called, schemas/policies are enforced, and findings must link to evidence.
 - Scout is an **OSINT-specific open-source agentic harness/runtime**, not another packaged OSINT app, tool directory, data broker, or chat UI around web search.
 - It is independent of existing packaged OSINT agents (e.g. Aether, SpiderFoot); they are prior art/competitors, not dependencies, forks, or assumed integrations.
 - **Primary ICP:** OSINT analysts, running the harness themselves with their own LLM provider and tool keys.

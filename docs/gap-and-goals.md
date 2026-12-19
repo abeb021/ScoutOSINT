@@ -22,9 +22,11 @@ Read this before proposing architecture, features, positioning or implementation
 
 ## 1. One-line vision
 
-**Scout AI is an OSINT-specific harness that lets AI agents plan, execute, verify and document investigations across MCP tools, with every claim mapped to evidence and every action auditable.**
+**Scout AI is the OSINT harness for people who already have an AI: plug in your own model/agent (OpenCode, DeepSeek, OpenAI-compatible, Anthropic, etc.) and give it real MCP tools, a research map, evidence, policy gates and a dossier workflow — so the agent stops inventing tools and starts doing grounded investigations.**
 
-The product is the investigation environment — not the underlying datasets and not the individual OSINT tools.
+> **Credo:** *AI agents are already a powerful OSINT tool in the right hands—but it felt like digging with a stick. This is the shovel you were looking for.*
+
+The product is the investigation environment — not the underlying datasets, not the individual OSINT tools, and not another bundled agent. The user brings the AI; Scout provides the shovel: real registered tools, schema/policy governance, research state, evidence provenance, navigation/dossier, replay and evaluation. An agent may only call tools exposed by the registry; it never hallucinates tool capabilities or runs unregistered actions.
 
 ---
 
