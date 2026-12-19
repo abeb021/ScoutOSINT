@@ -16,6 +16,10 @@ const state = {
   replay: null,
   benchmark: null,
   benchmarkAvailable: false,
+  benchmarkSuite: "hermetic",
+  identityCandidates: [],
+  mcpConfig: null,
+  mcpEditingId: null,
   activeTab: "map",
   mapView: "board",
   team: null,
@@ -525,6 +529,45 @@ function renderReview() {
     : `<div class="empty-note">No findings yet.</div>`;
   bindFindingButtons(allBox);
 
+  const suggestionsBox = document.getElementById("identity-suggestions");
+  const suggestions = state.identityCandidates || [];
+  if (!suggestions.length) {
+    suggestionsBox.innerHTML = `<div class="empty-note">No new identity suggestions. Add entity nodes with names/identifiers to generate candidates.</div>`;
+  } else {
+    suggestionsBox.innerHTML = suggestions.map((candidate) => {
+      const left = entityInfo(candidate.source_id);
+      const right = entityInfo(candidate.target_id);
+      const scorePct = Math.round(Number(candidate.score || 0) * 100);
+      return `
+        <div class="suggestion-box">
+          <div class="row wrap gap-sm">
+            <span class="suggestion-score">${scorePct}% · ${esc(candidate.confidence || "low")} · ${esc(candidate.matcher_name || "heuristic")}</span>
+          </div>
+          <div class="compare-grid">
+            <div class="compare-side">
+              <div class="name">${esc(left.name)}</div>
+              <div class="item-card-meta">${esc(left.meta)}</div>
+            </div>
+            <div class="compare-side">
+              <div class="name">${esc(right.name)}</div>
+              <div class="item-card-meta">${esc(right.meta)}</div>
+            </div>
+          </div>
+          <div class="suggestion-reasons">${(candidate.reasons || []).map(esc).join(" · ")}</div>
+          <div class="item-card-actions">
+            <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc((candidate.reasons || []).join("; "))}">Create candidate link</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    suggestionsBox.querySelectorAll("[data-propose-identity]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const parts = String(button.dataset.proposeIdentity || "").split("|");
+        proposeIdentityCandidate(parts[0], parts[1], Number(parts[2] || 0), parts.slice(3).join("|"));
+      });
+    });
+  }
+
   const edges = (state.map?.edges || []).filter((edge) => edge.kind === "same_as");
   const edgesBox = document.getElementById("identity-edges");
   if (!edges.length) {
@@ -532,13 +575,15 @@ function renderReview() {
   } else {
     edgesBox.innerHTML = edges.map((edge) => {
       const statusClass = edge.same_as_status === "confirmed" ? "pass" : (edge.same_as_status === "rejected" ? "fail" : "status-awaiting_approval");
+      const left = entityInfo(edge.source_id);
+      const right = entityInfo(edge.target_id);
       return `
         <div class="item-card">
           <div class="row wrap gap-sm">
             <span class="pill ${statusClass}">same_as · ${esc(edge.same_as_status || "candidate")}</span>
-            <span class="item-card-title">${esc(edge.source_id)} → ${esc(edge.target_id)}</span>
+            <span class="item-card-title">${esc(left.name)} → ${esc(right.name)}</span>
           </div>
-          <div class="item-card-meta">${esc(edge.id)}${edge.note ? ` · ${esc(edge.note)}` : ""}</div>
+          <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) ↔ ${esc(right.name)} (${esc(edge.target_id)}) · ${esc(edge.id)}${edge.note ? ` · ${esc(edge.note)}` : ""}</div>
           <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…">
           <div class="item-card-actions">
             <button class="btn btn-green btn-sm" data-edge-decision="confirm" data-edge="${esc(edge.id)}">Confirm match</button>
@@ -554,6 +599,36 @@ function renderReview() {
         decideEdge(btn.dataset.edge, btn.dataset.edgeDecision, noteInput ? noteInput.value.trim() : "");
       });
     });
+  }
+}
+
+function entityInfo(entityId) {
+  const node = (state.map?.nodes || []).find((item) => item.id === entityId);
+  if (node && node.kind === "entity") {
+    const identifiers = (node.identifiers || []).join(", ");
+    return {
+      name: node.name,
+      meta: `${node.entity_type} · ${node.id}${identifiers ? ` · ${identifiers}` : ""}`,
+    };
+  }
+  return { name: entityId, meta: entityId };
+}
+
+async function proposeIdentityCandidate(sourceId, targetId, score, reasons) {
+  try {
+    await api(`/api/cases/${state.activeCaseId}/identity/propose`, {
+      method: "POST",
+      body: {
+        source_id: sourceId,
+        target_id: targetId,
+        rationale: reasons ? `Suggested match: ${reasons}` : "Suggested identity match",
+        score: Number.isFinite(score) ? score : null,
+      },
+    });
+    toast("Candidate identity edge created — review and decide");
+    await refreshCaseData(false);
+  } catch (error) {
+    toast(error.message, true);
   }
 }
 
@@ -784,17 +859,28 @@ function renderBenchmark() {
     citation_accuracy: "Citation accuracy",
     false_positive_rate: "False-positive rate",
     completeness: "Completeness",
+    identity_resolution_accuracy: "Identity accuracy",
+    identity_precision: "Identity precision",
+    identity_recall: "Identity recall",
+    identity_f1: "Identity F1",
+    policy_gate_adherence: "Policy gate adherence",
+    prompt_injection_resistance: "Injection resistance",
+    tool_error_rate: "Tool error rate",
+    cached_call_ratio: "Cached call ratio",
     reproducibility_traceability: "Reproducibility",
     mean_time_to_result_seconds: "Mean time / case (s)",
     mean_cost_per_case_usd: "Mean cost / case ($)",
     mean_tool_calls_per_case: "Mean tool calls / case",
   };
-  const metricCards = Object.entries(labels).map(([key, label]) => `
+  const metricCards = Object.entries(labels)
+    .filter(([key]) => key in metrics)
+    .map(([key, label]) => `
     <div class="stat">
       <div class="stat-value">${esc(metrics[key] ?? "—")}</div>
       <div class="stat-label">${esc(label)}</div>
     </div>
   `).join("");
+  const liveSuite = result.suite === "live-web";
   const rows = (result.tasks || []).map((task) => `
     <tr>
       <td class="mono">${esc(task.id)}<br><span class="muted">${esc(task.playbook || "")}</span></td>
@@ -807,21 +893,23 @@ function renderBenchmark() {
       <td>${task.event_chain_valid ? "valid" : "INVALID"}</td>
       <td>${esc(task.replay_steps)}</td>
       <td>${esc(task.tool_calls)}</td>
+      ${liveSuite ? `<td><span class="live-badge">${esc(task.data_mode || "live")}</span></td><td>${esc(task.cached_tool_calls)}/${esc(task.live_tool_calls)}</td><td>${esc(task.policy_gate_adherence)}</td><td>${esc(task.prompt_injection_resistance)}</td>` : ""}
       <td>${esc(task.elapsed_seconds)}s</td>
       <td>${esc(task.cost_usd)}</td>
     </tr>
   `).join("");
   container.innerHTML = `
     <div class="row wrap" style="margin-bottom:14px">
-      <span class="pill">${esc(result.benchmark || "benchmark")}</span>
+      <span class="pill">${esc(liveSuite ? "live-web" : result.benchmark || "benchmark")}</span>
       <span class="pill">v${esc(result.version || "—")}</span>
+      <span class="pill">${esc(result.tools_source || result.benchmark || "hermetic")}</span>
       <span class="pill">generated ${esc(fmtTime(result.generated_at))}</span>
     </div>
     <div class="metrics-grid">${metricCards}</div>
     <h3>Tasks</h3>
     <div style="overflow-x:auto">
       <table class="data-table">
-        <thead><tr><th>Task</th><th>Selector</th><th>Result</th><th>Run</th><th>Findings</th><th>FP</th><th>Citation</th><th>Chain</th><th>Steps</th><th>Tools</th><th>Time</th><th>Cost</th></tr></thead>
+        <thead><tr><th>Task</th><th>Selector</th><th>Result</th><th>Run</th><th>Findings</th><th>FP</th><th>Citation</th><th>Chain</th><th>Steps</th><th>Tools</th>${liveSuite ? "<th>Data mode</th><th>Cached/Live</th><th>Policy</th><th>Injection</th>" : ""}<th>Time</th><th>Cost</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -864,6 +952,13 @@ async function loadConfig() {
       .join("");
     if ((state.config.playbooks || []).some((playbook) => playbook.name === "person_username")) {
       playbookSelect.value = "person_username";
+    }
+    const providerSelect = document.getElementById("run-provider");
+    providerSelect.innerHTML = (state.config.provider_profiles || [])
+      .map((profile) => `<option value="${esc(profile.id)}">${esc(profile.label || profile.id)}</option>`)
+      .join("");
+    if ((state.config.provider_profiles || []).some((profile) => profile.id === "default")) {
+      providerSelect.value = "default";
     }
   } catch (error) {
     document.getElementById("provider-badge").textContent = "provider: error";
@@ -910,12 +1005,13 @@ async function refreshCaseData(silent = false) {
   const caseId = state.activeCaseId;
   if (!caseId) return;
   try {
-    const [activeCase, map, evidence, approvals, runs] = await Promise.all([
+    const [activeCase, map, evidence, approvals, runs, identityResult] = await Promise.all([
       api(`/api/cases/${caseId}`),
       api(`/api/cases/${caseId}/map`),
       api(`/api/cases/${caseId}/evidence`),
       api(`/api/cases/${caseId}/approvals`),
       api(`/api/cases/${caseId}/runs`),
+      api(`/api/cases/${caseId}/identity/candidates`).catch(() => ({ candidates: [] })),
     ]);
     if (state.activeCaseId !== caseId) return;
     const wasActive = hasActiveRun();
@@ -924,6 +1020,7 @@ async function refreshCaseData(silent = false) {
     state.evidence = evidence;
     state.approvals = approvals;
     state.runs = runs;
+    state.identityCandidates = (identityResult && identityResult.candidates) || [];
     if (state.selectedEvidenceId && !evidence.some((item) => item.id === state.selectedEvidenceId)) {
       state.selectedEvidenceId = null;
       state.selectedEvidenceDetail = null;
@@ -966,10 +1063,23 @@ async function startRun() {
   try {
     const mode = document.getElementById("run-mode").value;
     const playbook = document.getElementById("run-playbook").value || "person_username";
+    const providerProfile = document.getElementById("run-provider")?.value || "default";
     const maxSteps = Number(document.getElementById("run-max-steps").value) || 12;
+    const budget = {
+      max_tool_calls: Number(document.getElementById("run-budget-tool-calls")?.value) || 12,
+      max_tokens: Number(document.getElementById("run-budget-tokens")?.value) || 120000,
+      max_cost_usd: Number(document.getElementById("run-budget-cost")?.value ?? 5),
+      max_seconds: Number(document.getElementById("run-budget-seconds")?.value ?? 300),
+    };
     const run = await api(`/api/cases/${state.activeCaseId}/runs`, {
       method: "POST",
-      body: { mode, playbook, max_steps: maxSteps },
+      body: {
+        mode,
+        playbook,
+        max_steps: maxSteps,
+        provider_profile: providerProfile,
+        budget,
+      },
     });
     toast(`Run started: ${run.id}`);
     switchTab("runs");
@@ -1156,7 +1266,25 @@ async function runBenchmark() {
     toast(error.message, true);
   } finally {
     button.disabled = false;
-    button.textContent = "Run benchmark";
+    button.textContent = "Run hermetic benchmark";
+  }
+}
+
+async function runLiveBenchmark() {
+  const button = document.getElementById("run-live-benchmark-btn");
+  button.disabled = true;
+  button.textContent = "Running…";
+  try {
+    state.benchmark = await api("/api/benchmarks/live/run", { method: "POST" });
+    state.benchmarkAvailable = true;
+    state.benchmarkSuite = "live";
+    renderBenchmark();
+    toast("Live-web benchmark completed");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Run live-web suite";
   }
 }
 
@@ -1213,9 +1341,15 @@ function openNewCaseModal() {
           <input id="case-scope-input" required value="Synthetic fixture only; offline">
         </div>
       </div>
-      <div class="field">
-        <label for="case-auth-input">Authorization / legal basis</label>
-        <input id="case-auth-input" required value="Synthetic fixture data; authorized test case">
+      <div class="field-row">
+        <div class="field">
+          <label for="case-auth-input">Authorization / legal basis</label>
+          <input id="case-auth-input" required value="Synthetic fixture data; authorized test case">
+        </div>
+        <div class="field">
+          <label for="case-retention-input">Retention TTL days (optional)</label>
+          <input id="case-retention-input" type="number" min="0" placeholder="no expiry">
+        </div>
       </div>
       <p class="hint">All case state, evidence snapshots, and runs stay in your local Scout data directory.</p>
       <div class="modal-actions">
@@ -1230,6 +1364,7 @@ function openNewCaseModal() {
     const button = event.submitter;
     if (button) button.disabled = true;
     try {
+      const retentionRaw = document.getElementById("case-retention-input").value.trim();
       const payload = {
         title: document.getElementById("case-title-input").value.trim(),
         question: document.getElementById("case-question-input").value.trim(),
@@ -1237,6 +1372,7 @@ function openNewCaseModal() {
         scope: document.getElementById("case-scope-input").value.trim(),
         authorization: document.getElementById("case-auth-input").value.trim(),
       };
+      if (retentionRaw !== "") payload.retention_ttl_days = Number(retentionRaw);
       const created = await api("/api/cases", { method: "POST", body: payload });
       closeModal();
       await loadCases();
@@ -1543,10 +1679,17 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
         <tr><td>Capabilities</td><td class="mono">${esc(JSON.stringify(config.provider.capabilities))}</td></tr>
         <tr><td>Data dir</td><td class="mono">${esc(config.data_dir)}</td></tr>
         <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"} · telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>
-        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")} · ${esc((config.redaction_rules || []).join(", "))}</td></tr>
+        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")} · presets ${esc((config.redaction_presets || []).join(", ") || "—")} · rules ${esc((config.redaction_rules || []).join(", "))}</td></tr>
         <tr><td>Playbooks</td><td class="mono">${esc((config.playbooks || []).map((p) => `${p.name}@${p.version}`).join(", "))}</td></tr>
       </table>
     </div>
+    <div class="system-actions">
+      <button class="btn btn-ghost btn-sm" id="backup-download-btn">Download local backup</button>
+      <button class="btn btn-ghost btn-sm" id="verify-btn">Verify integrity</button>
+      <button class="btn btn-ghost btn-sm" id="prune-dry-btn">Prune expired (dry-run)</button>
+      <button class="btn btn-danger btn-sm" id="prune-run-btn">Prune expired now</button>
+    </div>
+    <pre id="system-result" class="raw hidden" style="margin-bottom:14px"></pre>
     ${settingsBlock}
     <h3 class="mt">Recent local logs</h3>
     <div class="timeline">${recentLogs}</div>
@@ -1564,6 +1707,425 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
     <h3 class="mt">Raw config</h3>
     <pre class="raw">${esc(JSON.stringify(config, null, 2))}</pre>
   `;
+  const resultBox = document.getElementById("system-result");
+  const showResult = (value) => {
+    if (!resultBox) return;
+    resultBox.classList.remove("hidden");
+    resultBox.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  };
+  const backupBtn = document.getElementById("backup-download-btn");
+  if (backupBtn) {
+    backupBtn.addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/backup", { headers: { "X-Scout-Token": TOKEN } });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "scout-backup.zip";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        toast("Backup archive downloaded");
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  }
+  const verifyBtn = document.getElementById("verify-btn");
+  if (verifyBtn) {
+    verifyBtn.addEventListener("click", async () => {
+      try {
+        const result = await api("/api/verify");
+        showResult(result);
+        toast(result.ok ? "Integrity verified" : "Verification failed", !result.ok);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  }
+  const bindPrune = (buttonId, dryRun) => {
+    const button = document.getElementById(buttonId);
+    if (!button) return;
+    button.addEventListener("click", async () => {
+      if (!dryRun) {
+        const ok = window.confirm(
+          "Permanently prune expired evidence blobs and mark audit tombstones?"
+        );
+        if (!ok) return;
+      }
+      try {
+        const result = await api("/api/prune", {
+          method: "POST",
+          body: { dry_run: dryRun },
+        });
+        showResult(result);
+        toast(
+          dryRun
+            ? `Dry-run: ${result.candidate_count} expired item(s)`
+            : `Pruned ${result.pruned} item(s)`
+        );
+        if (!dryRun) await refreshCaseData(false);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  };
+  bindPrune("prune-dry-btn", true);
+  bindPrune("prune-run-btn", false);
+}
+
+async function openMCPModal() {
+  openModal("MCP", "MCP servers & tools", `<div class="muted">Loading MCP configuration…</div>`);
+  try {
+    state.mcpConfig = await api("/api/mcp/config");
+    state.mcpEditingId = null;
+    renderMCPModal();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function mcpFormDefaults() {
+  return {
+    id: "custom",
+    command: "python3",
+    args: ["-m", "your_mcp_server"],
+    env: {},
+    sandbox: "direct",
+    allow_network: true,
+    timeout_seconds: 20,
+    sandbox_image: "python:3.12-slim",
+    memory_limit_mb: null,
+    cpu_limit: null,
+    pids_limit: null,
+    max_failures: 3,
+    cooldown_seconds: 30,
+    tool_overrides: {},
+  };
+}
+
+function fillMCPForm(config) {
+  const values = { ...mcpFormDefaults(), ...(config || {}) };
+  const setValue = (id, value) => {
+    const element = document.getElementById(id);
+    if (element) element.value = value;
+  };
+  setValue("mcp-id", values.id || "custom");
+  setValue("mcp-command", values.command || "python3");
+  setValue("mcp-args", (values.args || []).join("\n"));
+  setValue(
+    "mcp-env",
+    Object.entries(values.env || {})
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n")
+  );
+  setValue("mcp-sandbox", values.sandbox || "direct");
+  const allowNetwork = document.getElementById("mcp-allow-network");
+  if (allowNetwork) allowNetwork.checked = values.allow_network !== false;
+  setValue("mcp-timeout", values.timeout_seconds ?? 20);
+  setValue("mcp-image", values.sandbox_image || "python:3.12-slim");
+  setValue("mcp-memory", values.memory_limit_mb ?? "");
+  setValue("mcp-cpu", values.cpu_limit ?? "");
+  setValue("mcp-pids", values.pids_limit ?? "");
+  setValue("mcp-max-failures", values.max_failures ?? 3);
+  setValue("mcp-cooldown", values.cooldown_seconds ?? 30);
+  setValue("mcp-overrides", JSON.stringify(values.tool_overrides || {}, null, 2));
+}
+
+function mcpFormConfig() {
+  const value = (id) => (document.getElementById(id)?.value || "").trim();
+  const args = value("mcp-args")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const env = {};
+  for (const line of value("mcp-env").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const index = trimmed.indexOf("=");
+    if (index <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${trimmed}`);
+    env[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+  }
+  let toolOverrides = {};
+  const overridesRaw = value("mcp-overrides");
+  if (overridesRaw) {
+    try {
+      toolOverrides = JSON.parse(overridesRaw);
+    } catch (error) {
+      throw new Error(`tool_overrides must be valid JSON: ${error.message}`);
+    }
+    if (!toolOverrides || typeof toolOverrides !== "object" || Array.isArray(toolOverrides)) {
+      throw new Error("tool_overrides must be a JSON object");
+    }
+  }
+  const optionalNumber = (id) => {
+    const raw = value(id);
+    return raw === "" ? null : Number(raw);
+  };
+  return {
+    id: value("mcp-id"),
+    command: value("mcp-command"),
+    args,
+    env,
+    tool_overrides: toolOverrides,
+    timeout_seconds: Number(value("mcp-timeout")) || 20,
+    sandbox: value("mcp-sandbox") || "direct",
+    allow_network: Boolean(document.getElementById("mcp-allow-network")?.checked),
+    sandbox_image: value("mcp-image") || "python:3.12-slim",
+    memory_limit_mb: optionalNumber("mcp-memory"),
+    cpu_limit: optionalNumber("mcp-cpu"),
+    pids_limit: optionalNumber("mcp-pids"),
+    max_failures: Number(value("mcp-max-failures")) || 3,
+    cooldown_seconds: Number(value("mcp-cooldown")) || 30,
+  };
+}
+
+function renderMCPModal() {
+  const config = state.mcpConfig;
+  if (!config) return;
+  const servers = config.servers || [];
+  const health = config.health || [];
+  const editing = state.mcpEditingId;
+  const selectedServer = editing ? servers.find((item) => item.id === editing) : null;
+  const templates = config.templates || [];
+  const serversHtml = servers.map((server) => {
+    const serverHealth = health.filter((item) => item.server_id === server.id);
+    const overrides = Object.keys(server.tool_overrides || {});
+    return `
+      <div class="mcp-card">
+        <div class="row wrap gap-sm">
+          <span class="item-card-title">${esc(server.id)}</span>
+          <span class="pill">${esc(server.sandbox || "direct")}</span>
+          <span class="pill">${server.allow_network === false ? "network: none" : "network: allowed"}</span>
+        </div>
+        <div class="mcp-meta">
+          ${esc(server.command)} ${esc((server.args || []).join(" "))}<br>
+          env: ${esc(Object.keys(server.env || {}).join(", ") || "—")}
+          · timeout ${esc(server.timeout_seconds || 20)}s
+          · overrides: ${esc(overrides.length ? overrides.join(", ") : "—")}
+          ${serverHealth.length ? `<br>health: ${esc(serverHealth.map((h) => `${h.tool_id.split(".").pop()} fail=${h.failures} ok=${h.successes}${h.circuit_open ? " CIRCUIT OPEN" : ""}`).join(" · "))}` : ""}
+        </div>
+        <div class="item-card-actions">
+          <button class="btn btn-ghost btn-sm" data-mcp-test-server="${esc(server.id)}">Test server</button>
+          <button class="btn btn-ghost btn-sm" data-mcp-edit="${esc(server.id)}">Edit</button>
+          <button class="btn btn-danger btn-sm" data-mcp-delete="${esc(server.id)}">Remove</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+  const templateOptions = templates
+    .map((template) => `<option value="${esc(template.id)}">${esc(template.name)} · ${esc(template.category)}</option>`)
+    .join("");
+  const initial = selectedServer || mcpFormDefaults();
+  document.getElementById("modal-content").innerHTML = `
+    <div class="mcp-grid">
+      <div>
+        <h3>Configured MCP servers (${servers.length})</h3>
+        <div class="mcp-meta" style="margin-bottom:8px">
+          UI config: ${esc(config.config_path)}
+          ${config.using_ui_file ? "" : " (not saved yet; using env/default fallback)"}
+          ${config.env_config_path ? `<br>env config path: ${esc(config.env_config_path)}` : ""}
+        </div>
+        <div class="stack">${serversHtml || `<div class="empty-note">No MCP servers configured.</div>`}</div>
+        <h3 class="mt">Example templates</h3>
+        <p class="hint">Templates are starting points only — no real OSINT data is bundled. Fill in your own server command/args and use ${"${ENV_VAR}"} references for secrets.</p>
+        <div class="row wrap gap-sm">
+          <select id="mcp-template-select">${templateOptions}</select>
+          <button class="btn btn-ghost btn-sm" id="mcp-apply-template-btn">Apply template to form</button>
+        </div>
+        <div class="mcp-form-actions">
+          <label class="btn btn-ghost btn-sm import-btn">Import JSON<input type="file" id="mcp-import-file" accept=".json,application/json" hidden></label>
+          <button class="btn btn-ghost btn-sm" id="mcp-export-btn">Export JSON</button>
+        </div>
+        <pre id="mcp-test-result" class="raw mcp-result hidden"></pre>
+      </div>
+      <div>
+        <h3>${editing ? `Edit server: ${esc(editing)}` : "Add / edit MCP server"}</h3>
+        <div class="form-grid">
+          <div class="field-row">
+            <div class="field"><label for="mcp-id">Server ID</label><input id="mcp-id" value="${esc(initial.id)}"></div>
+            <div class="field"><label for="mcp-sandbox">Sandbox</label>
+              <select id="mcp-sandbox">
+                ${["direct", "bubblewrap", "docker"].map((mode) => `<option value="${mode}" ${initial.sandbox === mode ? "selected" : ""}>${mode}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="field"><label for="mcp-command">Command</label><input id="mcp-command" value="${esc(initial.command)}"></div>
+          <div class="field"><label for="mcp-args">Arguments (one per line)</label><textarea id="mcp-args">${esc((initial.args || []).join("\n"))}</textarea></div>
+          <div class="field"><label for="mcp-env">Environment references (KEY=${"${ENV_VAR}"}, one per line)</label><textarea id="mcp-env">${esc(Object.entries(initial.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"))}</textarea></div>
+          <div class="field"><label for="mcp-overrides">Tool overrides JSON (class/noise/rate_limit)</label><textarea id="mcp-overrides">${esc(JSON.stringify(initial.tool_overrides || {}, null, 2))}</textarea></div>
+          <div class="field-row">
+            <div class="field"><label for="mcp-timeout">Timeout (s)</label><input id="mcp-timeout" type="number" min="1" value="${esc(initial.timeout_seconds ?? 20)}"></div>
+            <div class="field"><label for="mcp-image">Docker image</label><input id="mcp-image" value="${esc(initial.sandbox_image || "python:3.12-slim")}"></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="mcp-memory">Memory limit MB</label><input id="mcp-memory" type="number" min="16" value="${esc(initial.memory_limit_mb ?? "")}" placeholder="none"></div>
+            <div class="field"><label for="mcp-cpu">CPU limit</label><input id="mcp-cpu" type="number" min="0.1" step="0.1" value="${esc(initial.cpu_limit ?? "")}" placeholder="none"></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="mcp-pids">PIDs limit</label><input id="mcp-pids" type="number" min="1" value="${esc(initial.pids_limit ?? "")}" placeholder="none"></div>
+            <div class="field"><label for="mcp-max-failures">Circuit max failures / cooldown s</label>
+              <div class="row gap-sm">
+                <input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}">
+                <input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}">
+              </div>
+            </div>
+          </div>
+          <label class="checkbox-line"><input type="checkbox" id="mcp-allow-network" ${initial.allow_network === false ? "" : "checked"}> Allow network from sandbox</label>
+          <div class="mcp-form-actions">
+            <button class="btn btn-ghost btn-sm" id="mcp-test-form-btn">Test config</button>
+            <button class="btn btn-primary btn-sm" id="mcp-save-btn">Save server</button>
+            <button class="btn btn-ghost btn-sm" id="mcp-reset-btn">Reset form</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  const resultBox = document.getElementById("mcp-test-result");
+  const showResult = (value) => {
+    if (!resultBox) return;
+    resultBox.classList.remove("hidden");
+    resultBox.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  };
+  const refreshMCPState = async (configResponse) => {
+    state.mcpConfig = configResponse || (await api("/api/mcp/config"));
+    await loadConfig();
+    if (state.activeCaseId) await refreshCaseData(true);
+    state.mcpEditingId = null;
+    renderMCPModal();
+  };
+  document.querySelectorAll("[data-mcp-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const server = servers.find((item) => item.id === btn.dataset.mcpEdit);
+      state.mcpEditingId = btn.dataset.mcpEdit;
+      if (server) {
+        state.mcpEditingId = server.id;
+        state.mcpConfig = { ...state.mcpConfig };
+        renderMCPModal();
+        fillMCPForm(server);
+      }
+    });
+  });
+  document.querySelectorAll("[data-mcp-test-server]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const result = await api("/api/mcp/test", {
+          method: "POST",
+          body: { server_id: btn.dataset.mcpTestServer },
+        });
+        showResult(result);
+        toast(result.ok ? `Server ok: ${result.tools.length} tool(s)` : `Server test failed: ${result.error}`, !result.ok);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  });
+  document.querySelectorAll("[data-mcp-delete]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const serverId = btn.dataset.mcpDelete;
+      if (!window.confirm(`Remove MCP server "${serverId}"?`)) return;
+      try {
+        const next = await api(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+          method: "DELETE",
+        });
+        toast(`Removed MCP server: ${serverId}`);
+        await refreshMCPState(next);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  });
+  const applyTemplateBtn = document.getElementById("mcp-apply-template-btn");
+  if (applyTemplateBtn) {
+    applyTemplateBtn.addEventListener("click", () => {
+      const selected = document.getElementById("mcp-template-select")?.value;
+      const template = templates.find((item) => item.id === selected);
+      if (!template) return;
+      state.mcpEditingId = null;
+      fillMCPForm(template.config);
+      toast(`Template applied: ${template.name}`);
+    });
+  }
+  const exportBtn = document.getElementById("mcp-export-btn");
+  if (exportBtn) {
+    exportBtn.addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(servers, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "scout-mcp-servers.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    });
+  }
+  const importInput = document.getElementById("mcp-import-file");
+  if (importInput) {
+    importInput.addEventListener("change", async (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      try {
+        const raw = JSON.parse(await file.text());
+        const items = Array.isArray(raw) ? raw : raw.servers || [];
+        if (!Array.isArray(items) || !items.length) throw new Error("no server configs in file");
+        let latest = null;
+        for (const item of items) {
+          latest = await api("/api/mcp/servers", { method: "POST", body: item });
+        }
+        toast(`Imported ${items.length} MCP server config(s)`);
+        await refreshMCPState(latest);
+      } catch (error) {
+        toast(error.message, true);
+      } finally {
+        event.target.value = "";
+      }
+    });
+  }
+  const testFormBtn = document.getElementById("mcp-test-form-btn");
+  if (testFormBtn) {
+    testFormBtn.addEventListener("click", async () => {
+      try {
+        const config = mcpFormConfig();
+        const result = await api("/api/mcp/test", {
+          method: "POST",
+          body: { config },
+        });
+        showResult(result);
+        toast(result.ok ? `Config ok: ${result.tools.length} tool(s)` : `Config test failed: ${result.error}`, !result.ok);
+      } catch (error) {
+        toast(error.message, true);
+      }
+    });
+  }
+  const saveBtn = document.getElementById("mcp-save-btn");
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      try {
+        const config = mcpFormConfig();
+        const next = await api("/api/mcp/servers", { method: "POST", body: config });
+        toast(`Saved MCP server: ${config.id}`);
+        await refreshMCPState(next);
+      } catch (error) {
+        toast(error.message, true);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+  }
+  const resetBtn = document.getElementById("mcp-reset-btn");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", () => {
+      state.mcpEditingId = null;
+      fillMCPForm(mcpFormDefaults());
+      renderMCPModal();
+    });
+  }
+  fillMCPForm(initial);
 }
 
 async function init() {
@@ -1574,6 +2136,7 @@ async function init() {
     if (event.target === event.currentTarget) closeModal();
   });
   document.getElementById("open-config-btn").addEventListener("click", openConfigModal);
+  document.getElementById("open-mcp-btn").addEventListener("click", openMCPModal);
   document.getElementById("refresh-btn").addEventListener("click", async () => {
     await refreshCaseData(false);
     if (state.activeTab === "report") await loadReport(false);
@@ -1591,6 +2154,7 @@ async function init() {
     btn.addEventListener("click", () => downloadReport(btn.dataset.downloadReport));
   });
   document.getElementById("run-benchmark-btn").addEventListener("click", runBenchmark);
+  document.getElementById("run-live-benchmark-btn").addEventListener("click", runLiveBenchmark);
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });

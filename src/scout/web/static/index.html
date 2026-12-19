@@ -23,6 +23,7 @@
       <span class="badge">NO TELEMETRY</span>
       <span class="badge" id="provider-badge">provider: …</span>
       <span class="badge" id="actor-badge">role: …</span>
+      <button class="btn btn-ghost btn-sm" id="open-mcp-btn">MCP</button>
       <button class="btn btn-ghost btn-sm" id="open-config-btn">System</button>
     </div>
   </header>
@@ -81,6 +82,10 @@
           </div>
           <div class="run-controls">
             <label class="field-inline">
+              <span class="eyebrow">PROVIDER</span>
+              <select id="run-provider"></select>
+            </label>
+            <label class="field-inline">
               <span class="eyebrow">PLAYBOOK</span>
               <select id="run-playbook"></select>
             </label>
@@ -97,6 +102,15 @@
             </label>
             <button class="btn btn-primary" id="start-run-btn">Start run ↗</button>
             <span id="active-run-status" class="run-status-pill hidden"></span>
+            <details class="run-budget">
+              <summary class="eyebrow">Run budget</summary>
+              <div class="budget-fields">
+                <label class="field-inline"><span class="eyebrow">TOOL CALLS</span><input id="run-budget-tool-calls" type="number" min="1" value="12"></label>
+                <label class="field-inline"><span class="eyebrow">TOKENS</span><input id="run-budget-tokens" type="number" min="1" value="120000"></label>
+                <label class="field-inline"><span class="eyebrow">COST USD</span><input id="run-budget-cost" type="number" min="0" step="0.01" value="5"></label>
+                <label class="field-inline"><span class="eyebrow">SECONDS</span><input id="run-budget-seconds" type="number" min="0" step="1" value="300"></label>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -176,6 +190,8 @@
               <div id="review-findings" class="stack-list"></div>
               <h3 class="mt">All findings</h3>
               <div id="all-findings" class="stack-list"></div>
+              <h3 class="mt">Suggested identity candidates</h3>
+              <div id="identity-suggestions" class="stack-list"></div>
               <h3 class="mt">Identity match candidates</h3>
               <div id="identity-edges" class="stack-list"></div>
             </div>
@@ -232,7 +248,10 @@
               <div class="eyebrow accent">MEASURED QUALITY</div>
               <h2>Starter benchmark</h2>
             </div>
-            <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
+            <div class="row gap-sm wrap">
+              <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run hermetic benchmark</button>
+              <button class="btn btn-ghost btn-sm" id="run-live-benchmark-btn">Run live-web suite</button>
+            </div>
           </div>
           <div id="benchmark-body"><div class="muted">Loading…</div></div>
         </section>
