@@ -205,6 +205,13 @@ class ScoutClient:
     def get_map(self, case_id: str) -> dict[str, Any]:
         return cast(dict[str, Any], self._request("GET", f"/api/cases/{case_id}/map"))
 
+    def get_dossier(self, case_id: str, *, branch_id: str | None = None) -> dict[str, Any]:
+        params = {"branch_id": branch_id} if branch_id else None
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/cases/{case_id}/dossier", params=params),
+        )
+
     def case_diagnostics(self, case_id: str) -> dict[str, Any]:
         return cast(
             dict[str, Any],

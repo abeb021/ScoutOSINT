@@ -320,6 +320,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             current_service(request).get_map(case_id, branch_id=branch_id).model_dump(mode="json")
         )
 
+    @app.get("/api/cases/{case_id}/dossier", dependencies=[Depends(require_token)])
+    def get_dossier(
+        case_id: str,
+        request: Request,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
+        return current_service(request).build_dossier(case_id, branch_id=branch_id)
+
     @app.get("/api/cases/{case_id}/diagnostics", dependencies=[Depends(require_token)])
     def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).get_case_diagnostics(case_id)

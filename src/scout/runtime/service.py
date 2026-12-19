@@ -27,6 +27,7 @@ from ..domain.research_map import (
     ResearchMap,
     SameAsStatus,
 )
+from ..dossier import build_dossier
 from ..identity import IdentityMatcher, get_identity_matcher_from_env
 from ..mcp_config import (
     MCPConfigStore,
@@ -277,6 +278,21 @@ class ScoutService:
 
     def get_map(self, case_id: str, *, branch_id: str | None = None) -> ResearchMap:
         return self.manager.get_store(case_id).get_map(case_id, branch_id=branch_id)
+
+    def build_dossier(self, case_id: str, *, branch_id: str | None = None) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        case = store.get_case()
+        research_map = store.get_map(case_id, branch_id=branch_id)
+        evidence = store.list_evidence()
+        events = store.list_events()
+        content: dict[str, bytes] = {}
+        for record in evidence:
+            if store.blobs.exists(record.blob_ref):
+                try:
+                    content[record.id] = store.blobs.get(record.blob_ref)
+                except (OSError, ValueError):
+                    continue
+        return build_dossier(case, research_map, evidence, events, content)
 
     def list_evidence_details(self, case_id: str) -> list[dict[str, Any]]:
         store = self.manager.get_store(case_id)

@@ -1,0 +1,854 @@
+"""Pure dossier aggregation from event-sourced case data and raw evidence.
+
+This module intentionally has no store or service dependencies: it transforms
+domain records plus optional raw evidence bytes into a JSON-serializable dossier
+and a concise Markdown rendering.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import urlparse
+
+from .domain.base import utc_now
+from .domain.case import CaseRecord
+from .domain.events import EventEnvelope, EventType
+from .domain.evidence import EvidenceRecord
+from .domain.research_map import (
+    ContradictionNode,
+    EdgeKind,
+    EntityNode,
+    EntityType,
+    EvidenceNode,
+    FindingNode,
+    FindingStatus,
+    GapNode,
+    HypothesisNode,
+    QuestionNode,
+    ResearchMap,
+)
+
+_SEARCH_TOOL_NAMES = {
+    "web_search",
+    "wikipedia_search",
+    "wikidata_search",
+    "github_user_search",
+}
+_QUERY_ARGUMENT_KEYS = ("username", "query", "title", "search", "q", "user", "login")
+_FINDING_EVENT_TYPES = {
+    EventType.FINDING_PROPOSED,
+    EventType.FINDING_CONFIRMED,
+    EventType.FINDING_REJECTED,
+}
+_TIMELINE_LIMIT = 200
+
+
+def _flatten(value: Any, *, limit: int | None = None) -> str:
+    """Collapse arbitrary JSON-ish text into single-line whitespace."""
+
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = " ".join(value.split())
+    elif isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, (int, float)):
+        text = str(value)
+    elif isinstance(value, list):
+        text = " ".join(part for item in value if (part := _flatten(item)))
+    elif isinstance(value, dict):
+        text = " ".join(part for item in value.values() if (part := _flatten(item)))
+    else:
+        text = " ".join(str(value).split())
+    if limit is not None:
+        return text[:limit]
+    return text
+
+
+def _parse_json(raw: bytes) -> tuple[dict[str, Any] | None, str]:
+    """Best-effort JSON object parse plus decoded raw text."""
+
+    raw_text = raw.decode("utf-8", errors="replace")
+    try:
+        parsed: Any = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return None, raw_text
+    if isinstance(parsed, dict):
+        return parsed, raw_text
+    return None, raw_text
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _first_str(mapping: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _domain_from_url(url: str | None) -> str:
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return ""
+    return parsed.netloc.lower()
+
+
+def _tool_name_from_parser(parser_version: str) -> str:
+    before_at = parser_version.split("@", 1)[0]
+    if not before_at:
+        return ""
+    return before_at.split(".")[-1]
+
+
+def _content_url(content: dict[str, Any]) -> str:
+    return _first_str(content, ("final_url", "url", "html_url"))
+
+
+def _content_title(content: dict[str, Any], fallback_url: str) -> str:
+    title = _first_str(content, ("title", "name", "label", "login", "query"))
+    return title or fallback_url
+
+
+def _content_preview(content: dict[str, Any], raw_text: str) -> str:
+    for key in ("text", "description", "snippet", "extract", "error", "bio"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return _flatten(value, limit=240)
+    results = content.get("results")
+    if isinstance(results, list) and results:
+        first = _as_dict(results[0])
+        for key in ("snippet", "description", "title", "label"):
+            value = first.get(key)
+            if isinstance(value, str) and value.strip():
+                return _flatten(value, limit=240)
+    return _flatten(raw_text, limit=240)
+
+
+def _source_url_for_domain(record: EvidenceRecord, content: dict[str, Any]) -> tuple[str, str]:
+    source_url = record.source_url
+    content_url = _content_url(content)
+    if source_url.startswith("mcp://"):
+        domain = _domain_from_url(content_url)
+    else:
+        domain = _domain_from_url(source_url) or _domain_from_url(content_url)
+    return content_url, domain
+
+
+def _resolve_target(case: CaseRecord, entities: list[EntityNode]) -> EntityNode | None:
+    selector = case.selector.strip().lstrip("@").lower()
+
+    def _normalized(value: str) -> str:
+        return value.strip().lstrip("@").lower()
+
+    if selector:
+        for entity in entities:
+            if _normalized(entity.name) == selector:
+                return entity
+            for identifier in entity.identifiers:
+                if selector in _normalized(identifier):
+                    return entity
+    for entity in entities:
+        if entity.entity_type in (EntityType.USERNAME, EntityType.PERSON):
+            return entity
+    return None
+
+
+def _is_profile_url(url: str) -> bool:
+    parsed = urlparse(url)
+    domain = parsed.netloc.lower()
+    path = parsed.path.lower()
+    if "github.com" in domain:
+        return True
+    if "linkedin.com" in domain and path.startswith("/in/"):
+        return True
+    if "x.com" in domain or "twitter.com" in domain:
+        return True
+    if "instagram.com" in domain or "facebook.com" in domain:
+        return True
+    if "wikipedia.org" in domain and "/wiki/" in path:
+        return True
+    return False
+
+
+def _profile_status(url: str, title: str, snippet: str, selector: str) -> str:
+    if _is_profile_url(url):
+        return "profile"
+    needle = selector.strip().lstrip("@").lower()
+    if needle and (needle in title.lower() or needle in snippet.lower() or needle in url.lower()):
+        return "profile"
+    return "mention"
+
+
+def _extract_profiles(
+    evidence: list[EvidenceRecord],
+    parsed_contents: dict[str, dict[str, Any]],
+    case: CaseRecord,
+) -> list[dict[str, Any]]:
+    profiles: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    fetched_pages: dict[str, dict[str, Any]] = {}
+
+    def _add(
+        *,
+        url: str,
+        title: str,
+        snippet: str,
+        provider: str,
+        evidence_id: str,
+    ) -> None:
+        if not url:
+            return
+        existing = profiles.get(url)
+        if existing is None:
+            profiles[url] = {
+                "url": url,
+                "domain": _domain_from_url(url),
+                "title": title,
+                "snippet": snippet,
+                "provider": provider,
+                "evidence_ids": [evidence_id],
+                "fetched": False,
+                "status": "unknown",
+            }
+            order.append(url)
+            return
+        if evidence_id not in existing["evidence_ids"]:
+            existing["evidence_ids"].append(evidence_id)
+        if not existing["title"] and title:
+            existing["title"] = title
+        if not existing["snippet"] and snippet:
+            existing["snippet"] = snippet
+        if not existing["provider"] and provider:
+            existing["provider"] = provider
+
+    for record in evidence:
+        content = parsed_contents.get(record.id)
+        if content is None:
+            continue
+        tool_name = _tool_name_from_parser(record.parser_version)
+        page_urls = [
+            value
+            for key in ("url", "final_url")
+            if (value := content.get(key)) and isinstance(value, str)
+        ]
+        if tool_name == "fetch_public_page" or (
+            "status_code" in content and "url" in content and "final_url" in content
+        ):
+            if page_urls:
+                page_info = {
+                    "title": _first_str(content, ("title",)),
+                    "description": _first_str(content, ("description",)),
+                    "evidence_id": record.id,
+                }
+                for page_url in page_urls:
+                    fetched_pages[page_url] = page_info
+
+        if tool_name == "web_search":
+            raw_results = content.get("results")
+            providers = content.get("providers")
+            default_provider = (
+                providers[0]
+                if isinstance(providers, list) and providers and isinstance(providers[0], str)
+                else tool_name
+            )
+            if isinstance(raw_results, list):
+                for raw in raw_results:
+                    item = _as_dict(raw)
+                    url = _first_str(item, ("url",))
+                    _add(
+                        url=url,
+                        title=_first_str(item, ("title",)) or url,
+                        snippet=_first_str(item, ("snippet", "description")),
+                        provider=_first_str(item, ("provider",)) or default_provider,
+                        evidence_id=record.id,
+                    )
+        elif tool_name == "github_user_search":
+            results = content.get("results")
+            if isinstance(results, list):
+                for raw in results:
+                    item = _as_dict(raw)
+                    login = _first_str(item, ("login",))
+                    url = _first_str(item, ("url",)) or (
+                        f"https://github.com/{login}" if login else ""
+                    )
+                    _add(
+                        url=url,
+                        title=login or url,
+                        snippet=_first_str(item, ("type", "bio")),
+                        provider=_first_str(item, ("provider",)) or "github",
+                        evidence_id=record.id,
+                    )
+        elif tool_name == "github_user_profile":
+            login = _first_str(content, ("login",))
+            url = _first_str(content, ("html_url", "url")) or (
+                f"https://github.com/{login}" if login else ""
+            )
+            _add(
+                url=url,
+                title=_first_str(content, ("name", "login")) or url,
+                snippet=_first_str(content, ("bio", "company")),
+                provider=_first_str(content, ("provider",)) or "github",
+                evidence_id=record.id,
+            )
+        elif tool_name == "wikipedia_search":
+            results = content.get("results")
+            if isinstance(results, list):
+                for raw in results:
+                    item = _as_dict(raw)
+                    url = _first_str(item, ("url",))
+                    _add(
+                        url=url,
+                        title=_first_str(item, ("title",)) or url,
+                        snippet=_first_str(item, ("snippet", "description")),
+                        provider=_first_str(item, ("provider",)) or "wikipedia",
+                        evidence_id=record.id,
+                    )
+        elif tool_name == "wikipedia_summary":
+            url = _first_str(content, ("url",))
+            _add(
+                url=url,
+                title=_first_str(content, ("title",)) or url,
+                snippet=_first_str(content, ("extract", "description")),
+                provider=_first_str(content, ("provider",)) or "wikipedia",
+                evidence_id=record.id,
+            )
+        elif tool_name == "wikidata_search":
+            results = content.get("results")
+            if isinstance(results, list):
+                for raw in results:
+                    item = _as_dict(raw)
+                    url = _first_str(item, ("url",))
+                    _add(
+                        url=url,
+                        title=_first_str(item, ("label", "title")) or url,
+                        snippet=_first_str(item, ("description", "snippet")),
+                        provider=_first_str(item, ("provider",)) or "wikidata",
+                        evidence_id=record.id,
+                    )
+        elif tool_name == "wikidata_entity":
+            url = _first_str(content, ("url",))
+            _add(
+                url=url,
+                title=_first_str(content, ("label", "title")) or url,
+                snippet=_first_str(content, ("description",)),
+                provider=_first_str(content, ("provider",)) or "wikidata",
+                evidence_id=record.id,
+            )
+
+    for url in order:
+        profile = profiles[url]
+        # fetched_pages indexes both the original url and final_url, so redirects
+        # still enrich the discovered profile.
+        page = fetched_pages.get(url)
+        if page is not None:
+            profile["fetched"] = True
+            page_evidence_id = page["evidence_id"]
+            if page_evidence_id not in profile["evidence_ids"]:
+                profile["evidence_ids"].append(page_evidence_id)
+            if page["title"]:
+                profile["title"] = page["title"]
+            if page["description"]:
+                profile["snippet"] = page["description"]
+        profile["title"] = profile["title"] or url
+        profile["snippet"] = profile["snippet"] or ""
+        profile["status"] = _profile_status(
+            url, str(profile["title"]), str(profile["snippet"]), case.selector
+        )
+
+    result = [profiles[url] for url in order]
+    result.sort(key=lambda item: 0 if item["fetched"] else 1)
+    return result
+
+
+def _extract_queries(events: list[EventEnvelope]) -> list[dict[str, Any]]:
+    queries: list[dict[str, Any]] = []
+    for event in events:
+        if event.type is not EventType.TOOL_CALL_REQUESTED:
+            continue
+        payload = _as_dict(event.payload)
+        tool_name = _first_str(payload, ("tool_name", "tool_id"))
+        arguments = _as_dict(payload.get("arguments"))
+        lower_tool = tool_name.lower()
+        tool_matches = any(
+            lower_tool == allowed or lower_tool.endswith(f".{allowed}")
+            for allowed in _SEARCH_TOOL_NAMES
+        )
+        lower_arg_keys = {str(key).lower() for key in arguments}
+        args_match = bool(lower_arg_keys & {"query", "search", "username"})
+        if not (tool_matches or args_match):
+            continue
+        query = ""
+        for key in _QUERY_ARGUMENT_KEYS:
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                query = value.strip()
+                break
+        if not query:
+            query = _first_str(payload, ("query",))
+        provider = _first_str(payload, ("provider",))
+        if not provider:
+            provider = tool_name.split(".", 1)[0] if "." in tool_name else tool_name
+        tool = _first_str(payload, ("tool_id",)) or tool_name
+        queries.append(
+            {
+                "query": query,
+                "provider": provider,
+                "tool": tool,
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "at": event.timestamp.isoformat(),
+                "run_id": event.run_id,
+            }
+        )
+    return queries
+
+
+def _build_sources(
+    evidence: list[EvidenceRecord],
+    parsed_contents: dict[str, dict[str, Any]],
+    raw_texts: dict[str, str],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    sources: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for record in evidence:
+        content = parsed_contents.get(record.id) or {}
+        raw_text = raw_texts.get(record.id, "")
+        content_url, domain = _source_url_for_domain(record, content)
+        title = _content_title(content, record.source_url)
+        if domain == "" and content_url:
+            domain = _domain_from_url(content_url)
+        tool_name = _tool_name_from_parser(record.parser_version)
+        preview = _content_preview(content, raw_text)
+        source = {
+            "id": record.id,
+            "url": content_url or record.source_url,
+            "domain": domain,
+            "title": title,
+            "source_url": record.source_url,
+            "tool_call_id": record.tool_call_id,
+            "tool_name": tool_name,
+            "retrieved_at": record.retrieved_at.isoformat(),
+            "sha256": record.sha256,
+            "preview": preview,
+            "parser_version": record.parser_version,
+            "size_bytes": record.size_bytes,
+            "redactions": list(record.redactions),
+        }
+        sources.append(source)
+        by_id[record.id] = {
+            **source,
+            "_content": content,
+        }
+    return sources, by_id
+
+
+def _build_findings(
+    research_map: ResearchMap,
+    source_index: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    evidence_nodes: dict[str, EvidenceNode] = {
+        node.id: node for node in research_map.nodes if isinstance(node, EvidenceNode)
+    }
+    grouped: dict[str, list[dict[str, Any]]] = {
+        "confirmed": [],
+        "needs_review": [],
+        "rejected": [],
+    }
+    for node in research_map.nodes:
+        if not isinstance(node, FindingNode):
+            continue
+        if node.status is FindingStatus.CONFIRMED:
+            bucket = "confirmed"
+        elif node.status is FindingStatus.REJECTED:
+            bucket = "rejected"
+        else:
+            bucket = "needs_review"
+        citations: list[dict[str, Any]] = []
+        for evidence_id in node.evidence_ids:
+            indexed = source_index.get(evidence_id)
+            if indexed is not None:
+                citations.append(
+                    {
+                        "id": evidence_id,
+                        "source_url": indexed["source_url"],
+                        "domain": indexed["domain"],
+                        "title": indexed["title"],
+                    }
+                )
+            else:
+                evidence_node = evidence_nodes.get(evidence_id)
+                fallback_url = (evidence_node.summary or "") if evidence_node is not None else ""
+                citations.append(
+                    {
+                        "id": evidence_id,
+                        "source_url": fallback_url,
+                        "domain": _domain_from_url(fallback_url),
+                        "title": fallback_url or evidence_id,
+                    }
+                )
+        grouped[bucket].append(
+            {
+                "id": node.id,
+                "claim": node.claim,
+                "status": node.status.value,
+                "analyst_note": node.analyst_note,
+                "evidence": citations,
+            }
+        )
+    return grouped
+
+
+def _build_timeline(
+    evidence: list[EvidenceRecord],
+    source_index: dict[str, dict[str, Any]],
+    events: list[EventEnvelope],
+) -> list[dict[str, Any]]:
+    timeline: list[dict[str, Any]] = []
+    for record in evidence:
+        source = source_index.get(record.id, {})
+        timeline.append(
+            {
+                "timestamp": record.retrieved_at.isoformat(),
+                "kind": "evidence",
+                "title": str(source.get("title") or source.get("tool_name") or "evidence"),
+                "detail": str(source.get("preview") or ""),
+                "url": record.source_url,
+                "evidence_id": record.id,
+            }
+        )
+    for event in events:
+        payload = _as_dict(event.payload)
+        timestamp = event.timestamp.isoformat()
+        if event.type is EventType.MODEL_TURN:
+            action = _first_str(payload, ("action",))
+            provider = _first_str(payload, ("provider",))
+            model = _first_str(payload, ("model",))
+            detail_parts = [part for part in (provider, model, action) if part]
+            timeline.append(
+                {
+                    "timestamp": timestamp,
+                    "kind": "model",
+                    "title": action or "model turn",
+                    "detail": " / ".join(detail_parts),
+                    "url": None,
+                    "evidence_id": None,
+                }
+            )
+        elif event.type in _FINDING_EVENT_TYPES:
+            finding_id = _first_str(payload, ("finding_id", "node_id"))
+            claim = _first_str(payload, ("claim",))
+            status = _first_str(payload, ("status",))
+            rationale = _first_str(payload, ("rationale",))
+            note = _first_str(payload, ("note",))
+            label = {
+                EventType.FINDING_PROPOSED: "Finding proposed",
+                EventType.FINDING_CONFIRMED: "Finding confirmed",
+                EventType.FINDING_REJECTED: "Finding rejected",
+            }[event.type]
+            title = f"{label}: {claim}" if claim else label
+            detail_pieces = [
+                piece
+                for piece in (
+                    finding_id,
+                    status,
+                    rationale or note,
+                )
+                if piece
+            ]
+            timeline.append(
+                {
+                    "timestamp": timestamp,
+                    "kind": "finding",
+                    "title": title,
+                    "detail": " — ".join(detail_pieces),
+                    "url": None,
+                    "evidence_id": None,
+                }
+            )
+        elif event.type is EventType.ANALYST_DECISION:
+            decision = _first_str(payload, ("decision",))
+            status = _first_str(payload, ("status",))
+            note = _first_str(payload, ("note",))
+            node_id = _first_str(payload, ("node_id", "edge_id"))
+            operator = _first_str(payload, ("operator",))
+            detail_pieces = [piece for piece in (node_id, status, operator, note) if piece]
+            timeline.append(
+                {
+                    "timestamp": timestamp,
+                    "kind": "decision",
+                    "title": decision or "analyst decision",
+                    "detail": " — ".join(detail_pieces),
+                    "url": None,
+                    "evidence_id": None,
+                }
+            )
+    timeline.sort(key=lambda entry: str(entry["timestamp"]))
+    if len(timeline) > _TIMELINE_LIMIT:
+        timeline = timeline[-_TIMELINE_LIMIT:]
+    return timeline
+
+
+def build_dossier(
+    case: CaseRecord,
+    research_map: ResearchMap,
+    evidence: list[EvidenceRecord],
+    events: list[EventEnvelope],
+    evidence_content: dict[str, bytes] | None = None,
+) -> dict[str, Any]:
+    """Aggregate case data, research map, evidence, and events into a dossier."""
+
+    contents = evidence_content or {}
+    parsed_contents: dict[str, dict[str, Any]] = {}
+    raw_texts: dict[str, str] = {}
+    for record in evidence:
+        raw = contents.get(record.id)
+        if raw is None:
+            parsed_contents[record.id] = {}
+            raw_texts[record.id] = ""
+            continue
+        parsed, raw_text = _parse_json(raw)
+        parsed_contents[record.id] = parsed or {}
+        raw_texts[record.id] = raw_text
+
+    entities_nodes = [node for node in research_map.nodes if isinstance(node, EntityNode)]
+    target_node = _resolve_target(case, entities_nodes)
+    target = (
+        {
+            "name": target_node.name,
+            "entity_type": target_node.entity_type.value,
+            "identifiers": list(target_node.identifiers),
+            "notes": target_node.notes,
+        }
+        if target_node is not None
+        else None
+    )
+    entities = [
+        {
+            "id": node.id,
+            "name": node.name,
+            "entity_type": node.entity_type.value,
+            "identifiers": list(node.identifiers),
+            "attributes": dict(node.attributes),
+            "notes": node.notes,
+            "created_at": node.created_at.isoformat(),
+            "created_by": node.created_by.value,
+        }
+        for node in entities_nodes
+    ]
+    profiles = _extract_profiles(evidence, parsed_contents, case)
+    queries = _extract_queries(events)
+    sources, source_index = _build_sources(evidence, parsed_contents, raw_texts)
+    findings = _build_findings(research_map, source_index)
+    timeline = _build_timeline(evidence, source_index, events)
+    gaps = [
+        {
+            "id": node.id,
+            "question": node.question,
+            "reason": node.reason,
+            "status": node.status.value,
+        }
+        for node in research_map.nodes
+        if isinstance(node, GapNode)
+    ]
+    entity_names = {node.id: node.name for node in entities_nodes}
+    identities = [
+        {
+            "id": edge.id,
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "source_name": entity_names.get(edge.source_id, edge.source_id),
+            "target_name": entity_names.get(edge.target_id, edge.target_id),
+            "status": edge.same_as_status.value if edge.same_as_status is not None else None,
+            "note": edge.note,
+        }
+        for edge in research_map.edges
+        if edge.kind is EdgeKind.SAME_AS
+    ]
+    navigation = {
+        "open_questions": [
+            {"id": node.id, "question": node.question, "status": node.status.value}
+            for node in research_map.nodes
+            if isinstance(node, QuestionNode)
+        ],
+        "hypotheses": [
+            {"id": node.id, "statement": node.statement, "status": node.status.value}
+            for node in research_map.nodes
+            if isinstance(node, HypothesisNode)
+        ],
+        "contradictions": [
+            {"id": node.id, "description": node.description}
+            for node in research_map.nodes
+            if isinstance(node, ContradictionNode)
+        ],
+    }
+    domains = {str(profile["domain"]) for profile in profiles if profile["domain"]} | {
+        str(source["domain"]) for source in sources if source["domain"]
+    }
+    summary = {
+        "entities": len(entities),
+        "findings": sum(len(items) for items in findings.values()),
+        "confirmed_findings": len(findings["confirmed"]),
+        "needs_review_findings": len(findings["needs_review"]),
+        "rejected_findings": len(findings["rejected"]),
+        "evidence": len(evidence),
+        "sources": len(sources),
+        "domains": len(domains),
+        "queries": len(queries),
+        "gaps": len(gaps),
+        "identities": len(identities),
+    }
+    return {
+        "case_id": case.id,
+        "case": case.model_dump(mode="json"),
+        "generated_at": utc_now().isoformat(),
+        "target": target,
+        "summary": summary,
+        "entities": entities,
+        "profiles": profiles,
+        "queries": queries,
+        "findings": findings,
+        "timeline": timeline,
+        "sources": sources,
+        "gaps": gaps,
+        "identities": identities,
+        "navigation": navigation,
+    }
+
+
+def format_dossier_markdown(dossier: dict[str, Any]) -> str:
+    """Render a concise, human-friendly Markdown dossier report."""
+
+    case = _as_dict(dossier.get("case"))
+    target = dossier.get("target")
+    target_name = str(target.get("name")) if isinstance(target, dict) and target.get("name") else ""
+    subject = target_name or str(case.get("title") or dossier.get("case_id") or "Subject")
+    lines: list[str] = [f"# Dossier — {subject}", ""]
+
+    question = case.get("question")
+    selector = case.get("selector")
+    lines.append(f"- **Case:** {case.get('title', '')} (`{dossier.get('case_id', '')}`)")
+    if question:
+        lines.append(f"- **Question:** {question}")
+    if selector:
+        lines.append(f"- **Selector:** `{selector}`")
+    lines.append(f"- **Generated:** {dossier.get('generated_at', '')}")
+    if isinstance(target, dict):
+        lines.append(f"- **Target:** {target.get('name', '')} ({target.get('entity_type', '')})")
+        identifiers = target.get("identifiers")
+        if isinstance(identifiers, list) and identifiers:
+            lines.append("- **Identifiers:** " + ", ".join(f"`{item}`" for item in identifiers))
+        if target.get("notes"):
+            lines.append(f"- **Notes:** {target.get('notes')}")
+    lines.append("")
+
+    summary = _as_dict(dossier.get("summary"))
+    if summary:
+        lines += ["## Summary", ""]
+        for key, value in summary.items():
+            lines.append(f"- **{str(key).replace('_', ' ')}:** {value}")
+        lines.append("")
+
+    profiles = dossier.get("profiles") or []
+    lines += ["## Linked accounts and profiles", ""]
+    if not profiles:
+        lines.append("_No profiles discovered._")
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        marker = "fetched" if profile.get("fetched") else str(profile.get("status", "unknown"))
+        title = profile.get("title") or profile.get("url", "")
+        snippet = profile.get("snippet") or ""
+        line = f"- [{title}]({profile.get('url', '')}) — {marker}"
+        if snippet:
+            line += f" — {snippet}"
+        lines.append(line)
+    lines.append("")
+
+    findings = _as_dict(dossier.get("findings"))
+    lines += ["## Findings", ""]
+    any_findings = False
+    for bucket, heading in (
+        ("confirmed", "Confirmed"),
+        ("needs_review", "Needs review"),
+        ("rejected", "Rejected"),
+    ):
+        items = findings.get(bucket) or []
+        if not items:
+            continue
+        any_findings = True
+        lines += [f"### {heading}", ""]
+        for finding in items:
+            if not isinstance(finding, dict):
+                continue
+            lines.append(f"- **{finding.get('claim', '')}** (`{finding.get('id', '')}`)")
+            if finding.get("analyst_note"):
+                lines.append(f"  - Analyst note: {finding.get('analyst_note')}")
+            for citation in finding.get("evidence") or []:
+                if isinstance(citation, dict):
+                    lines.append(
+                        f"  - Evidence `{citation.get('id', '')}`: "
+                        f"{citation.get('source_url', '')} "
+                        f"({citation.get('title', '')})"
+                    )
+        lines.append("")
+    if not any_findings:
+        lines += ["_No findings recorded._", ""]
+
+    gaps = dossier.get("gaps") or []
+    if gaps:
+        lines += ["## Gaps", ""]
+        for gap in gaps:
+            if isinstance(gap, dict):
+                lines.append(
+                    f"- {gap.get('question', '')} — {gap.get('reason', '')} "
+                    f"({gap.get('status', '')})"
+                )
+        lines.append("")
+
+    identities = dossier.get("identities") or []
+    if identities:
+        lines += ["## Identities", ""]
+        for edge in identities:
+            if isinstance(edge, dict):
+                lines.append(
+                    f"- {edge.get('source_name', edge.get('source_id', ''))} ↔ "
+                    f"{edge.get('target_name', edge.get('target_id', ''))} "
+                    f"({edge.get('status') or 'unknown'})"
+                )
+        lines.append("")
+
+    queries = dossier.get("queries") or []
+    if queries:
+        lines += ["## Queries", ""]
+        for query in queries:
+            if isinstance(query, dict):
+                lines.append(
+                    f"- `{query.get('query', '')}` via {query.get('provider', '')} "
+                    f"({query.get('tool_name', '')}) at {query.get('at', '')}"
+                )
+        lines.append("")
+
+    sources = dossier.get("sources") or []
+    lines += ["## Sources", ""]
+    if not sources:
+        lines.append("_No retained evidence._")
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        lines.append(
+            f"- `{source.get('id', '')}` — {source.get('title', '')} — "
+            f"{source.get('source_url', '')} — tool `{source.get('tool_name', '')}` — "
+            f"{source.get('retrieved_at', '')}"
+        )
+        if source.get("preview"):
+            lines.append(f"  - Preview: {source.get('preview')}")
+    lines.append("")
+    return "\n".join(lines)

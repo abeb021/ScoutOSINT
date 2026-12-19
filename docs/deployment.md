@@ -99,6 +99,8 @@ Built-in profiles: `default` (environment-configured provider) and `demo` (offli
 
 Run `uv run scout doctor` for a full preflight check, or manage servers from the web UI **MCP** button (add/edit/test/remove, templates, sandbox settings, health, import/export JSON). CLI `scout connect --list/--test/--file/--templates` manages `<data_dir>/mcp_servers.json`; alternatively point `SCOUT_MCP_CONFIG` at a JSON file.
 
+**Public web sources template (`web-public-sources`):** template id `web` runs the built-in stdio server `python -m scout.web_mcp.server` exposing `web_search`, `fetch_public_page`, `wikipedia_search`, `wikipedia_summary`, `wikidata_search`, `wikidata_entity`, `github_user_search`, `github_user_profile`. Default search providers are DuckDuckGo HTML + Wikipedia + Wikidata (+ optional `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`); `SCOUT_WEB_SEARCH_PROVIDERS` overrides provider order. `fetch_public_page` enforces http/https only, SSRF/IP validation (no localhost/private/link-local/reserved addresses or redirects to them), redirect/size/time limits, and extracts title/description/text/links. With no real LLM key configured, Scout automatically uses the deterministic `web-local` planner (`WebLocalProvider`) when the `web` server is configured: it runs real search/fetch/GitHub/Wikipedia/Wikidata calls, retains evidence, and records an evidence-backed summary finding (or a gap if no usable results).
+
 ```json
 [
   {

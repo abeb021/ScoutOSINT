@@ -313,6 +313,19 @@ def _cmd_case_map(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dossier(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        dossier = client.get_dossier(args.case_id, branch_id=args.branch_id)
+        if args.output:
+            Path(args.output).write_text(
+                json.dumps(dossier, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            print(f"Wrote dossier to {args.output}")
+        else:
+            _print_json(dossier)
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     with _client(args) as client:
         run = client.start_run(
@@ -494,6 +507,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_args(case_map)
     case_map.add_argument("case_id")
     case_map.set_defaults(func=_cmd_case_map)
+
+    dossier = sub.add_parser("dossier", help="Show the subject dossier for a case")
+    _add_client_args(dossier)
+    dossier.add_argument("case_id")
+    dossier.add_argument("--branch-id", default=None)
+    dossier.add_argument("--output", default=None)
+    dossier.set_defaults(func=_cmd_dossier)
 
     run = sub.add_parser("run", help="Start an investigation run for a case")
     _add_client_args(run)
