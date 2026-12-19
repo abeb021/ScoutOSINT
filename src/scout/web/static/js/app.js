@@ -1,6 +1,7 @@
 async function init() {
   initResizableLayout();
   initDiagramControls();
+  initComposerModelSelectors();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
   const artifactsToggle = document.getElementById("artifacts-toggle-btn");
@@ -160,6 +161,7 @@ async function init() {
   });
 
   await loadConfig();
+  await loadProviders();
   await loadMe();
   await loadCases();
   await loadBenchmark();

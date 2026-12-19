@@ -598,6 +598,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             rules=body.rules,
             budget=body.budget,
             provider_profile=body.provider_profile,
+            model=body.model,
             message=body.message,
             background=True,
         )

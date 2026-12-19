@@ -31,6 +31,7 @@ const state = {
   providersTestResult: null,
   providersError: null,
   providersPresetKey: "openai",
+  selectedModelSelection: null,
   activeTab: "dossier",
   artifactsOpen: false,
   mapView: "board",

@@ -120,6 +120,21 @@ def test_service_run_uses_selected_provider_profile(tmp_path: Path) -> None:
         assert selected_run.status is RunStatus.COMPLETED
         assert selected_run.provider_profile == "local-finish"
         assert selected_run.provider_name == "opencode"
+        assert selected_run.model_name == "local-test"
+
+        overridden_run = service.start_run(
+            case.id,
+            mode=AutonomyMode.RESTRICTED,
+            provider_profile="local-finish",
+            model="local-reasoner",
+            max_steps=6,
+            background=False,
+        )
+        assert overridden_run.status is RunStatus.COMPLETED
+        assert overridden_run.provider_profile == "local-finish"
+        assert overridden_run.model_name == "local-reasoner"
+        running_profile = {p["id"]: p for p in service.list_provider_profiles()["profiles"]}
+        assert running_profile["local-finish"]["provider_label"] == "OpenCode"
 
         default_run = service.start_run(
             case.id,

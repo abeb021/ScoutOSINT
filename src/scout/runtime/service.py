@@ -50,7 +50,11 @@ from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
 from ..providers.factory import provider_from_env
-from ..providers.profiles import ProviderConfigStore, ProviderProfile
+from ..providers.profiles import (
+    ProviderConfigStore,
+    ProviderProfile,
+    provider_label_from_provider,
+)
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..team import TeamManager
@@ -330,6 +334,7 @@ class ScoutService:
         except Exception as exc:
             return {
                 "name": self.provider.name,
+                "provider_label": provider_label_from_provider(self.provider),
                 "model": self.provider.model,
                 "mode": "unconfigured",
                 "capabilities": self.provider.capabilities.model_dump(mode="json"),
@@ -337,6 +342,7 @@ class ScoutService:
             }
         return {
             "name": provider.name,
+            "provider_label": provider_label_from_provider(provider),
             "model": provider.model,
             "mode": self._provider_mode(provider),
             "capabilities": provider.capabilities.model_dump(mode="json"),
@@ -653,10 +659,19 @@ class ScoutService:
 
     # -------------------------------------------------------------------- runs
 
-    def get_provider_profile(self, profile_id: str | None) -> tuple[LLMProvider, ProviderProfile]:
+    def get_provider_profile(
+        self,
+        profile_id: str | None,
+        *,
+        model_override: str | None = None,
+    ) -> tuple[LLMProvider, ProviderProfile]:
         requested = profile_id or self.provider_store.default_profile_id()
         profile = self.provider_store.get_profile(requested)
-        provider = self.provider_store.build_provider(requested, default_provider=self.provider)
+        provider = self.provider_store.build_provider(
+            requested,
+            default_provider=self.provider,
+            model=model_override,
+        )
         return provider, profile
 
     def create_run_record(
@@ -669,6 +684,7 @@ class ScoutService:
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
         provider_profile: str | None = None,
+        model: str | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         case = store.get_case()
@@ -677,7 +693,7 @@ class ScoutService:
             chosen_playbook = infer_playbook_name(case.selector, case.question)
         load_playbook(chosen_playbook)
         profile_id = provider_profile or self.provider_store.default_profile_id()
-        provider, _ = self.get_provider_profile(profile_id)
+        provider, _ = self.get_provider_profile(profile_id, model_override=model)
         run = RunRecord(
             id=new_id("run"),
             case_id=case_id,
@@ -704,6 +720,7 @@ class ScoutService:
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
         provider_profile: str | None = None,
+        model: str | None = None,
         message: str | None = None,
         background: bool = False,
     ) -> RunRecord:
@@ -715,6 +732,7 @@ class ScoutService:
             rules=rules,
             budget=budget,
             provider_profile=provider_profile,
+            model=model,
         )
         cleaned_message = message.strip() if isinstance(message, str) else ""
         if cleaned_message:
@@ -853,7 +871,10 @@ class ScoutService:
         profile_id = (
             run_record.provider_profile if run_record is not None else None
         ) or self.provider_store.default_profile_id()
-        provider, _ = self.get_provider_profile(profile_id)
+        provider, _ = self.get_provider_profile(
+            profile_id,
+            model_override=run_record.model_name if run_record is not None else None,
+        )
         engine = RunEngine(
             store,
             provider,
@@ -1028,7 +1049,7 @@ class ScoutService:
         profile_id = (
             provider_profile or parent.provider_profile or self.provider_store.default_profile_id()
         )
-        provider, _ = self.get_provider_profile(profile_id)
+        provider, _ = self.get_provider_profile(profile_id, model_override=parent.model_name)
         run = RunRecord(
             id=new_id("run"),
             case_id=case_id,

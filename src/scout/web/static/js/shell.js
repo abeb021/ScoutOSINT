@@ -309,6 +309,7 @@ async function loadConfig() {
     state.config = await api("/api/config");
     if (state.config.provider) state.providersActive = state.config.provider;
     updateProviderIndicators();
+    if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
   } catch (error) {
     toast(error.message, true);
   }

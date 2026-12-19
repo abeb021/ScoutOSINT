@@ -104,10 +104,13 @@
                 aria-label="Ask Scout anything"
               ></textarea>
               <div class="chat-new-composer-foot">
-                <select id="new-run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
-                  <option value="restricted">Ask first</option>
-                  <option value="unrestricted">Full access</option>
-                </select>
+                <div class="chat-composer-controls">
+                  <select id="new-run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
+                    <option value="restricted">Ask first</option>
+                    <option value="unrestricted">Full access</option>
+                  </select>
+                  <select id="new-run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
+                </div>
                 <button class="btn btn-primary chat-send-btn" id="chat-new-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
               </div>
             </div>
@@ -137,10 +140,13 @@
                     aria-label="Message Scout"
                   ></textarea>
                   <div class="chat-composer-bar">
-                    <select id="run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
-                      <option value="restricted">Ask first</option>
-                      <option value="unrestricted">Full access</option>
-                    </select>
+                    <div class="chat-composer-controls">
+                      <select id="run-mode" class="mode-select" title="Permissions" aria-label="Permissions">
+                        <option value="restricted">Ask first</option>
+                        <option value="unrestricted">Full access</option>
+                      </select>
+                      <select id="run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
+                    </div>
                     <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
                   </div>
                 </div>

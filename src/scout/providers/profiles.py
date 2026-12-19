@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import Field
 
@@ -96,21 +97,106 @@ def _env_api_key(api_key_env: str | None) -> str:
     )
 
 
+_HOST_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("api.deepseek.com", "DeepSeek"),
+    ("deepseek.com", "DeepSeek"),
+    ("api.openai.com", "OpenAI"),
+    ("openrouter.ai", "OpenRouter"),
+    ("api.anthropic.com", "Anthropic"),
+    ("anthropic.com", "Anthropic"),
+    ("generativelanguage.googleapis.com", "Google"),
+    ("api.groq.com", "Groq"),
+    ("mistral.ai", "Mistral"),
+)
+
+
+def provider_label_from_base_url(base_url: str | None) -> str:
+    """Friendly provider name derived from an endpoint URL."""
+
+    raw = (base_url or "").strip()
+    if not raw:
+        return ""
+    lowered = raw.lower()
+    for needle, label in _HOST_PROVIDER_LABELS:
+        if needle in lowered:
+            return label
+    try:
+        parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return ""
+    if "11434" in lowered:
+        return "Ollama"
+    if host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or host.endswith(".local"):
+        return "Local server"
+    return host.removeprefix("api.")
+
+
+def provider_label_from_provider(provider: LLMProvider) -> str:
+    """Human-friendly label describing which LLM backend actually answers."""
+
+    name = str(getattr(provider, "name", "") or "").strip().lower()
+    if name in {"web-local", "scripted", "demo", "base"}:
+        return "Local planner"
+    if name == "openai-compatible":
+        return (
+            provider_label_from_base_url(str(getattr(provider, "base_url", "") or ""))
+            or "OpenAI-compatible"
+        )
+    if name == "anthropic":
+        return "Anthropic"
+    if name == "opencode":
+        return "OpenCode"
+    if name == "command":
+        return "Command"
+    return name.replace("_", " ").replace("-", " ").title() if name else "LLM"
+
+
+def provider_label_for_profile(
+    profile: ProviderProfile,
+    *,
+    default_provider: LLMProvider | None = None,
+) -> str:
+    if profile.kind == "env":
+        return (
+            provider_label_from_provider(default_provider)
+            if default_provider is not None
+            else "Environment"
+        )
+    if profile.kind == "anthropic":
+        return "Anthropic"
+    if profile.kind == "opencode":
+        return "OpenCode"
+    host_label = provider_label_from_base_url(profile.base_url)
+    if host_label:
+        return host_label
+    label = (profile.label or "").strip()
+    if " · " in label:
+        prefix = label.split(" · ", 1)[0].strip()
+        if prefix:
+            return prefix
+    return "OpenAI-compatible"
+
+
 def build_provider_for_profile(
     profile: ProviderProfile,
     *,
     default_provider: LLMProvider | None = None,
     api_key_override: str | None = None,
+    model_override: str | None = None,
 ) -> LLMProvider:
     override = (api_key_override or "").strip()
+    selected_model = (model_override or profile.model or "").strip()
     if profile.kind == "env":
         return default_provider if default_provider is not None else provider_from_env()
     if profile.kind == "openai":
-        if not profile.base_url or not profile.model:
+        if not profile.base_url or not selected_model:
             raise ValueError(f"provider profile '{profile.id}' requires base_url and model")
         return OpenAICompatibleProvider(
             base_url=profile.base_url,
-            model=profile.model,
+            model=selected_model,
             api_key=override or _env_api_key(profile.api_key_env),
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
             input_cost_per_million=profile.input_cost_per_million,
@@ -118,10 +204,10 @@ def build_provider_for_profile(
             json_mode=profile.json_mode,
         )
     if profile.kind == "anthropic":
-        if not profile.model:
+        if not selected_model:
             raise ValueError(f"provider profile '{profile.id}' requires model")
         return AnthropicProvider(
-            model=profile.model,
+            model=selected_model,
             api_key=override or _env_api_key(profile.api_key_env),
             base_url=profile.base_url or "https://api.anthropic.com",
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
@@ -134,7 +220,7 @@ def build_provider_for_profile(
         )
         return OpenCodeProvider(
             command=command,
-            model=profile.model or "opencode",
+            model=selected_model or "opencode",
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "120")),
         )
     raise ValueError(f"unsupported provider profile kind: {profile.kind}")
@@ -263,6 +349,7 @@ class ProviderConfigStore:
             data = profile.model_dump(mode="json")
             data["api_key_set"] = self._api_key_set(profile, secrets)
             data["available"] = self._available(profile, secrets)
+            data["provider_label"] = provider_label_for_profile(profile)
             result.append(data)
         return result
 
@@ -340,7 +427,11 @@ class ProviderConfigStore:
                 self._write_secrets_locked(secrets)
 
     def build_provider(
-        self, profile_id: str, default_provider: LLMProvider | None = None
+        self,
+        profile_id: str,
+        default_provider: LLMProvider | None = None,
+        *,
+        model: str | None = None,
     ) -> LLMProvider:
         profile = self.get_profile(profile_id)
         secret = self.get_secret(profile_id)
@@ -348,6 +439,7 @@ class ProviderConfigStore:
             profile,
             default_provider=default_provider,
             api_key_override=secret,
+            model_override=model,
         )
 
     def test_profile(

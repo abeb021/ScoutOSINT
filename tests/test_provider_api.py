@@ -92,6 +92,7 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         assert body["active_provider"]["name"] == "demo"
         assert profiles["default"]["available"] is True
         assert "api_key_set" in profiles["default"]
+        assert body["active_provider"]["provider_label"] == "Local planner"
 
         profile_payload = {
             "id": "deepseek",
@@ -113,6 +114,7 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         saved_profiles = {item["id"]: item for item in saved_body["profiles"]}
         assert saved_profiles["deepseek"]["api_key_set"] is True
         assert saved_profiles["deepseek"]["available"] is True
+        assert saved_profiles["deepseek"]["provider_label"] == "DeepSeek"
         assert "secret-value-123" not in saved.text
 
         data_dir = service.data_dir
@@ -246,6 +248,44 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
         ):
             assert secret not in diagnostics_text
             assert secret not in providers_text
+
+
+def test_provider_api_run_uses_selected_profile_and_model_override(tmp_path: Path) -> None:
+    with make_client(tmp_path) as (client, _service):
+        script = tmp_path / "finish.py"
+        script.write_text(
+            'print(\'{"action":"finish","summary":"model override"}\')\n',
+            encoding="utf-8",
+        )
+        profile = client.post(
+            "/api/providers",
+            headers=HEADERS,
+            json={"profile": _command_profile("local-finish", script)},
+        )
+        assert profile.status_code == 200, profile.text
+        created = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD)
+        assert created.status_code == 200
+        case_id = created.json()["id"]
+        started = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={
+                "mode": "unrestricted",
+                "max_steps": 4,
+                "provider_profile": "local-finish",
+                "model": "local-reasoner",
+            },
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["provider_profile"] == "local-finish"
+        assert started.json()["model_name"] == "local-reasoner"
+        settled = wait_for_run(client, case_id, started.json()["id"])
+        assert settled["status"] == "completed"
+        assert settled["provider_name"] == "opencode"
+        assert settled["model_name"] == "local-reasoner"
+        config = client.get("/api/config", headers=HEADERS).json()
+        config_profiles = {item["id"]: item for item in config["provider_profiles"]}
+        assert config_profiles["local-finish"]["provider_label"] == "OpenCode"
 
 
 def test_provider_api_role_enforcement(tmp_path: Path) -> None:

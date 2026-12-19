@@ -276,6 +276,7 @@ function applyProvidersPayload(payload) {
   };
   state.providersDefault = defaultProfile;
   state.providersActive = active;
+  if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
   return state.providers;
 }
 
@@ -293,6 +294,259 @@ async function loadProviders() {
 function providerProfilesList() {
   const payload = state.providers || providerPayloadFromConfig();
   return filterProviderProfiles(payload.profiles);
+}
+
+const MODEL_SELECTION_STORAGE_KEY = "scout.modelSelection";
+
+function humanizeProviderName(name) {
+  const raw = String(name || "").trim();
+  const lowered = raw.toLowerCase();
+  if (!raw) return "";
+  if (["web-local", "scripted", "base", "local"].includes(lowered)) return "Local planner";
+  if (lowered === "openai-compatible" || lowered === "openai") return "OpenAI-compatible";
+  if (lowered === "anthropic") return "Anthropic";
+  if (lowered === "opencode") return "OpenCode";
+  if (lowered === "command") return "Command";
+  if (lowered === "env") return "Environment";
+  return raw.replace(/[-_]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function providerLabelFromBaseUrl(baseUrl) {
+  const raw = String(baseUrl || "").trim().toLowerCase();
+  if (!raw) return "";
+  if (raw.includes("deepseek.com")) return "DeepSeek";
+  if (raw.includes("openrouter.ai")) return "OpenRouter";
+  if (raw.includes("api.openai.com")) return "OpenAI";
+  if (raw.includes("anthropic.com")) return "Anthropic";
+  if (raw.includes("generativelanguage.googleapis.com")) return "Google";
+  if (raw.includes("groq.com")) return "Groq";
+  if (raw.includes("mistral.ai")) return "Mistral";
+  if (raw.includes("11434")) return "Ollama";
+  if (raw.includes("localhost") || raw.includes("127.0.0.1") || raw.includes("0.0.0.0")) return "Local server";
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return (url.hostname || "").replace(/^www\./i, "").replace(/^api\./i, "") || "Custom";
+  } catch (_) {
+    return "Custom";
+  }
+}
+
+function providerDisplayName(profile) {
+  if (!profile) return "LLM";
+  const kind = String(profile.kind || "").toLowerCase();
+  if (kind === "env" || profile.id === "default") {
+    const active = state.providersActive || state.config?.provider || {};
+    const fallback = typeof isFallbackProvider === "function"
+      ? isFallbackProvider(active)
+      : String(active.mode || "").toLowerCase() !== "configured";
+    if (fallback) return "Local planner";
+    return active.provider_label
+      || providerLabelFromBaseUrl(active.base_url || "")
+      || humanizeProviderName(active.name || profile.label || "LLM")
+      || "LLM";
+  }
+  const explicit = String(profile.provider_label || "").trim();
+  if (explicit && explicit !== "Environment") return explicit;
+  if (kind === "anthropic") return "Anthropic";
+  if (kind === "opencode") return "OpenCode";
+  const fromUrl = providerLabelFromBaseUrl(profile.base_url || "");
+  if (fromUrl) return fromUrl;
+  const label = String(profile.label || "").trim();
+  if (label.includes(" · ")) {
+    const prefix = label.split(" · ")[0].trim();
+    if (prefix) return prefix;
+  }
+  if (label) return label;
+  return humanizeProviderName(kind) || "OpenAI-compatible";
+}
+
+function providerDisplayNameFromRun(run) {
+  const data = run && typeof run === "object" ? run : {};
+  const profileId = String(data.provider_profile || "");
+  let profile = null;
+  if (profileId) profile = providerProfilesList().find((item) => item.id === profileId) || null;
+  if (profile) {
+    if (String(profile.kind || "").toLowerCase() === "env") {
+      const active = state.providersActive || state.config?.provider || {};
+      const runProviderName = String(data.provider_name || "");
+      if (runProviderName && ["web-local", "scripted", "base"].includes(runProviderName.toLowerCase())) {
+        return "Local planner";
+      }
+      if (typeof isFallbackProvider === "function" && !isFallbackProvider(active) && active.provider_label) {
+        return active.provider_label;
+      }
+      return humanizeProviderName(runProviderName || active.name || "") || providerDisplayName(profile);
+    }
+    return providerDisplayName(profile);
+  }
+  return humanizeProviderName(data.provider_name || "") || "LLM";
+}
+
+function providerLabelForRun(run) {
+  if (!run || typeof run !== "object") return "";
+  const label = providerDisplayNameFromRun(run);
+  const model = String(run.model_name || "").trim();
+  if (!label && !model) return "";
+  if (!label) return model;
+  if (!model) return label;
+  return label.toLowerCase() === model.toLowerCase() ? label : `${label} · ${model}`;
+}
+
+function providerModelCandidates(profile) {
+  const models = [];
+  const add = (value) => {
+    const model = String(value || "").trim();
+    if (model && !models.includes(model)) models.push(model);
+  };
+  const active = state.providersActive || state.config?.provider || {};
+  const activeFallback = typeof isFallbackProvider === "function"
+    ? isFallbackProvider(active)
+    : String(active.mode || "").toLowerCase() !== "configured";
+  if (profile.id === "default" || String(profile.kind || "").toLowerCase() === "env") {
+    if (!activeFallback) add(active.model);
+    add(profile.model);
+    return models;
+  }
+  add(profile.model);
+  const presetKey = presetKeyForProfile(profile);
+  const preset = PROVIDER_PRESETS.find((item) => item.key === presetKey);
+  if (preset && presetKey !== "custom") {
+    providerPresetModels(preset).forEach(add);
+  }
+  return models;
+}
+
+function composerModelOptions() {
+  const profiles = providerProfilesList();
+  const options = [];
+  for (const profile of profiles) {
+    const providerLabel = providerDisplayName(profile);
+    const kind = String(profile.kind || "").toLowerCase();
+    const models = providerModelCandidates(profile);
+    const disabled = profile.available === false && profile.id !== "default";
+    if (!models.length) {
+      if (profile.id === "default" || kind === "env") {
+        const model = "deterministic";
+        options.push({
+          value: `${profile.id}::`,
+          profileId: profile.id,
+          model: null,
+          kind,
+          providerLabel,
+          modelName: model,
+          label: `${providerLabel} · ${model}`,
+          disabled,
+        });
+      }
+      continue;
+    }
+    for (const model of models) {
+      const isEnv = kind === "env";
+      const label = providerLabel && providerLabel.toLowerCase() !== model.toLowerCase()
+        ? `${providerLabel} · ${model}`
+        : model;
+      options.push({
+        value: `${profile.id}::${isEnv ? "" : model}`,
+        profileId: profile.id,
+        model: isEnv ? null : model,
+        kind,
+        providerLabel,
+        modelName: model,
+        label,
+        disabled,
+      });
+    }
+  }
+  return options;
+}
+
+function selectedComposerModel() {
+  const options = composerModelOptions();
+  if (!options.length) return null;
+  let stored = state.selectedModelSelection;
+  if (!stored) {
+    try {
+      stored = window.localStorage.getItem(MODEL_SELECTION_STORAGE_KEY) || "";
+    } catch (_) {
+      stored = "";
+    }
+  }
+  if (stored) state.selectedModelSelection = stored;
+  const enabled = options.filter((option) => !option.disabled);
+  let chosen = options.find((option) => option.value === stored && !option.disabled);
+  if (!chosen) {
+    chosen = enabled.find((option) => option.profileId === state.providersDefault)
+      || enabled[0]
+      || options[0];
+  }
+  if (chosen && state.selectedModelSelection !== chosen.value) {
+    state.selectedModelSelection = chosen.value;
+    try {
+      window.localStorage.setItem(MODEL_SELECTION_STORAGE_KEY, chosen.value);
+    } catch (_) {
+      // selection remains in-memory
+    }
+  }
+  return chosen;
+}
+
+function renderComposerModelSelectors() {
+  const options = composerModelOptions();
+  const chosen = selectedComposerModel();
+  const html = options.length
+    ? options.map((option) => (
+      `<option value="${esc(option.value)}" ${option.disabled ? "disabled" : ""}>${esc(option.label)}${option.disabled ? " (not ready)" : ""}</option>`
+    )).join("")
+    : `<option value="">Default LLM</option>`;
+  for (const id of ["run-model-select", "new-run-model-select"]) {
+    const select = document.getElementById(id);
+    if (!select) continue;
+    select.innerHTML = html;
+    if (chosen) select.value = chosen.value;
+    const active = id === "run-model-select"
+      && typeof hasActiveRun === "function"
+      && hasActiveRun();
+    select.disabled = !options.length || active;
+    select.title = chosen
+      ? `LLM provider: ${chosen.label}${chosen.profileId ? ` (${chosen.profileId})` : ""}`
+      : "LLM provider and model";
+    select.setAttribute("aria-label", chosen ? `Model: ${chosen.label}` : "LLM provider and model");
+  }
+  return chosen;
+}
+
+function initComposerModelSelectors() {
+  for (const id of ["run-model-select", "new-run-model-select"]) {
+    const select = document.getElementById(id);
+    if (!select) continue;
+    select.addEventListener("change", (event) => {
+      const value = String(event.target.value || "");
+      state.selectedModelSelection = value;
+      try {
+        window.localStorage.setItem(MODEL_SELECTION_STORAGE_KEY, value);
+      } catch (_) {
+        // ignore storage failures
+      }
+      renderComposerModelSelectors();
+    });
+  }
+  renderComposerModelSelectors();
+}
+
+function followDefaultComposerModel() {
+  const options = composerModelOptions();
+  const chosen = options.find((option) => option.profileId === state.providersDefault && !option.disabled)
+    || options.find((option) => option.profileId === state.providersDefault)
+    || options.find((option) => !option.disabled)
+    || options[0];
+  state.selectedModelSelection = chosen ? chosen.value : null;
+  try {
+    if (chosen) window.localStorage.setItem(MODEL_SELECTION_STORAGE_KEY, chosen.value);
+    else window.localStorage.removeItem(MODEL_SELECTION_STORAGE_KEY);
+  } catch (_) {
+    // ignore storage failures
+  }
+  renderComposerModelSelectors();
 }
 
 function providerBuiltins() {
@@ -938,6 +1192,7 @@ async function openProvidersModal() {
 
 async function refreshProvidersAfterChange() {
   await loadConfig();
+  renderComposerModelSelectors();
   if (state.activeCaseId) await refreshCaseData(true);
 }
 
@@ -947,6 +1202,7 @@ async function setDefaultProviderProfile(profileId) {
       method: "POST",
     });
     applyProvidersPayload(next);
+    followDefaultComposerModel();
     await refreshProvidersAfterChange();
     renderProvidersModal();
     toast(`Default AI profile: ${profileId}`);
@@ -994,6 +1250,7 @@ async function saveProviderProfile() {
       ? await api(`/api/providers/${encodeURIComponent(editingId)}`, { method: "PUT", body })
       : await api("/api/providers", { method: "POST", body });
     applyProvidersPayload(next);
+    if (setDefault) followDefaultComposerModel();
     await refreshProvidersAfterChange();
     state.providersEditingId = null;
     state.providersTestResult = null;

@@ -48,6 +48,8 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="reset-layout-btn"' in text
         assert 'id="topbar-menu"' in text
         assert 'id="new-run-mode"' in text
+        assert 'id="new-run-model-select"' in text
+        assert 'id="run-model-select"' in text
         assert 'role="separator"' in text
         assert "/static/js/providers.js" in text
         assert "/static/js/markdown.js" in text
@@ -76,3 +78,9 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert 'id="provider-model"' in providers_js
         assert 'id="provider-api-key"' in providers_js
         assert '<details class="provider-advanced">' in providers_js
+        assert "renderComposerModelSelectors" in providers_js
+        assert "providerLabelForRun" in providers_js
+        chat_js = client.get("/static/js/chat.js").text
+        assert "selectedRunModelOptions" in chat_js
+        assert "provider_profile" in chat_js
+        assert "chat-msg-meta" in chat_js

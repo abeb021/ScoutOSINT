@@ -22,7 +22,7 @@ function renderRuns() {
               <div class="item-card-meta">
                 <span class="pill status-${esc(run.status)}">${esc(run.status)}</span>
                 mode ${esc(run.mode)} · playbook ${esc(run.playbook)} · max ${run.max_steps} steps
-                · provider ${esc(run.provider_name || "—")}/${esc(run.model_name || "—")}
+                · provider ${esc(typeof providerLabelForRun === "function" ? (providerLabelForRun(run) || "—") : `${run.provider_name || "—"}/${run.model_name || "—"}`)}
                 ${run.branch_id ? ` · branch <span class="mono">${esc(run.branch_id)}</span>` : ""}
                 ${run.parent_run_id ? ` · parent <span class="mono">${esc(run.parent_run_id)}</span>` : ""}
               </div>

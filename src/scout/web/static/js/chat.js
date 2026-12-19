@@ -44,9 +44,17 @@ function runBudgetDefaults() {
   return { max_tool_calls: 12, max_tokens: 120000, max_cost_usd: 5, max_seconds: 300 };
 }
 
+function selectedRunModelOptions() {
+  const choice = typeof selectedComposerModel === "function" ? selectedComposerModel() : null;
+  const payload = {};
+  if (choice && choice.profileId) payload.provider_profile = choice.profileId;
+  if (choice && choice.model) payload.model = choice.model;
+  return payload;
+}
+
 function readRunOptions(message) {
   const mode = document.getElementById("run-mode")?.value || "restricted";
-  const payload = { mode, playbook: "auto" };
+  const payload = { mode, playbook: "auto", ...selectedRunModelOptions() };
   if (message !== undefined && message !== null) payload.message = message;
   return payload;
 }
@@ -394,10 +402,12 @@ function chatAssistantRun(run, runEvents) {
     body = `<div class="muted">Paused</div>`;
   }
   if (!body) return "";
+  const providerSource = typeof providerLabelForRun === "function" ? providerLabelForRun(run) : "";
   return `
     <div class="chat-msg assistant">
       <div class="chat-msg-stack">
         <div class="chat-bubble assistant-bubble">${body}</div>
+        ${providerSource ? `<div class="chat-msg-meta" title="LLM provider and model used for this response">${esc(providerSource)}</div>` : ""}
       </div>
     </div>
   `;
@@ -411,7 +421,14 @@ function renderChat(options = {}) {
     .sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
   const localMessages = state.localMessages[state.activeCaseId] || [];
   const pendingApprovals = (state.approvals || []).filter((item) => item.status === "pending");
-  const runsKey = (state.runs || []).map((run) => [run.id, run.status, run.summary || ""]);
+  const runsKey = (state.runs || []).map((run) => [
+    run.id,
+    run.status,
+    run.summary || "",
+    run.provider_profile || "",
+    run.provider_name || "",
+    run.model_name || "",
+  ]);
   const signature = JSON.stringify({
     caseId: state.activeCaseId,
     question: state.activeCase?.question || "",
@@ -574,6 +591,7 @@ function updateComposerState() {
   const input = document.getElementById("chat-message-input");
   const send = document.getElementById("chat-message-send-btn");
   const start = document.getElementById("start-run-btn");
+  const modelSelect = document.getElementById("run-model-select");
   if (input) {
     input.disabled = active;
     input.placeholder = active ? "Working…" : "Message";
@@ -581,6 +599,10 @@ function updateComposerState() {
   if (send) {
     send.disabled = active;
     send.title = active ? "A run is active" : "Send message";
+  }
+  if (modelSelect) {
+    const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
+    modelSelect.disabled = active || !hasOptions;
   }
   if (start) start.disabled = active;
 }
@@ -651,7 +673,7 @@ async function sendNewChat() {
     const created = await api("/api/cases", { method: "POST", body: payload });
     await api(`/api/cases/${created.id}/runs`, {
       method: "POST",
-      body: { mode, playbook: "auto", message: text },
+      body: { mode, playbook: "auto", ...selectedRunModelOptions(), message: text },
     });
     if (input) {
       input.value = "";
