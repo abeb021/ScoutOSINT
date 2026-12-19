@@ -33,6 +33,7 @@ class RunCreateRequest(ScoutModel):
     max_steps: int = Field(default=12, ge=1, le=100)
     rules: list[ToolPolicyRule] = Field(default_factory=list)
     budget: RunBudget | None = None
+    provider_profile: NonEmptyStr | None = None
 
 
 class ApprovalResolveRequest(ScoutModel):
@@ -64,6 +65,7 @@ class ForkRunRequest(ScoutModel):
     playbook: NonEmptyStr | None = None
     max_steps: int | None = Field(default=None, ge=1, le=100)
     budget: RunBudget | None = None
+    provider_profile: NonEmptyStr | None = None
 
 
 class EdgeDecisionRequest(ScoutModel):

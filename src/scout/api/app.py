@@ -362,6 +362,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             max_steps=body.max_steps,
             rules=body.rules,
             budget=body.budget,
+            provider_profile=body.provider_profile,
             background=True,
         )
         return run.model_dump(mode="json")
@@ -438,6 +439,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 playbook=body.playbook,
                 max_steps=body.max_steps,
                 budget=body.budget,
+                provider_profile=body.provider_profile,
             )
             .model_dump(mode="json")
         )

@@ -39,6 +39,11 @@ from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
 from ..providers.factory import provider_from_env
+from ..providers.profiles import (
+    ProviderProfile,
+    build_provider_for_profile,
+    load_provider_profiles,
+)
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..team import TeamManager
@@ -212,6 +217,9 @@ class ScoutService:
                 "mode": provider_mode,
                 "capabilities": self.provider.capabilities.model_dump(mode="json"),
             },
+            "provider_profiles": [
+                profile.model_dump(mode="json") for profile in load_provider_profiles(self.data_dir)
+            ],
             "tools": tools,
             "tool_error": tool_error,
             "playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()],
@@ -303,6 +311,15 @@ class ScoutService:
 
     # -------------------------------------------------------------------- runs
 
+    def get_provider_profile(self, profile_id: str | None) -> tuple[LLMProvider, ProviderProfile]:
+        profiles = {item.id: item for item in load_provider_profiles(self.data_dir)}
+        requested = profile_id or "default"
+        profile = profiles.get(requested)
+        if profile is None:
+            raise KeyError(f"unknown provider profile: {requested}")
+        provider = build_provider_for_profile(profile, default_provider=self.provider)
+        return provider, profile
+
     def create_run_record(
         self,
         case_id: str,
@@ -312,9 +329,12 @@ class ScoutService:
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
+        provider_profile: str | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         load_playbook(playbook)
+        profile_id = provider_profile or "default"
+        provider, _ = self.get_provider_profile(profile_id)
         run = RunRecord(
             id=new_id("run"),
             case_id=case_id,
@@ -324,8 +344,9 @@ class ScoutService:
             max_steps=max_steps,
             budget=budget or RunBudget(),
             rules=rules or [],
-            provider_name=self.provider.name,
-            model_name=self.provider.model,
+            provider_profile=profile_id,
+            provider_name=provider.name,
+            model_name=provider.model,
         )
         store.save_run(run)
         return run
@@ -339,6 +360,7 @@ class ScoutService:
         max_steps: int = 12,
         rules: list[ToolPolicyRule] | None = None,
         budget: RunBudget | None = None,
+        provider_profile: str | None = None,
         background: bool = False,
     ) -> RunRecord:
         run = self.create_run_record(
@@ -348,6 +370,7 @@ class ScoutService:
             max_steps=max_steps,
             rules=rules,
             budget=budget,
+            provider_profile=provider_profile,
         )
         self.diagnostics.log(
             "info",
@@ -469,9 +492,12 @@ class ScoutService:
 
     def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
+        run_record = store.get_run(run_id)
+        profile_id = (run_record.provider_profile if run_record is not None else None) or "default"
+        provider, _ = self.get_provider_profile(profile_id)
         engine = RunEngine(
             store,
-            self.provider,
+            provider,
             self.gateway,
             self.policy,
             redactor=self.redactor,
@@ -634,11 +660,14 @@ class ScoutService:
         playbook: str | None = None,
         max_steps: int | None = None,
         budget: RunBudget | None = None,
+        provider_profile: str | None = None,
     ) -> RunRecord:
         store = self.manager.get_store(case_id)
         parent = self.get_run(case_id, parent_run_id)
         parent_map = store.get_map(case_id, branch_id=parent.branch_id)
         branch_id = new_id("branch")
+        profile_id = provider_profile or parent.provider_profile or "default"
+        provider, _ = self.get_provider_profile(profile_id)
         run = RunRecord(
             id=new_id("run"),
             case_id=case_id,
@@ -650,8 +679,9 @@ class ScoutService:
             rules=parent.rules,
             parent_run_id=parent.id,
             branch_id=branch_id,
-            provider_name=self.provider.name,
-            model_name=self.provider.model,
+            provider_profile=profile_id,
+            provider_name=provider.name,
+            model_name=provider.model,
         )
         store.save_run(run)
         store.append_event(

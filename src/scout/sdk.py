@@ -298,19 +298,23 @@ class ScoutClient:
         mode: str = "restricted",
         playbook: str = "person_username",
         max_steps: int = 12,
+        provider_profile: str | None = None,
         wait: bool = False,
         timeout: float = 120.0,
     ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "mode": mode,
+            "playbook": playbook,
+            "max_steps": max_steps,
+        }
+        if provider_profile is not None:
+            body["provider_profile"] = provider_profile
         run = cast(
             dict[str, Any],
             self._request(
                 "POST",
                 f"/api/cases/{case_id}/runs",
-                json_body={
-                    "mode": mode,
-                    "playbook": playbook,
-                    "max_steps": max_steps,
-                },
+                json_body=body,
             ),
         )
         if wait:

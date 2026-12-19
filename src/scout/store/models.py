@@ -38,6 +38,7 @@ class RunRecord(ScoutModel):
     checkpoint: dict[str, JsonValue] = Field(default_factory=dict)
     parent_run_id: NonEmptyStr | None = None
     branch_id: NonEmptyStr | None = None
+    provider_profile: NonEmptyStr | None = None
     provider_name: str | None = None
     model_name: str | None = None
     error: str | None = None
