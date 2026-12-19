@@ -561,4 +561,7 @@ def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:
             if event.type.value == "run_completed"
         )
         assert completed.payload["stop_reason"] == "max_steps"
+        # The wrap-up turn consumes the provider's pending finish action instead of
+        # stopping with a bare "reached step limit" message.
+        assert completed.payload["summary"] == "Never reached."
         assert len(store.list_evidence()) == 1

@@ -188,6 +188,187 @@ function chatUserBubble(text) {
   `;
 }
 
+function summarizeToolArgs(args) {
+  if (!args || typeof args !== "object") return "";
+  const entries = Object.entries(args)
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .slice(0, 3)
+    .map(([key, value]) => {
+      const rendered = typeof value === "string" ? value : JSON.stringify(value);
+      return `${key}=${shortText(rendered, 70)}`;
+    });
+  return shortText(entries.join(" · "), 170);
+}
+
+function activityItemsFromEvents(runEvents) {
+  const items = [];
+  const toolsById = new Map();
+  for (const event of runEvents) {
+    const p = payloadOf(event);
+    if (event.type === "tool_call_requested") {
+      const id = String(p.tool_call_id || "");
+      const item = {
+        kind: "tool",
+        id,
+        name: String(p.tool_name || p.tool_id || "tool"),
+        args: summarizeToolArgs(p.arguments),
+        rationale: shortText(String(p.rationale || ""), 240),
+        status: "running",
+        duration: null,
+        error: "",
+      };
+      if (id) toolsById.set(id, item);
+      items.push(item);
+    } else if (event.type === "tool_call_executed") {
+      const id = String(p.tool_call_id || "");
+      let item = id ? toolsById.get(id) : null;
+      if (!item) {
+        item = {
+          kind: "tool",
+          id,
+          name: String(p.tool_name || p.tool_id || "tool"),
+          args: "",
+          rationale: "",
+          status: "running",
+          duration: null,
+          error: "",
+        };
+        if (id) toolsById.set(id, item);
+        items.push(item);
+      }
+      const status = String(p.status || "ok").toLowerCase();
+      item.status = ["ok", "success", "completed", "cached"].includes(status) ? "ok" : "error";
+      item.duration = p.duration_ms ?? null;
+      if (p.error) item.error = shortText(String(p.error), 240);
+    } else if (event.type === "tool_call_denied") {
+      const id = String(p.tool_call_id || "");
+      const item = id ? toolsById.get(id) : null;
+      if (item) {
+        item.status = "denied";
+        item.error = shortText(String(p.reason || "denied"), 200);
+      } else {
+        items.push({
+          kind: "tool",
+          id,
+          name: String(p.tool_name || p.tool_id || "tool"),
+          args: "",
+          rationale: "",
+          status: "denied",
+          duration: null,
+          error: shortText(String(p.reason || "denied"), 200),
+        });
+      }
+    } else if (event.type === "finding_proposed") {
+      items.push({
+        kind: "finding",
+        text: shortText(String(p.claim || ""), 240),
+        rationale: shortText(String(p.rationale || ""), 200),
+        status: String(p.status || "proposed"),
+      });
+    } else if (event.type === "gap_recorded") {
+      const question = String(p.question || "");
+      const reason = String(p.reason || "");
+      if (question.toLowerCase().includes("why was a proposed finding rejected")) {
+        items.push({
+          kind: "rejected",
+          text: shortText(reason || "Finding rejected by verifier", 260),
+        });
+      } else {
+        items.push({
+          kind: "gap",
+          text: shortText(question, 190),
+          detail: shortText(reason, 240),
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function renderActivityItem(item) {
+  if (item.kind === "tool") {
+    const labels = { running: "…", ok: "done", error: "error", denied: "denied" };
+    const label = labels[item.status] || item.status;
+    const duration = item.duration !== null && item.duration !== undefined
+      ? `<span class="activity-duration">${Math.round(Number(item.duration))} ms</span>`
+      : "";
+    return `
+      <div class="activity-item activity-tool status-${esc(item.status)}">
+        <div class="activity-line">
+          <span class="activity-dot" aria-hidden="true"></span>
+          <span class="activity-name">${esc(item.name)}</span>
+          ${item.args ? `<span class="activity-args">${esc(item.args)}</span>` : ""}
+          <span class="activity-result">${esc(label)}</span>
+          ${duration}
+        </div>
+        ${item.rationale ? `<div class="activity-thought">${esc(item.rationale)}</div>` : ""}
+        ${item.error ? `<div class="activity-error">${esc(item.error)}</div>` : ""}
+      </div>
+    `;
+  }
+  if (item.kind === "finding") {
+    return `
+      <div class="activity-item activity-finding">
+        <div class="activity-line">
+          <span class="activity-dot" aria-hidden="true"></span>
+          <span class="activity-kind">Finding</span>
+          <span class="activity-text">${esc(item.text)}</span>
+        </div>
+        ${item.rationale ? `<div class="activity-thought">${esc(item.rationale)}</div>` : ""}
+      </div>
+    `;
+  }
+  if (item.kind === "rejected") {
+    return `
+      <div class="activity-item activity-rejected">
+        <div class="activity-line">
+          <span class="activity-dot" aria-hidden="true"></span>
+          <span class="activity-kind">Rejected</span>
+          <span class="activity-text">${esc(item.text)}</span>
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div class="activity-item activity-gap">
+      <div class="activity-line">
+        <span class="activity-dot" aria-hidden="true"></span>
+        <span class="activity-kind">Gap</span>
+        <span class="activity-text">${esc(item.text)}</span>
+      </div>
+      ${item.detail ? `<div class="activity-thought">${esc(item.detail)}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderRunActivity(run, runEvents, status) {
+  const completed = [...runEvents].some((event) => event.type === "run_completed");
+  const running = ["running", "awaiting_approval"].includes(status) && !completed;
+  const items = activityItemsFromEvents(runEvents);
+  if (!items.length && !running) return "";
+  const toolCount = items.filter((item) => item.kind === "tool").length;
+  const key = String(run.id || "run");
+  const openKeys = state._chatOpenActivity || (state._chatOpenActivity = new Set());
+  const isOpen = running || openKeys.has(key);
+  const spinner = running ? `<span class="activity-spinner" aria-hidden="true"></span>` : "";
+  const label = running ? "Working" : (toolCount ? `Used ${toolCount} tool${toolCount === 1 ? "" : "s"}` : "Activity");
+  const body = items.length
+    ? items.map(renderActivityItem).join("")
+    : `<div class="activity-wait">Thinking…</div>`;
+  return `
+    <div class="chat-activity-wrap">
+      <details class="chat-activity" data-activity-key="${esc(key)}" ${isOpen ? "open" : ""}>
+        <summary>
+          ${spinner}
+          <span class="activity-summary-label">${esc(label)}</span>
+          <span class="activity-chevron" aria-hidden="true">›</span>
+        </summary>
+        <div class="chat-activity-body">${body}</div>
+      </details>
+    </div>
+  `;
+}
+
 function chatAssistantRun(run, runEvents) {
   const completed = [...runEvents].reverse().find((event) => event.type === "run_completed");
   const cp = completed ? payloadOf(completed) : {};
@@ -197,18 +378,12 @@ function chatAssistantRun(run, runEvents) {
   let body = "";
   if (summary) {
     body = `<div class="chat-summary-text">${esc(summary)}</div>`;
-  } else if (status === "running") {
-    body = `<div class="working-line"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span>Working</div>`;
-  } else if (status === "awaiting_approval") {
-    body = "";
   } else if (status === "failed") {
     body = `<div class="muted">Failed</div>`;
   } else if (status === "cancelled") {
     body = `<div class="muted">Stopped</div>`;
   } else if (status === "paused") {
     body = `<div class="muted">Paused</div>`;
-  } else if (status === "completed") {
-    body = `<div class="muted">Done</div>`;
   }
   if (!body) return "";
   return `
@@ -289,6 +464,9 @@ function renderChat(options = {}) {
       parts.push(chatUserBubble(content));
     }
     if ((state.runs || []).some((item) => item.id === runId)) {
+      const completedEvent = [...runEvents].reverse().find((event) => event.type === "run_completed");
+      const runStatus = run.status || (completedEvent ? "completed" : "unknown");
+      parts.push(renderRunActivity(run, runEvents, runStatus));
       parts.push(chatAssistantRun(run, runEvents));
     }
   }
@@ -370,6 +548,15 @@ function bindChatEvents(thread) {
     btn.addEventListener("click", () => {
       const note = document.getElementById(`chat-approval-note-${btn.dataset.chatDeny}`)?.value.trim() || "";
       resolveApproval(btn.dataset.chatDeny, false, note);
+    });
+  });
+  thread.querySelectorAll(".chat-activity").forEach((details) => {
+    const key = details.dataset.activityKey;
+    if (!key) return;
+    details.addEventListener("toggle", () => {
+      const openKeys = state._chatOpenActivity || (state._chatOpenActivity = new Set());
+      if (details.open) openKeys.add(key);
+      else openKeys.delete(key);
     });
   });
 }

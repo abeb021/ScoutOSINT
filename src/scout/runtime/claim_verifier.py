@@ -396,8 +396,17 @@ _DOMAIN_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DATE_YMD_RE = re.compile(r"(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\w)(?![./]\d)")
-_DATE_DMY_RE = re.compile(r"(?<![\w.])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\w)(?![./]\d)")
+_DATE_YMD_RE = re.compile(
+    r"(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=(?:T\d{2}:\d{2})|[^\w]|$)(?![./]\d)"
+)
+_DATE_DMY_RE = re.compile(
+    r"(?<![\w.])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?=(?:T\d{2}:\d{2})|[^\w]|$)(?![./]\d)"
+)
+_DATETIME_RE = re.compile(
+    r"(?<![\w.])\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?",
+    re.IGNORECASE,
+)
 _NUMBER_RE = re.compile(
     r"(?<![\w.,])"
     r"(?:[$€£¥]\s*)?"
@@ -534,6 +543,8 @@ def _extract_identifiers(text: str) -> tuple[list[_Identifier], list[tuple[int, 
 
     items: list[_Identifier] = []
     occupied: list[tuple[int, int]] = []
+    date_spans = [match.span() for match in _DATETIME_RE.finditer(text)]
+    text = _mask_spans(text, date_spans)
 
     def add_match(kind: str, start: int, end: int, raw: str) -> None:
         if _overlaps((start, end), occupied):

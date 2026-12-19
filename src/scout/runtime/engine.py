@@ -148,11 +148,13 @@ class RunEngine:
                     return current
 
                 if steps >= run.max_steps:
-                    return self._finish(
+                    return self._wrap_up(
                         run,
                         checkpoint,
-                        summary="Reached the step limit.",
-                        stop_reason="max_steps",
+                        playbook=playbook,
+                        observations=observations,
+                        usage=usage,
+                        steps=steps,
                     )
 
                 research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
@@ -174,6 +176,7 @@ class RunEngine:
                         if checkpoint.get("user_message") is not None
                         else None
                     ),
+                    budget=self._budget_state(run, steps, usage),
                 )
                 messages = build_planner_messages(state, playbook)
                 turn_started = time.monotonic()
@@ -364,6 +367,7 @@ class RunEngine:
             self._save_checkpoint(run, checkpoint)
             return None
 
+        signature = f"{manifest.id}:{json.dumps(arguments, sort_keys=True, default=str)}"
         tool_call_id = new_id("call")
         risk_reasons = assess_tool_call_risk(manifest, arguments)
         self.store.append_event(
@@ -462,11 +466,41 @@ class RunEngine:
             self.store.save_run(run)
             return run
 
+        # Allowed: reuse an already completed identical call instead of repeating it.
+        completed_calls = checkpoint.get("completed_tool_calls")
+        if isinstance(completed_calls, dict) and signature in completed_calls:
+            previous = completed_calls.get(signature)
+            previous_map = previous if isinstance(previous, dict) else {}
+            evidence_id = previous_map.get("evidence_id")
+            observations.append(
+                {
+                    "tool_id": manifest.id,
+                    "tool_name": manifest.name,
+                    "evidence_id": evidence_id,
+                    "result_text": (
+                        "Already executed this exact tool call. Reuse the existing "
+                        f"observation/evidence {evidence_id or ''} instead of repeating it."
+                    ),
+                    "status": "cached",
+                }
+            )
+            checkpoint["observations"] = observations
+            checkpoint["usage"] = usage
+            self._save_checkpoint(run, checkpoint)
+            return None
+
         # Allowed: execute now.
         observation = self._execute_tool(run, manifest, arguments, tool_call_id)
         observations.append(observation)
         usage["tool_calls"] = self._int(usage.get("tool_calls")) + 1
         self._record_tool_call_time(manifest, checkpoint)
+        completed_calls = checkpoint.get("completed_tool_calls")
+        completed_map = dict(completed_calls) if isinstance(completed_calls, dict) else {}
+        completed_map[signature] = {
+            "evidence_id": observation.get("evidence_id"),
+            "status": observation.get("status"),
+        }
+        checkpoint["completed_tool_calls"] = completed_map
         checkpoint["observations"] = observations
         checkpoint["usage"] = usage
         self._save_checkpoint(run, checkpoint)
@@ -1133,6 +1167,7 @@ class RunEngine:
         steering: list[Any] | None = None,
         compaction_summary: str | None = None,
         user_message: str | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         trimmed_observations: list[dict[str, Any]] = []
         for obs in observations[-PROMPT_OBSERVATION_WINDOW:]:
@@ -1179,8 +1214,134 @@ class RunEngine:
                 item if isinstance(item, dict) else {"note": str(item)}
                 for item in (steering or [])[-10:]
             ],
+            "budget": budget or {},
             "usage": usage,
         }
+
+    def _budget_state(
+        self,
+        run: RunRecord,
+        steps: int,
+        usage: dict[str, Any],
+    ) -> dict[str, Any]:
+        tool_calls = self._int(usage.get("tool_calls"))
+        return {
+            "max_steps": run.max_steps,
+            "steps_used": steps,
+            "steps_remaining": max(0, run.max_steps - steps),
+            "max_tool_calls": run.budget.max_tool_calls,
+            "tool_calls_used": tool_calls,
+            "tool_calls_remaining": max(0, run.budget.max_tool_calls - tool_calls),
+            "max_seconds": run.budget.max_seconds,
+            "max_tokens": run.budget.max_tokens,
+            "max_cost_usd": run.budget.max_cost_usd,
+        }
+
+    def _summary_from_map(self, run: RunRecord) -> str:
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]
+        gaps = [node for node in research_map.nodes if isinstance(node, GapNode)]
+        if findings:
+            return findings[-1].claim
+        if gaps:
+            latest = gaps[-1]
+            return (
+                latest.reason or latest.question or "Could not verify this with available evidence."
+            )
+        return "Not enough evidence to answer confidently."
+
+    def _wrap_up(
+        self,
+        run: RunRecord,
+        checkpoint: dict[str, Any],
+        *,
+        playbook: PlaybookDefinition,
+        observations: list[Any],
+        usage: dict[str, Any],
+        steps: int,
+    ) -> RunRecord:
+        """Make one final answer-only turn instead of stopping abruptly at max_steps."""
+        if checkpoint.get("wrap_up_attempted"):
+            return self._finish(
+                run,
+                checkpoint,
+                summary=self._summary_from_map(run),
+                stop_reason="max_steps",
+            )
+        checkpoint["wrap_up_attempted"] = True
+        self._save_checkpoint(run, checkpoint)
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        manifests = self.gateway.list_manifests()
+        state = self._build_state(
+            research_map=research_map,
+            manifests=manifests,
+            observations=observations,
+            usage=usage,
+            playbook=playbook,
+            steering=self._list(checkpoint.get("steering")),
+            compaction_summary=(
+                str(checkpoint.get("compacted_summary"))
+                if checkpoint.get("compacted_summary") is not None
+                else None
+            ),
+            user_message=(
+                str(checkpoint.get("user_message"))
+                if checkpoint.get("user_message") is not None
+                else None
+            ),
+            budget=self._budget_state(run, steps, usage),
+        )
+        state["wrap_up"] = True
+        messages = build_planner_messages(state, playbook)
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "Action budget is exhausted. Do NOT call any more tools. "
+                    'Respond now with {"action":"finish","summary":"<concise direct answer '
+                    'to the user based only on existing observations>"}.'
+                ),
+            }
+        )
+        summary = self._summary_from_map(run)
+        try:
+            schema = (
+                PLANNER_ACTION_SCHEMA
+                if (
+                    self.provider.capabilities.structured_outputs
+                    or self.provider.capabilities.native_tool_calling
+                )
+                else None
+            )
+            if schema is not None:
+                response = self.provider.complete(
+                    messages, metadata={"run_id": run.id}, response_schema=schema
+                )
+            else:
+                response = self.provider.complete(messages, metadata={"run_id": run.id})
+            action = parse_action(response.content)
+            validate_action(action)
+            self.store.append_event(
+                EventType.MODEL_TURN,
+                Actor.AGENT,
+                {
+                    "step": steps + 1,
+                    "provider": response.provider,
+                    "model": response.model,
+                    "action": action.get("action"),
+                    "wrap_up": True,
+                    "response_schema": schema is not None,
+                    "latency_ms": round(response.latency_ms, 2),
+                    "usage": response.usage.model_dump(mode="json"),
+                    "response_text": self.redactor.redact(response.content)[0][:4000],
+                },
+                run_id=run.id,
+            )
+            if action.get("action") == "finish" and str(action.get("summary") or "").strip():
+                summary = str(action.get("summary")).strip()
+        except (ProviderError, ValueError, json.JSONDecodeError):
+            summary = self._summary_from_map(run)
+        return self._finish(run, checkpoint, summary=summary, stop_reason="max_steps")
 
     def _maybe_compact(
         self,

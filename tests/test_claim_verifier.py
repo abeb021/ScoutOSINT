@@ -255,6 +255,14 @@ def test_bytes_evidence_are_coerced() -> None:
     assert result.score == 1.0
 
 
+def test_iso_timestamp_date_matches_claimed_date() -> None:
+    result = verify_claim(
+        "Registration date 2012-06-10",
+        ['{"registration":"2012-06-10T18:28:28Z"}'],
+    )
+    assert result.missing_numbers == []
+
+
 def test_claim_with_only_protected_number_scored_as_grounded() -> None:
     result = verify_claim("1", ["the value is 1"])
 

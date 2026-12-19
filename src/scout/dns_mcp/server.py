@@ -135,7 +135,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "domain_security_profile",
         "description": (
-            "Aggregate MX, SPF, DMARC, DKIM, A, and NS findings for email/domain triage."
+            "Authoritative aggregate for email/domain triage: returns A, NS, MX, TXT, SPF, "
+            "DMARC, and DKIM results in one call. Do not re-query these individual record "
+            "tools afterward unless this call errors."
         ),
         "inputSchema": _schema(
             {
@@ -155,7 +157,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "bank_domain_check",
         "description": (
             "Check a domain/email/URL against the optional local bank allowlist and report "
-            "exact/subdomain matches or lookalikes."
+            "exact/subdomain matches or lookalikes. If allowlist_configured is false, no local "
+            "bank list is configured; move on to passive WHOIS/domain evidence."
         ),
         "inputSchema": _schema(
             {
