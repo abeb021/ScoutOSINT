@@ -5,7 +5,7 @@ Read this before proposing changes, running untrusted commands, or changing syst
 ## Project context (Scout AI / ScoutOSINT)
 
 - **Project root:** `/home/agent-nix/Programming/ScoutOSINT`
-- **Current state:** concept/pre-build, docs only; not yet a git repo; no code yet.
+- **Current state:** early M0 scaffold; docs + initial Python domain contracts (`src/scout/domain/`) and tests. Git repo with private GitHub origin (`abeb021/ScoutOSINT`).
 - **Canonical intent:** read [`docs/gap-and-goals.md`](docs/gap-and-goals.md) before proposing architecture, features, positioning, or implementation.
 - **MVP plan:** [`docs/mvp-plan.md`](docs/mvp-plan.md).
 - **Harness engineering research/conclusions:** [`docs/harness-landscape.md`](docs/harness-landscape.md).
