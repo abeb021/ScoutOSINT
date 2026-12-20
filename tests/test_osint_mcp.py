@@ -60,6 +60,13 @@ OSINT_TOOL_NAMES = {
     "gdelt_search",
     "reverse_image_links",
     "photo_metadata",
+    "sanctions_screen",
+    "aleph_search",
+    "onchain_lookup",
+    "website_profile",
+    "security_posture",
+    "phone_intel_offline",
+    "rss_feed",
 }
 ACTIVE_TOOLS = {
     "holehe_check",
@@ -67,7 +74,14 @@ ACTIVE_TOOLS = {
     "sublist3r_search",
     "phoneinfoga_search",
 }
-PASSIVE_TOOLS = OSINT_TOOL_NAMES - ACTIVE_TOOLS
+ONCHAIN_TOOLS = {"onchain_lookup"}
+LOCAL_TOOLS = {
+    "generate_dorks",
+    "reverse_image_links",
+    "sanctions_screen",
+    "phone_intel_offline",
+}
+PASSIVE_TOOLS = OSINT_TOOL_NAMES - ACTIVE_TOOLS - ONCHAIN_TOOLS
 API_ENV_VARS = (
     "SHODAN_API_KEY",
     "VIRUSTOTAL_API_KEY",
@@ -75,6 +89,9 @@ API_ENV_VARS = (
     "HIBP_API_KEY",
     "ABUSEIPDB_API_KEY",
     "CENSYS_API_TOKEN",
+    "ALEPH_API_KEY",
+    "ETHERSCAN_API_KEY",
+    "ETH_RPC_URL",
 )
 OPTIONAL_ENV_VARS = (
     "IPINFO_TOKEN",
@@ -82,6 +99,9 @@ OPTIONAL_ENV_VARS = (
     "CENSYS_ORG_ID",
     "URLSCAN_API_KEY",
     "SCOUT_OSINT_ALLOW_ACTIVE",
+    "SCOUT_OSINT_ALLOW_ONCHAIN",
+    "SCOUT_OPENSANCTIONS_CSV",
+    "SCOUT_ONCHAIN_LABELS_FILE",
 )
 LEGACY_CENSYS_ENV_VARS = ("CENSYS_API_ID", "CENSYS_SECRET")
 BIN_ENV_VARS = (
@@ -120,7 +140,9 @@ def _call_mcp_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
     return payload, json.loads(text)
 
 
-def test_osint_mcp_initialize_list_and_annotations() -> None:
+def test_osint_mcp_initialize_list_and_annotations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(osint_server.ALLOW_ACTIVE_ENV, raising=False)
+    monkeypatch.delenv(osint_server.ALLOW_ONCHAIN_ENV, raising=False)
     initialize = osint_server.handle_message(
         {
             "jsonrpc": "2.0",
@@ -146,8 +168,9 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
     listed = osint_server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     assert listed is not None
     tools: list[dict[str, Any]] = listed["result"]["tools"]
-    # Passive mode is the default: active enumeration tools are not listed.
+    # Passive mode is the default: active and opt-in onchain tools are not listed.
     assert {tool["name"] for tool in tools} == PASSIVE_TOOLS
+    assert "onchain_lookup" not in {tool["name"] for tool in tools}
     for tool in tools:
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
@@ -156,7 +179,7 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
         assert tool["outputSchema"]["type"] == "object"
         annotations = tool["annotations"]
         assert annotations["destructiveHint"] is False
-        if tool["name"] in {"generate_dorks", "reverse_image_links"}:
+        if tool["name"] in LOCAL_TOOLS:
             assert annotations["openWorldHint"] is False
         else:
             assert annotations["openWorldHint"] is True
@@ -186,6 +209,7 @@ def test_osint_mcp_active_gating_and_cli_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(osint_server.ALLOW_ACTIVE_ENV, raising=False)
+    monkeypatch.delenv(osint_server.ALLOW_ONCHAIN_ENV, raising=False)
     called = False
 
     def should_not_call(email: str) -> dict[str, Any]:
@@ -211,7 +235,7 @@ def test_osint_mcp_active_gating_and_cli_flag(
     listed_active = osint_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert listed_active is not None
     active_tools = listed_active["result"]["tools"]
-    assert {tool["name"] for tool in active_tools} == OSINT_TOOL_NAMES
+    assert {tool["name"] for tool in active_tools} == OSINT_TOOL_NAMES - ONCHAIN_TOOLS
     for tool in active_tools:
         assert not _PRECONDITION_RE.search(tool["description"])
         if tool["name"] in ACTIVE_TOOLS:
@@ -238,11 +262,14 @@ def test_osint_mcp_active_gating_and_cli_flag(
         else:
             os.environ[osint_server.ALLOW_ACTIVE_ENV] = old_env
     response = json.loads(stdout.getvalue().strip())
-    assert {tool["name"] for tool in response["result"]["tools"]} == OSINT_TOOL_NAMES
+    assert {
+        tool["name"] for tool in response["result"]["tools"]
+    } == OSINT_TOOL_NAMES - ONCHAIN_TOOLS
 
 
 def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(osint_server.ALLOW_ACTIVE_ENV, "1")
+    monkeypatch.setenv(osint_server.ALLOW_ONCHAIN_ENV, "1")
 
     def fake_single(key: str) -> Any:
         def fake(value: str) -> dict[str, Any]:
@@ -267,6 +294,15 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
             "source": "gdelt",
         }
 
+    def fake_sanctions(name: str, max_results: int = 10) -> dict[str, Any]:
+        return {"name": name, "max_results": max_results, "source": "sanctions"}
+
+    def fake_aleph(query: str, max_results: int = 10) -> dict[str, Any]:
+        return {"query": query, "max_results": max_results, "source": "aleph"}
+
+    def fake_rss(url: str, limit: int = 10) -> dict[str, Any]:
+        return {"url": url, "limit": limit, "source": "rss"}
+
     singletons = {
         "holehe_check": fake_single("email"),
         "sherlock_search": fake_single("username"),
@@ -288,6 +324,13 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
         "gdelt_search": fake_gdelt,
         "reverse_image_links": fake_single("image_url"),
         "photo_metadata": fake_single("image_url"),
+        "sanctions_screen": fake_sanctions,
+        "aleph_search": fake_aleph,
+        "onchain_lookup": fake_single("target"),
+        "website_profile": fake_single("url"),
+        "security_posture": fake_single("domain"),
+        "phone_intel_offline": fake_single("phone"),
+        "rss_feed": fake_rss,
     }
     for name, fake in singletons.items():
         monkeypatch.setattr(osint_server, name, fake)
@@ -408,6 +451,41 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
             {"image_url": "https://example.com/photo.jpg"},
             {"image_url": "https://example.com/photo.jpg", "source": "fake"},
         ),
+        (
+            "sanctions_screen",
+            {"name": "Acme LLC", "max_results": 4},
+            {"name": "Acme LLC", "max_results": 4, "source": "sanctions"},
+        ),
+        (
+            "aleph_search",
+            {"query": "acme", "max_results": 3},
+            {"query": "acme", "max_results": 3, "source": "aleph"},
+        ),
+        (
+            "onchain_lookup",
+            {"target": "0x" + "1" * 40},
+            {"target": "0x" + "1" * 40, "source": "fake"},
+        ),
+        (
+            "website_profile",
+            {"url": "https://example.com"},
+            {"url": "https://example.com", "source": "fake"},
+        ),
+        (
+            "security_posture",
+            {"domain": "example.com"},
+            {"domain": "example.com", "source": "fake"},
+        ),
+        (
+            "phone_intel_offline",
+            {"phone": "+14155552671"},
+            {"phone": "+14155552671", "source": "fake"},
+        ),
+        (
+            "rss_feed",
+            {"url": "https://example.com/feed.xml", "limit": 4},
+            {"url": "https://example.com/feed.xml", "limit": 4, "source": "rss"},
+        ),
     ]
     for tool_name, arguments, expected in cases:
         payload, parsed = _call_mcp_tool(tool_name, arguments)
@@ -426,6 +504,16 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
     payload, parsed = _call_mcp_tool("gdelt_search", {"query": "news", "timespan": 3})
     assert payload["isError"] is True
     assert "timespan must be a non-empty string" in parsed["error"]
+
+    payload, parsed = _call_mcp_tool(
+        "rss_feed", {"url": "https://example.com/feed.xml", "limit": 21}
+    )
+    assert payload["isError"] is True
+    assert "limit must be between" in parsed["error"]
+
+    payload, parsed = _call_mcp_tool("sanctions_screen", {"name": "Acme", "max_results": 51})
+    assert payload["isError"] is True
+    assert "max_results must be between" in parsed["error"]
 
     def boom(email: str) -> dict[str, Any]:
         raise RuntimeError("kaboom")
@@ -530,7 +618,7 @@ def test_osint_template_classification_policy_and_server_without_keys(
     active_config = config.model_copy(update={"args": [*config.args, "--allow-active"]})
     with MCPGateway([active_config], timeout=10) as gateway:
         manifests = {manifest.name: manifest for manifest in gateway.list_manifests()}
-        assert set(manifests) == OSINT_TOOL_NAMES
+        assert set(manifests) == OSINT_TOOL_NAMES - ONCHAIN_TOOLS
         for name in ACTIVE_TOOLS:
             manifest = manifests[name]
             assert manifest.tool_class is ToolClass.ACTIVE

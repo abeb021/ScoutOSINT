@@ -4,13 +4,17 @@ Provides safe wrappers for optional local CLIs (Holehe, Sherlock, Sublist3r,
 PhoneInfoga) plus availability probing, local dork/reverse-image URL builders,
 passive WHOIS/RDAP delegation, keyed or keyless passive API lookups (Shodan,
 VirusTotal, IP2Location, ipinfo, psbdmp.ws, Have I Been Pwned, AbuseIPDB,
-Censys Platform v3 / legacy v2, URLScan, GDELT, GitHub), and bounded public
-image EXIF/GPS metadata extraction. All network helpers accept an injected
+Censys Platform v3 / legacy v2, URLScan, GDELT, GitHub), bounded public image
+EXIF/GPS metadata extraction, local OpenSanctions CSV name screening, OCCRP Aleph
+public-collection search, opt-in read-only on-chain Ethereum lookup, bounded
+website profiling, passive HTTPS security posture checks, offline phone-number
+parsing, and safe RSS/Atom feed parsing. All network helpers accept an injected
 ``httpx.Client`` for hermetic tests.
 """
 
 from __future__ import annotations
 
+from .aleph import aleph_search
 from .cli_tools import (
     HOLEHE_INSTALL_HINT,
     OPENCODE_INSTALL_HINT,
@@ -46,7 +50,13 @@ from .http_apis import (
     shodan_search,
     virustotal_lookup,
 )
+from .onchain import onchain_lookup
+from .phone_offline import phone_intel_offline
 from .photo import photo_metadata, reverse_image_links
+from .rss import rss_feed
+from .sanctions import sanctions_screen
+from .security_posture import security_posture
+from .website import website_profile
 from .whois import whois_lookup
 
 __all__ = [
@@ -58,6 +68,7 @@ __all__ = [
     "SUBLIST3R_INSTALL_HINT",
     "OsintToolError",
     "abuseipdb_lookup",
+    "aleph_search",
     "breach_lookup",
     "censys_lookup",
     "detect_optional_clis",
@@ -71,15 +82,21 @@ __all__ = [
     "normalize_email",
     "normalize_phone",
     "normalize_username",
+    "onchain_lookup",
     "paste_search",
+    "phone_intel_offline",
     "phoneinfoga_search",
     "photo_metadata",
     "reverse_image_links",
+    "rss_feed",
+    "sanctions_screen",
+    "security_posture",
     "sherlock_search",
     "shodan_host_lookup",
     "shodan_search",
     "sublist3r_search",
     "urlscan_lookup",
     "virustotal_lookup",
+    "website_profile",
     "whois_lookup",
 ]
