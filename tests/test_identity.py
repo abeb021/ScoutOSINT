@@ -47,6 +47,35 @@ def test_heuristic_matcher_scores_and_explains_candidates() -> None:
     assert matcher.suggest([a, b, c], threshold=0.99) == []
 
 
+def test_heuristic_matcher_uses_typed_identity_fields() -> None:
+    matcher = HeuristicIdentityMatcher()
+    first = EntityNode(
+        id="ent_email_a",
+        case_id="case_x",
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PROFILE,
+        name="Alice GitHub",
+        username="alice",
+        email="alice@example.test",
+    )
+    second = EntityNode(
+        id="ent_email_b",
+        case_id="case_x",
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.EMAIL,
+        name="alice@example.test",
+        email="alice@example.test",
+    )
+    candidates = matcher.suggest([first, second], threshold=0.35)
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert {candidate.source_id, candidate.target_id} == {"ent_email_a", "ent_email_b"}
+    assert candidate.score >= 0.55
+    assert any("shared identifier" in reason for reason in candidate.reasons)
+
+
 def test_embedding_matcher_uses_optional_http_endpoint() -> None:
     captured: list[dict[str, Any]] = []
 

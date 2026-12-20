@@ -667,6 +667,96 @@ def test_build_dossier_contract_and_outputs() -> None:
     }
 
 
+def test_format_dossier_markdown_includes_identity_fields_and_relationships() -> None:
+    case = CaseRecord(
+        id="case_identity_dossier",
+        title="Identity dossier",
+        question="Who is @alice?",
+        selector="@alice",
+        scope="Public sources only",
+        authorization="Public sources only",
+    )
+    evidence = _evidence(
+        "evi_alice",
+        source_url="https://github.com/alice",
+        parser_version="mcp_web.web_fetch@0.1.0",
+        tool_call_id="call_1",
+        retrieved_at=_at(1),
+    )
+    evidence_node = EvidenceNode(
+        id="evi_alice",
+        evidence_id="evi_alice",
+        case_id=case.id,
+        created_by=Actor.ANALYST,
+        kind="evidence",
+        summary="Profile snapshot",
+    )
+    alice = EntityNode(
+        id="ent_alice_profile",
+        case_id=case.id,
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PROFILE,
+        name="Alice Profile",
+        identifiers=["@alice", "github:alice"],
+        username="alice",
+        email="alice@example.org",
+        phone="+15550100",
+        organization="Example Org",
+        location="Berlin, DE",
+        profile_url="https://github.com/alice",
+        photo_url="https://cdn.example.org/alice.png",
+        platforms=["GitHub", "Mastodon"],
+        status="confirmed",
+        confidence=0.9,
+        evidence_ids=["evi_alice"],
+        notes="Observed public profile",
+    )
+    github = EntityNode(
+        id="ent_github",
+        case_id=case.id,
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.DOMAIN,
+        name="github.com",
+        identifiers=["github.com"],
+    )
+    edge = ResearchEdge(
+        id="edge_account",
+        case_id=case.id,
+        created_by=Actor.ANALYST,
+        kind=EdgeKind.HAS_ACCOUNT,
+        source_id=alice.id,
+        target_id=github.id,
+        note="Profile hosted on GitHub",
+        confidence=0.8,
+        evidence_ids=["evi_alice"],
+    )
+    research_map = ResearchMap(case_id=case.id, nodes=[alice, github, evidence_node], edges=[edge])
+    dossier = build_dossier(case, research_map, [evidence], [])
+    assert dossier["target"] is not None
+    assert dossier["target"]["username"] == "alice"
+    assert dossier["target"]["email"] == "alice@example.org"
+    assert dossier["target"]["photo_url"] == "https://cdn.example.org/alice.png"
+    assert dossier["target"]["status"] == "confirmed"
+    assert dossier["target"]["evidence_ids"] == ["evi_alice"]
+    entity = next(item for item in dossier["entities"] if item["id"] == alice.id)
+    assert entity["platforms"] == ["GitHub", "Mastodon"]
+    assert entity["evidence_count"] == 1
+    relationship = next(item for item in dossier["relationships"] if item["id"] == edge.id)
+    assert relationship["kind"] == "has_account"
+    assert relationship["evidence_ids"] == ["evi_alice"]
+    markdown = format_dossier_markdown(dossier)
+    assert "## Entities" in markdown
+    assert "**Photo:** https://cdn.example.org/alice.png" in markdown
+    assert "username: `alice`" in markdown
+    assert "email: `alice@example.org`" in markdown
+    assert "status: `confirmed`" in markdown
+    assert "evidence: `evi_alice`" in markdown
+    assert "has_account" in markdown
+    assert "Profile hosted on GitHub" in markdown
+
+
 def test_build_dossier_handles_missing_content_mapping() -> None:
     case, research_map, evidence, events, _ = _fixtures()
     dossier = build_dossier(case, research_map, evidence, events, None)

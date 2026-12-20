@@ -13,17 +13,139 @@ function nodeTitle(node) {
   }
 }
 
+const MAP_ENTITY_COLORS = {
+  person: "#7aa7f0",
+  username: "#b08fe8",
+  profile: "#6fd3e8",
+  email: "#ef7a7a",
+  phone: "#ef7a7a",
+  organization: "#6fcf97",
+  domain: "#f2a35c",
+  url: "#d9b36c",
+  ip: "#9fb4c7",
+  photo: "#f08fc0",
+  location: "#e6c86e",
+  other: "#8f939c",
+};
+
+const MAP_ENTITY_LABELS = {
+  person: "Person",
+  username: "Username",
+  profile: "Profile",
+  email: "Email",
+  phone: "Phone",
+  organization: "Organization",
+  domain: "Domain",
+  url: "URL",
+  ip: "IP address",
+  photo: "Photo",
+  location: "Location",
+  other: "Other",
+};
+
+const MAP_STATUS_COLORS = {
+  confirmed: "#78d6a1",
+  probable: "#86b1f4",
+  candidate: "#e9bb6e",
+  open: "#f2a35c",
+  excluded: "#f08989",
+};
+
+const MAP_STATUS_DASH = {
+  candidate: "4 3",
+  open: "9 4",
+  excluded: "2 3",
+};
+
+function mapEntityType(node) {
+  return String(node?.entity_type || "other");
+}
+
+function mapEntityColor(node) {
+  return MAP_ENTITY_COLORS[mapEntityType(node)] || MAP_ENTITY_COLORS.other;
+}
+
+function mapEntityLabel(node) {
+  return MAP_ENTITY_LABELS[mapEntityType(node)] || mapEntityType(node);
+}
+
+function mapEntityStatus(node) {
+  const status = String(node?.status || "").toLowerCase();
+  return ["confirmed", "probable", "candidate", "open", "excluded"].includes(status) ? status : "";
+}
+
+function mapEntityPhoto(node) {
+  return safeUrl(node?.photo_url || node?.avatar_url || "");
+}
+
+function mapInitials(name) {
+  const text = String(name || "").replace(/^@/, "").trim();
+  if (!text) return "?";
+  const parts = text.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length > 1) return parts.slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  return text.slice(0, 2).toUpperCase();
+}
+
+function mapEntityPairs(node) {
+  const pairs = [];
+  const add = (label, value) => {
+    const text = String(value ?? "").trim();
+    if (text) pairs.push({ label, value: text });
+  };
+  if (node?.username) {
+    const handle = String(node.username).trim();
+    add("Username", handle.startsWith("@") ? handle : `@${handle}`);
+  }
+  add("Email", node?.email);
+  add("Phone", node?.phone);
+  add("Organization", node?.organization);
+  add("Location", node?.location);
+  const platforms = Array.isArray(node?.platforms) ? node.platforms.filter(Boolean) : [];
+  if (platforms.length) add("Platforms", platforms.join(" · "));
+  if (safeUrl(node?.profile_url)) add("Profile URL", safeUrl(node.profile_url));
+  if (safeUrl(node?.photo_url)) add("Photo URL", safeUrl(node.photo_url));
+  return pairs;
+}
+
+function mapRelationshipLabel(kind) {
+  if (typeof relationshipKindLabel === "function") return relationshipKindLabel(kind);
+  return String(kind || "related_to").replace(/_/g, " ");
+}
+
+function mapAvatarMarkup(node, extraClass = "") {
+  const name = node?.name || node?.label || node?.id || "?";
+  const photo = mapEntityPhoto(node);
+  return `
+    <div class="identity-avatar ${esc(extraClass)}" aria-hidden="true">
+      <span class="identity-avatar-initials">${esc(mapInitials(name))}</span>
+      ${photo ? `<img data-map-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+    </div>
+  `;
+}
+
+function bindMapPhotoFallbacks(root) {
+  if (!root) return;
+  root.querySelectorAll("img[data-map-photo], image[data-map-avatar]").forEach((image) => {
+    if (image.dataset.fallbackBound === "1") return;
+    image.dataset.fallbackBound = "1";
+    image.addEventListener("error", () => image.remove());
+  });
+}
+
 function nodeMeta(node) {
   const bits = [];
   if (node.status) bits.push(node.status);
   if (node.kind === "finding" && node.evidence_ids) bits.push(`${node.evidence_ids.length} evidence`);
-  if (node.kind === "entity" && node.identifiers && node.identifiers.length) bits.push(node.identifiers.join(", "));
+  if (node.kind === "entity") {
+    if (node.identifiers && node.identifiers.length) bits.push(node.identifiers.slice(0, 2).join(", "));
+    if (node.evidence_ids && node.evidence_ids.length) bits.push(`${node.evidence_ids.length} evidence`);
+  }
   return bits.join(" · ");
 }
 
 const MAP_VIEW_HINTS = {
-  board: "Board · scan questions, hypotheses, leads, entities, evidence, findings and gaps in lanes.",
-  graph: "Entity graph · click any node to inspect its details; edges show typed relationships.",
+  board: "Board · scan questions, hypotheses, leads, identities, evidence, findings and gaps in lanes.",
+  graph: "Identity graph · photos, typed identity fields and evidence-linked relationships; click any node to inspect it.",
   timeline: "Timeline · map nodes and edges ordered by creation time.",
   questions: "Open questions · unresolved questions, hypotheses, gaps and contradictions with links.",
   evidence: "Evidence table · click an evidence ID to open the raw snapshot and provenance.",
@@ -41,6 +163,7 @@ function renderMap() {
   board.classList.toggle("map-board", state.mapView === "board");
   if (state.mapView === "graph") {
     board.innerHTML = renderGraphView(map);
+    bindMapPhotoFallbacks(board);
     board.querySelectorAll("[data-node-id]").forEach((node) => {
       node.addEventListener("click", () => handleNodeClick(node.dataset.nodeId));
     });
@@ -59,6 +182,7 @@ function renderMap() {
     });
   } else {
     board.innerHTML = renderBoardView(map);
+    bindMapPhotoFallbacks(board);
     board.querySelectorAll("[data-node-id]").forEach((card) => {
       card.addEventListener("click", () => handleNodeClick(card.dataset.nodeId));
     });
@@ -67,26 +191,66 @@ function renderMap() {
   if (!map.edges.length) {
     edges.innerHTML = `<div class="empty-note">No edges yet.</div>`;
   } else {
-    edges.innerHTML = map.edges.map((edge) => `
-      <div class="edge-item">
-        <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
-        <br>${esc(edge.source_id)} → ${esc(edge.target_id)}
-      </div>
-    `).join("");
+    const entityNames = new Map(
+      (map.nodes || []).filter((node) => node.kind === "entity").map((node) => [node.id, node.name])
+    );
+    edges.innerHTML = map.edges.map((edge) => {
+      const source = entityNames.get(edge.source_id) || edge.source_id;
+      const target = entityNames.get(edge.target_id) || edge.target_id;
+      const evidenceCount = Array.isArray(edge.evidence_ids) ? edge.evidence_ids.length : 0;
+      return `
+        <div class="edge-item">
+          <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
+          <br>${esc(source)} → ${esc(target)}
+          ${evidenceCount ? ` <span class="pill">${esc(evidenceCount)} evidence</span>` : ""}
+        </div>
+      `;
+    }).join("");
   }
 }
 
 function renderBoardView(map) {
   return NODE_KINDS.map((kind) => {
     const nodes = map.nodes.filter((node) => node.kind === kind);
-    const cards = nodes.map((node) => `
-      <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}">
-        <span class="node-badge">${esc(node.kind)}</span>
-        <div class="node-title">${esc(nodeTitle(node))}</div>
-        ${nodeMeta(node) ? `<div class="node-id">${esc(nodeMeta(node))}</div>` : ""}
-        <div class="node-id">${esc(node.id)}</div>
-      </div>
-    `).join("");
+    const cards = nodes.map((node) => {
+      if (node.kind === "entity") {
+        const type = mapEntityType(node);
+        const color = mapEntityColor(node);
+        const status = mapEntityStatus(node);
+        const pairs = mapEntityPairs(node).slice(0, 3);
+        const evidenceCount = Array.isArray(node.evidence_ids) ? node.evidence_ids.length : 0;
+        return `
+          <div class="node-card node-entity entity-node-card" data-node-id="${esc(node.id)}" data-node-kind="entity">
+            <div class="entity-node-card-head">
+              ${mapAvatarMarkup(node, "identity-avatar-sm")}
+              <div class="entity-node-card-title">
+                <span class="node-badge" style="color:${color}">${esc(mapEntityLabel(node))}</span>
+                <div class="node-title">${esc(node.name)}</div>
+              </div>
+            </div>
+            ${pairs.length ? `
+              <div class="entity-node-fields">
+                ${pairs.map((pair) => `<span class="entity-node-field"><span class="lbl">${esc(pair.label)}</span> ${esc(pair.value)}</span>`).join("")}
+              </div>
+            ` : ""}
+            <div class="row wrap gap-sm entity-node-badges">
+              ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+              ${node.confidence !== null && node.confidence !== undefined ? `<span class="pill">confidence ${esc(node.confidence)}</span>` : ""}
+              ${evidenceCount ? `<span class="pill">${esc(evidenceCount)} evidence</span>` : ""}
+            </div>
+            <div class="node-id">${esc(node.id)}</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}">
+          <span class="node-badge">${esc(node.kind)}</span>
+          <div class="node-title">${esc(nodeTitle(node))}</div>
+          ${nodeMeta(node) ? `<div class="node-id">${esc(nodeMeta(node))}</div>` : ""}
+          <div class="node-id">${esc(node.id)}</div>
+        </div>
+      `;
+    }).join("");
     return `
       <div class="lane">
         <div class="lane-head">
@@ -102,10 +266,10 @@ function renderBoardView(map) {
 function renderGraphView(map) {
   if (!map.nodes.length) return `<div class="empty-note">No nodes to graph yet.</div>`;
   const width = 1000;
-  const height = 560;
+  const height = 600;
   const cx = width / 2;
   const cy = height / 2;
-  const radius = map.nodes.length === 1 ? 0 : Math.min(245, 150 + map.nodes.length * 8);
+  const radius = map.nodes.length === 1 ? 0 : Math.min(250, 155 + map.nodes.length * 8);
   const positions = {};
   map.nodes.forEach((node, index) => {
     const angle = (2 * Math.PI * index) / map.nodes.length - Math.PI / 2;
@@ -114,6 +278,10 @@ function renderGraphView(map) {
       y: cy + radius * Math.sin(angle),
     };
   });
+  const clipDefs = map.nodes.map((node, index) => {
+    if (node.kind !== "entity" || !mapEntityPhoto(node)) return "";
+    return `<clipPath id="map-avatar-clip-${index}"><circle cx="0" cy="0" r="24"></circle></clipPath>`;
+  }).join("");
   const edgeSvg = map.edges
     .filter((edge) => positions[edge.source_id] && positions[edge.target_id])
     .map((edge) => {
@@ -121,15 +289,39 @@ function renderGraphView(map) {
       const target = positions[edge.target_id];
       const mx = (source.x + target.x) / 2;
       const my = (source.y + target.y) / 2;
+      const dashed = edge.same_as_status === "candidate" ? ' stroke-dasharray="5 4"' : "";
+      const label = mapRelationshipLabel(edge.kind);
       return `
-        <line class="g-edge" x1="${source.x}" y1="${source.y}" x2="${target.x}" y2="${target.y}"></line>
-        <text class="g-edge-label" x="${mx}" y="${my - 3}" text-anchor="middle">${esc(edge.kind)}</text>
+        <line class="g-edge" x1="${source.x}" y1="${source.y}" x2="${target.x}" y2="${target.y}"${dashed}></line>
+        <text class="g-edge-label" x="${mx}" y="${my - 5}" text-anchor="middle">${esc(label)}</text>
       `;
     })
     .join("");
   const nodeSvg = map.nodes
-    .map((node) => {
+    .map((node, index) => {
       const position = positions[node.id];
+      if (node.kind === "entity") {
+        const color = mapEntityColor(node);
+        const status = mapEntityStatus(node);
+        const statusColor = MAP_STATUS_COLORS[status] || color;
+        const dash = MAP_STATUS_DASH[status] || "";
+        const photo = mapEntityPhoto(node);
+        const name = String(node.name || node.id);
+        const short = name.length > 22 ? `${name.slice(0, 21)}…` : name;
+        const initials = mapInitials(name);
+        const statusAttr = status ? ` data-status="${esc(status)}"` : "";
+        return `
+          <g class="g-node g-node-entity" data-node-id="${esc(node.id)}" data-entity-type="${esc(mapEntityType(node))}"${statusAttr} transform="translate(${position.x} ${position.y})">
+            <title>${esc(nodeTitle(node))}${status ? ` · ${esc(status)}` : ""}</title>
+            <circle class="g-entity-body" r="25" fill="#16171a" stroke="${color}" stroke-width="1.5"></circle>
+            <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
+            ${photo ? `<image class="g-entity-photo" data-map-avatar="1" x="-24" y="-24" width="48" height="48" href="${esc(photo)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})" referrerpolicy="no-referrer"></image>` : ""}
+            <circle class="g-entity-ring" r="29" fill="none" stroke="${statusColor}" stroke-width="1.8"${dash ? ` stroke-dasharray="${dash}"` : ""}></circle>
+            <text class="g-entity-name" y="48" text-anchor="middle">${esc(short)}</text>
+            <text class="g-entity-kind" y="62" text-anchor="middle" fill="${color}">${esc(mapEntityLabel(node))}</text>
+          </g>
+        `;
+      }
       const label = nodeTitle(node);
       const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
       const color = NODE_COLORS[node.kind] || "#8aa3a0";
@@ -143,17 +335,27 @@ function renderGraphView(map) {
       `;
     })
     .join("");
+  const presentEntityTypes = [...new Set(
+    map.nodes.filter((node) => node.kind === "entity").map((node) => mapEntityType(node))
+  )];
+  const entityLegend = presentEntityTypes.map((type) => `
+    <span class="legend-item"><span class="legend-dot" style="background:${MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other}"></span>${esc(MAP_ENTITY_LABELS[type] || type)}</span>
+  `).join("");
   const legend = NODE_KINDS.map((kind) => `
     <span class="legend-item"><span class="legend-dot" style="background:${NODE_COLORS[kind]}"></span>${esc(kind)}</span>
   `).join("");
   return `
     <div class="graph-wrap">
-      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Research map entity graph">
+      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Research map identity graph">
+        <defs>${clipDefs}</defs>
         ${edgeSvg}
         ${nodeSvg}
       </svg>
     </div>
-    <div class="graph-legend">${legend}</div>
+    <div class="graph-legend">
+      ${entityLegend ? `<div class="graph-legend-group">${entityLegend}</div>` : ""}
+      <div class="graph-legend-group">${legend}</div>
+    </div>
   `;
 }
 
@@ -251,12 +453,117 @@ function renderEvidenceTableView() {
   `;
 }
 
+function openMapEntityModal(node) {
+  const map = state.map || { nodes: [], edges: [] };
+  const pairs = mapEntityPairs(node);
+  const status = mapEntityStatus(node);
+  const identifiers = Array.isArray(node.identifiers) ? node.identifiers.filter(Boolean) : [];
+  const evidenceIds = Array.isArray(node.evidence_ids) ? node.evidence_ids.filter(Boolean) : [];
+  const relationships = (map.edges || []).filter(
+    (edge) => edge.source_id === node.id || edge.target_id === node.id
+  );
+  const nameById = new Map((map.nodes || []).map((item) => [item.id, item.kind === "entity" ? item.name : item.id]));
+  const profileUrl = safeUrl(node.profile_url);
+  const attributes = node.attributes && typeof node.attributes === "object" ? Object.entries(node.attributes) : [];
+  const fieldRows = [];
+  if (profileUrl) {
+    fieldRows.push(`<div class="identity-fact"><span class="lbl">Profile URL</span><span class="val">${externalAnchor(profileUrl, profileUrl, "identity-fact-link")}</span></div>`);
+  }
+  pairs.forEach((pair) => {
+    if (pair.label === "Profile URL") return;
+    const valueHtml = pair.label === "Photo URL"
+      ? externalAnchor(pair.value, pair.value, "identity-fact-link")
+      : esc(pair.value);
+    fieldRows.push(`<div class="identity-fact"><span class="lbl">${esc(pair.label)}</span><span class="val">${valueHtml}</span></div>`);
+  });
+  openModal("RESEARCH MAP", node.name || "Identity", `
+    <div class="identity-modal-head">
+      ${mapAvatarMarkup(node, "identity-avatar-lg")}
+      <div class="identity-inspector-title">
+        <div class="eyebrow accent">${esc(mapEntityLabel(node))}</div>
+        <h3>${esc(node.name || node.id)}</h3>
+        <div class="row wrap gap-sm">
+          ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+          ${node.confidence !== null && node.confidence !== undefined ? `<span class="pill">confidence ${esc(node.confidence)}</span>` : ""}
+          <span class="mono muted small">${esc(node.id)}</span>
+        </div>
+      </div>
+    </div>
+    ${fieldRows.length ? `<div class="identity-facts">${fieldRows.join("")}</div>` : `<div class="empty-note">No typed identity fields yet.</div>`}
+    ${identifiers.length ? `
+      <div class="identity-inspector-section">
+        <div class="identity-section-title">Identifiers</div>
+        <div class="row wrap gap-sm">${identifiers.map((item) => `<span class="pill">${esc(item)}</span>`).join("")}</div>
+      </div>
+    ` : ""}
+    ${node.notes ? `<div class="identity-inspector-section"><div class="identity-section-title">Notes</div><p class="muted small identity-notes">${esc(node.notes)}</p></div>` : ""}
+    ${attributes.length ? `
+      <div class="identity-inspector-section">
+        <div class="identity-section-title">Attributes</div>
+        <div class="identity-facts">
+          ${attributes.map(([key, value]) => `<div class="identity-fact"><span class="lbl">${esc(key)}</span><span class="val">${esc(typeof value === "object" ? JSON.stringify(value) : String(value))}</span></div>`).join("")}
+        </div>
+      </div>
+    ` : ""}
+    <div class="identity-inspector-section">
+      <div class="identity-section-title">Evidence <span class="count">${evidenceIds.length}</span></div>
+      ${evidenceIds.length
+        ? `<div class="row wrap gap-sm">${evidenceIds.map((evidenceId) => `<button type="button" class="chip-link" data-map-evidence="${esc(evidenceId)}">${esc(evidenceId)}</button>`).join("")}</div>`
+        : `<div class="empty-note">No evidence linked to this identity yet.</div>`}
+    </div>
+    <div class="identity-inspector-section">
+      <div class="identity-section-title">Relationships <span class="count">${relationships.length}</span></div>
+      ${relationships.length ? `
+        <div class="stack">
+          ${relationships.map((edge) => `
+            <div class="identity-evidence-item">
+              <div class="identity-rel-endpoints">${esc(nameById.get(edge.source_id) || edge.source_id)} <span class="accent">→</span> ${esc(nameById.get(edge.target_id) || edge.target_id)}</div>
+              <div class="identity-rel-meta">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? ` · ${esc(edge.same_as_status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? ` · confidence ${esc(edge.confidence)}` : ""}</div>
+              ${edge.note ? `<div class="muted small">${esc(edge.note)}</div>` : ""}
+            </div>
+          `).join("")}
+        </div>
+      ` : `<div class="empty-note">No relationships recorded for this identity.</div>`}
+    </div>
+    <div class="identity-inspector-actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-map-open-chart="${esc(node.id)}">Open in link chart</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-map-open-dossier>Open dossier</button>
+    </div>
+  `);
+  const modalContent = document.getElementById("modal-content");
+  bindMapPhotoFallbacks(modalContent);
+  modalContent.querySelectorAll("[data-map-evidence]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeModal();
+      switchTab("evidence");
+      selectEvidence(btn.dataset.mapEvidence);
+    });
+  });
+  modalContent.querySelectorAll("[data-map-open-chart]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeModal();
+      switchTab("diagram");
+      if (typeof openDiagramNode === "function") openDiagramNode(btn.dataset.mapOpenChart);
+    });
+  });
+  modalContent.querySelectorAll("[data-map-open-dossier]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeModal();
+      switchTab("dossier");
+    });
+  });
+}
+
 function handleNodeClick(nodeId) {
   const node = (state.map?.nodes || []).find((item) => item.id === nodeId);
   if (!node) return;
   if (node.kind === "evidence") {
     switchTab("evidence");
     selectEvidence(node.evidence_id);
+    return;
+  }
+  if (node.kind === "entity") {
+    openMapEntityModal(node);
     return;
   }
   if (node.kind === "finding") {

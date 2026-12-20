@@ -56,11 +56,24 @@ def _normalize(value: str) -> str:
 class HeuristicIdentityMatcher(IdentityMatcher):
     name = "heuristic"
 
+    @staticmethod
+    def _identity_values(entity: EntityNode) -> set[str]:
+        values = [item for item in entity.identifiers if item.strip()]
+        for field in (
+            entity.username,
+            entity.email,
+            entity.phone,
+            entity.profile_url,
+        ):
+            if isinstance(field, str) and field.strip():
+                values.append(field)
+        return {_normalize(item) for item in values if item.strip()}
+
     def score_pair(self, left: EntityNode, right: EntityNode) -> tuple[float, list[str]]:
         score = 0.0
         reasons: list[str] = []
-        left_identifiers = {_normalize(item) for item in left.identifiers if item.strip()}
-        right_identifiers = {_normalize(item) for item in right.identifiers if item.strip()}
+        left_identifiers = self._identity_values(left)
+        right_identifiers = self._identity_values(right)
         shared_identifiers = sorted(left_identifiers & right_identifiers)
         if shared_identifiers:
             score += 0.55
@@ -162,8 +175,22 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
     def _embedding_text(self, entity: EntityNode) -> str:
         attrs = " ".join(f"{key}={value}" for key, value in sorted(entity.attributes.items()))
         identifiers = " ".join(entity.identifiers)
+        identity = " ".join(
+            value
+            for value in (
+                entity.username,
+                entity.email,
+                entity.phone,
+                entity.organization,
+                entity.location,
+                entity.profile_url,
+                " ".join(entity.platforms),
+            )
+            if value
+        )
         return (
-            f"{entity.entity_type.value} {entity.name} {identifiers} {attrs} {entity.notes or ''}"
+            f"{entity.entity_type.value} {entity.name} {identifiers} {identity} "
+            f"{attrs} {entity.notes or ''}"
         ).strip()
 
     def _embed(self, texts: list[str]) -> list[list[float]]:

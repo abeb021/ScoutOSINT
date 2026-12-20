@@ -29,6 +29,7 @@ from ..domain.research_map import (
     RELATIONSHIP_EDGE_KINDS,
     EdgeKind,
     EntityNode,
+    EntityStatus,
     EntityType,
     EvidenceNode,
     FindingNode,
@@ -1541,6 +1542,18 @@ class ScoutService:
         identifiers: list[str] | None = None,
         notes: str | None = None,
         attributes: dict[str, JsonValue] | None = None,
+        username: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        organization: str | None = None,
+        location: str | None = None,
+        profile_url: str | None = None,
+        photo_url: str | None = None,
+        avatar_url: str | None = None,
+        platforms: list[str] | None = None,
+        status: str | EntityStatus | None = None,
+        confidence: float | None = None,
+        evidence_ids: list[str] | None = None,
         operator: str | None = None,
     ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
@@ -1553,11 +1566,38 @@ class ScoutService:
             )
         except ValueError as exc:
             raise ValueError(f"unknown entity_type: {entity_type}") from exc
+        parsed_status: EntityStatus | None
+        if status is None or (isinstance(status, str) and not status.strip()):
+            parsed_status = None
+        elif isinstance(status, EntityStatus):
+            parsed_status = status
+        else:
+            try:
+                parsed_status = EntityStatus(str(status).strip().lower())
+            except ValueError as exc:
+                raise ValueError(f"unknown entity status: {status}") from exc
         clean_identifiers: list[str] = []
         for item in identifiers or []:
             value = str(item).strip()
             if value and value not in clean_identifiers:
                 clean_identifiers.append(value)
+        clean_platforms: list[str] = []
+        for item in platforms or []:
+            value = str(item).strip()
+            if value and value not in clean_platforms:
+                clean_platforms.append(value)
+        research_map = store.get_map(case_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        clean_evidence: list[str] = []
+        for item in evidence_ids or []:
+            evidence_id = str(item).strip()
+            if not evidence_id or evidence_id in clean_evidence:
+                continue
+            node = nodes_by_id.get(evidence_id)
+            if not isinstance(node, EvidenceNode):
+                raise ValueError(f"evidence node not found: {evidence_id}")
+            clean_evidence.append(evidence_id)
+        effective_photo_url = photo_url if photo_url not in (None, "") else avatar_url
         node = EntityNode(
             id=new_id("ent"),
             case_id=case_id,
@@ -1568,6 +1608,17 @@ class ScoutService:
             identifiers=clean_identifiers,
             attributes=dict(attributes or {}),
             notes=notes.strip() if isinstance(notes, str) and notes.strip() else None,
+            username=username,
+            email=email,
+            phone=phone,
+            organization=organization,
+            location=location,
+            profile_url=profile_url,
+            photo_url=effective_photo_url,
+            platforms=clean_platforms,
+            status=parsed_status,
+            confidence=confidence,
+            evidence_ids=clean_evidence,
         )
         store.append_event(
             EventType.NODE_ADDED,
