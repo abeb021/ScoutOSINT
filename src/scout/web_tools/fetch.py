@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import codecs
 import ipaddress
+import math
+import os
 import re
 import socket
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
+from copy import deepcopy
 from datetime import UTC, datetime
 from html.parser import HTMLParser
-from typing import Any, Self
-from urllib.parse import urljoin, urlsplit
+from typing import Any, Literal, Self
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -33,6 +37,16 @@ class WebToolError(Exception):
 
 
 USER_AGENT = "ScoutOSINT/0.2 (+local-research-harness)"
+LANE_DIRECT: Literal["direct"] = "direct"
+LANE_CRAWL: Literal["crawl"] = "crawl"
+FetchLane = Literal["direct", "crawl"]
+DEFAULT_MIN_INTERVAL_SECONDS = 0.2
+DEFAULT_CACHE_TTL_SECONDS = 60.0
+DEFAULT_CACHE_MAX_ENTRIES = 128
+DEFAULT_ROBOTS_MAX_ENTRIES = 64
+MAX_ROBOTS_BYTES = 100_000
+ROBOTS_TIMEOUT = 3.0
+MAX_ROBOTS_REDIRECTS = 3
 MAX_REDIRECTS = 5
 MAX_TEXT_CHARS = 25_000
 MAX_LINKS = 60
@@ -90,6 +104,161 @@ _REQUEST_HEADERS = {
 }
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+RobotsFetcher = Callable[[str], str | bytes | None]
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if not math.isfinite(value) or value < 0:
+        return default
+    return value
+
+
+def _robots_pattern_matches(pattern: str, path: str) -> bool:
+    if not pattern:
+        return False
+    anchored_end = pattern.endswith("$")
+    body = pattern[:-1] if anchored_end else pattern
+    parts: list[str] = []
+    for piece in re.split(r"(\*)", body):
+        if piece == "*":
+            parts.append(".*")
+        elif piece:
+            parts.append(re.escape(piece))
+    regex = "^" + "".join(parts) + ("$" if anchored_end else "")
+    return re.match(regex, path) is not None
+
+
+class _RobotsPolicy:
+    def __init__(self, rules: list[tuple[bool, str]]) -> None:
+        self._rules = rules
+
+    @classmethod
+    def allow_all(cls) -> _RobotsPolicy:
+        return cls([])
+
+    def allows(self, path: str) -> bool:
+        if not self._rules:
+            return True
+        best_length = -1
+        best_allow = True
+        for allow, pattern in self._rules:
+            if not pattern or not _robots_pattern_matches(pattern, path):
+                continue
+            length = len(pattern)
+            if length > best_length or (length == best_length and allow and not best_allow):
+                best_length = length
+                best_allow = allow
+        return True if best_length < 0 else best_allow
+
+
+def _parse_robots_txt(text: str, *, user_agent: str = USER_AGENT) -> _RobotsPolicy:
+    groups: list[tuple[list[str], list[tuple[bool, str]]]] = []
+    current_agents: list[str] = []
+    current_rules: list[tuple[bool, str]] = []
+    saw_rule = False
+
+    def flush() -> None:
+        nonlocal current_agents, current_rules, saw_rule
+        if current_agents:
+            groups.append((current_agents, current_rules))
+        current_agents = []
+        current_rules = []
+        saw_rule = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, value = line.split(":", 1)
+        field_name = field.strip().lower()
+        field_value = value.strip()
+        if field_name == "user-agent":
+            if not field_value:
+                continue
+            if current_agents and saw_rule:
+                flush()
+            current_agents.append(field_value.lower())
+        elif field_name in {"allow", "disallow"}:
+            if not current_agents:
+                continue
+            saw_rule = True
+            if not field_value:
+                continue
+            current_rules.append((field_name == "allow", field_value))
+    flush()
+
+    token = user_agent.split("/", 1)[0].strip().lower()
+    full_user_agent = user_agent.lower()
+    specific: list[tuple[int, list[tuple[bool, str]]]] = []
+    wildcard_rules: list[tuple[bool, str]] = []
+    for agents, rules in groups:
+        matched_length: int | None = None
+        for agent in agents:
+            if agent == "*":
+                wildcard_rules.extend(rules)
+                continue
+            if agent == token or agent in full_user_agent:
+                matched_length = max(matched_length or 0, len(agent))
+        if matched_length is not None:
+            specific.append((matched_length, rules))
+    if specific:
+        best_match = max(length for length, _ in specific)
+        selected: list[tuple[bool, str]] = []
+        for length, rules in specific:
+            if length == best_match:
+                selected.extend(rules)
+        return _RobotsPolicy(selected)
+    return _RobotsPolicy(wildcard_rules)
+
+
+class _HostRateLimiter:
+    def __init__(self, min_interval: float) -> None:
+        self.min_interval = min_interval
+        self._lock = threading.Lock()
+        self._next_allowed: dict[str, float] = {}
+
+    def wait(self, url: str, *, deadline: float, timeout: float) -> None:
+        if self.min_interval <= 0:
+            return
+        host_key = urlsplit(url).netloc.lower()
+        with self._lock:
+            now = time.monotonic()
+            next_at = self._next_allowed.get(host_key, 0.0)
+            if next_at <= now:
+                self._next_allowed[host_key] = now + self.min_interval
+                return
+            delay = next_at - now
+            if now + delay >= deadline:
+                raise WebToolError(f"fetch timed out after {timeout:g}s for {url}")
+            self._next_allowed[host_key] = next_at + self.min_interval
+        if delay > 0:
+            time.sleep(delay)
+
+
+def _normalize_cache_url(url: str) -> str:
+    candidate = url.strip()
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return candidate
+    if not parsed.scheme or not parsed.netloc:
+        return candidate
+    return urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            parsed.path,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
 
 
 def _collapse(value: str) -> str:
@@ -388,15 +557,48 @@ class WebFetcher:
         resolver: Callable[[str], list[str]] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_bytes: int = DEFAULT_MAX_BYTES,
+        *,
+        min_interval: float | None = None,
+        cache_ttl: float | None = None,
+        cache_max_entries: int = DEFAULT_CACHE_MAX_ENTRIES,
+        respect_robots: bool = True,
+        robots_fetcher: RobotsFetcher | None = None,
     ) -> None:
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
+        if cache_max_entries <= 0:
+            raise ValueError("cache_max_entries must be positive")
+        resolved_min_interval = (
+            _env_float("SCOUT_FETCH_MIN_INTERVAL_SECONDS", DEFAULT_MIN_INTERVAL_SECONDS)
+            if min_interval is None
+            else float(min_interval)
+        )
+        if not math.isfinite(resolved_min_interval) or resolved_min_interval < 0:
+            raise ValueError("min_interval must be a finite non-negative number")
+        resolved_cache_ttl = (
+            _env_float("SCOUT_FETCH_CACHE_TTL_SECONDS", DEFAULT_CACHE_TTL_SECONDS)
+            if cache_ttl is None
+            else float(cache_ttl)
+        )
+        if not math.isfinite(resolved_cache_ttl) or resolved_cache_ttl < 0:
+            raise ValueError("cache_ttl must be a finite non-negative number")
         self.timeout = timeout
         self.max_bytes = max_bytes
+        self.min_interval = resolved_min_interval
+        self.cache_ttl = resolved_cache_ttl
+        self.respect_robots = respect_robots
+        self._robots_fetcher = robots_fetcher
         self._client = client
         self._resolver = resolver or (
             lambda host: _default_resolver(host, timeout=min(timeout, DNS_TIMEOUT))
         )
+        self._rate_limiter = _HostRateLimiter(resolved_min_interval)
+        self._cache_lock = threading.Lock()
+        self._cache_max_entries = cache_max_entries
+        self._cache: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._robots_lock = threading.Lock()
+        self._robots_cache: OrderedDict[tuple[str, str], _RobotsPolicy] = OrderedDict()
+        self._robots_inflight: dict[tuple[str, str], threading.Event] = {}
         self._owned_client: httpx.Client | None = None
         if client is None:
             self._owned_client = httpx.Client(
@@ -413,11 +615,45 @@ class WebFetcher:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+
     def close(self) -> None:
+        self.clear_cache()
+        with self._robots_lock:
+            self._robots_cache.clear()
+            self._robots_inflight.clear()
         if self._owned_client is not None:
             self._owned_client.close()
             self._owned_client = None
             self._client = None
+
+    def _cache_get(self, lane: str, url: str) -> dict[str, Any] | None:
+        if self.cache_ttl <= 0:
+            return None
+        key = (lane, _normalize_cache_url(url))
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return None
+            expires_at, result = entry
+            if time.monotonic() >= expires_at:
+                del self._cache[key]
+                return None
+            self._cache.move_to_end(key)
+            return deepcopy(result)
+
+    def _cache_put(self, lane: str, url: str, result: dict[str, Any]) -> None:
+        if self.cache_ttl <= 0:
+            return
+        key = (lane, _normalize_cache_url(url))
+        expires_at = time.monotonic() + self.cache_ttl
+        with self._cache_lock:
+            self._cache[key] = (expires_at, deepcopy(result))
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_max_entries:
+                self._cache.popitem(last=False)
 
     def _get_client(self) -> httpx.Client:
         if self._client is not None:
@@ -545,8 +781,153 @@ class WebFetcher:
             pool=remaining,
         )
 
-    def _fetch_script(self, url: str, client: httpx.Client, deadline: float) -> str:
+    def _load_robots_policy(
+        self,
+        scheme: str,
+        netloc: str,
+        client: httpx.Client,
+        deadline: float,
+    ) -> _RobotsPolicy:
+        robots_url = f"{scheme}://{netloc}/robots.txt"
+        if self._robots_fetcher is not None:
+            try:
+                raw = self._robots_fetcher(robots_url)
+            except Exception:
+                return _RobotsPolicy.allow_all()
+            if raw is None:
+                return _RobotsPolicy.allow_all()
+            if isinstance(raw, bytes):
+                text = raw.decode("utf-8", errors="replace")
+            else:
+                text = str(raw)
+            return _parse_robots_txt(text)
+
+        robots_budget = min(self.timeout, ROBOTS_TIMEOUT)
+        robot_deadline = min(deadline, time.monotonic() + robots_budget)
+        try:
+            current_url = self._validate_url(robots_url)
+            redirects = 0
+            while True:
+                self._rate_limiter.wait(
+                    current_url,
+                    deadline=robot_deadline,
+                    timeout=robots_budget,
+                )
+                timeout = self._request_timeout(robot_deadline, current_url)
+                with client.stream(
+                    "GET",
+                    current_url,
+                    headers=_REQUEST_HEADERS,
+                    follow_redirects=False,
+                    timeout=timeout,
+                ) as response:
+                    status_code = response.status_code
+                    if status_code in _REDIRECT_STATUSES:
+                        location = response.headers.get("location")
+                        if not location or redirects >= MAX_ROBOTS_REDIRECTS:
+                            return _RobotsPolicy.allow_all()
+                        current_url = self._validate_url(urljoin(current_url, location))
+                        redirects += 1
+                        continue
+                    if status_code != 200:
+                        return _RobotsPolicy.allow_all()
+                    payload, _ = self._read_limited(
+                        response.iter_bytes(),
+                        max_bytes=min(self.max_bytes, MAX_ROBOTS_BYTES),
+                        deadline=robot_deadline,
+                        url=current_url,
+                    )
+                    charset = response.charset_encoding
+                    content_type = response.headers.get("content-type", "")
+                    return _parse_robots_txt(_decode_body(payload, content_type, charset))
+        except (WebToolError, httpx.HTTPError, httpx.InvalidURL, OSError):
+            return _RobotsPolicy.allow_all()
+
+    def _get_robots_policy(
+        self,
+        scheme: str,
+        netloc: str,
+        client: httpx.Client,
+        deadline: float,
+    ) -> _RobotsPolicy:
+        key = (scheme, netloc)
+        with self._robots_lock:
+            cached = self._robots_cache.get(key)
+            if cached is not None:
+                self._robots_cache.move_to_end(key)
+                return cached
+            inflight = self._robots_inflight.get(key)
+            if inflight is None:
+                event = threading.Event()
+                self._robots_inflight[key] = event
+                owner = True
+            else:
+                event = inflight
+                owner = False
+        if not owner:
+            event.wait(timeout=max(ROBOTS_TIMEOUT, 0.1) + 1.0)
+            with self._robots_lock:
+                cached = self._robots_cache.get(key)
+                if cached is not None:
+                    self._robots_cache.move_to_end(key)
+                    return cached
+            return _RobotsPolicy.allow_all()
+
+        policy = _RobotsPolicy.allow_all()
+        try:
+            policy = self._load_robots_policy(scheme, netloc, client, deadline)
+        except Exception:
+            policy = _RobotsPolicy.allow_all()
+        finally:
+            with self._robots_lock:
+                self._robots_cache[key] = policy
+                self._robots_cache.move_to_end(key)
+                while len(self._robots_cache) > DEFAULT_ROBOTS_MAX_ENTRIES:
+                    self._robots_cache.popitem(last=False)
+                self._robots_inflight.pop(key, None)
+                event.set()
+        return policy
+
+    def _ensure_robots_allows(
+        self,
+        url: str,
+        client: httpx.Client,
+        deadline: float,
+    ) -> None:
+        if not self.respect_robots:
+            return
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        netloc = parsed.netloc.lower()
+        policy = self._get_robots_policy(scheme, netloc, client, deadline)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        if not policy.allows(path):
+            raise WebToolError(f"blocked by robots.txt: {url}")
+
+    def _prepare_request(
+        self,
+        url: str,
+        *,
+        lane: FetchLane,
+        client: httpx.Client,
+        deadline: float,
+    ) -> None:
+        if lane == LANE_CRAWL:
+            self._ensure_robots_allows(url, client, deadline)
+        self._rate_limiter.wait(url, deadline=deadline, timeout=self.timeout)
+
+    def _fetch_script(
+        self,
+        url: str,
+        client: httpx.Client,
+        deadline: float,
+        *,
+        lane: FetchLane,
+    ) -> str:
         script_url = self._validate_url(url)
+        self._prepare_request(script_url, lane=lane, client=client, deadline=deadline)
         timeout = self._request_timeout(deadline, script_url)
         try:
             with client.stream(
@@ -572,7 +953,12 @@ class WebFetcher:
         except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
             raise WebToolError(f"fetch failed for {script_url}: {exc}") from exc
 
-    def fetch(self, url: str) -> dict[str, Any]:
+    def fetch(self, url: str, *, lane: FetchLane = LANE_DIRECT) -> dict[str, Any]:
+        if lane not in {LANE_DIRECT, LANE_CRAWL}:
+            raise ValueError(f"unsupported fetch lane: {lane}")
+        cached = self._cache_get(lane, url)
+        if cached is not None:
+            return cached
         deadline = time.monotonic() + self.timeout
         current_url = self._validate_url(url)
         requested_url = url.strip()
@@ -585,6 +971,7 @@ class WebFetcher:
         byte_truncated = False
 
         while True:
+            self._prepare_request(current_url, lane=lane, client=client, deadline=deadline)
             try:
                 timeout = self._request_timeout(deadline, current_url)
                 with client.stream(
@@ -642,7 +1029,7 @@ class WebFetcher:
         if not text and parser.script_srcs:
             for script_url in parser.script_srcs:
                 try:
-                    script = self._fetch_script(script_url, client, deadline)
+                    script = self._fetch_script(script_url, client, deadline, lane=lane)
                 except WebToolError:
                     continue
                 script_sources.append(script_url)
@@ -682,4 +1069,5 @@ class WebFetcher:
             result["extracted_from_scripts"] = True
         elif not parser.text and parser.script_srcs:
             result["notes"] = "No static page text; JavaScript bundles could not be read."
+        self._cache_put(lane, requested_url, result)
         return result

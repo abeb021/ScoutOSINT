@@ -187,7 +187,7 @@ class RunEngine:
                     ),
                     budget=self._budget_state(run, steps, usage),
                 )
-                messages = build_planner_messages(state, playbook)
+                messages = self._planner_messages(state, playbook)
                 turn_started = time.monotonic()
                 repair_attempt = 0
                 action: dict[str, Any] | None = None
@@ -1453,6 +1453,24 @@ class RunEngine:
 
     # ---------------------------------------------------------------- helpers
 
+    def _planner_messages(
+        self, state: dict[str, Any], playbook: PlaybookDefinition
+    ) -> list[dict[str, str]]:
+        messages = build_planner_messages(state, playbook)
+        from ..providers.demo import DemoProvider
+
+        if isinstance(self.provider, DemoProvider):
+            # Deterministic offline providers parse the internal state protocol directly;
+            # they never interpret natural-language content as model instructions.
+            return [
+                messages[0],
+                {
+                    "role": "user",
+                    "content": json.dumps(state, sort_keys=True, ensure_ascii=False),
+                },
+            ]
+        return messages
+
     def _build_state(
         self,
         *,
@@ -1592,7 +1610,7 @@ class RunEngine:
             budget=self._budget_state(run, steps, usage),
         )
         state["wrap_up"] = True
-        messages = build_planner_messages(state, playbook)
+        messages = self._planner_messages(state, playbook)
         messages.append(
             {
                 "role": "user",
