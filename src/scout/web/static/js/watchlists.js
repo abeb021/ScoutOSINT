@@ -9,6 +9,28 @@ const WATCHLIST_STATUS_LABELS = {
   cancelled: "Cancelled",
 };
 
+function updateWatchlistsNavState(active) {
+  const isActive = Boolean(active);
+  ["watchlists-nav-btn", "open-watchlists-btn"].forEach((id) => {
+    const button = document.getElementById(id);
+    if (!button) return;
+    button.classList.toggle("is-active", isActive);
+    if (isActive) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+function updateWatchlistsTopbarTitle() {
+  const topbar = document.getElementById("topbar-case-label");
+  if (!topbar || !state.watchlistsOpen) return;
+  const watchlist = state.watchlistId
+    ? state.watchlists.find((item) => String(item.id) === String(state.watchlistId))
+    : null;
+  const label = watchlist && watchlist.name ? watchlist.name : "Watchlists";
+  topbar.textContent = label;
+  topbar.title = label;
+}
+
 const WATCHLIST_CHANGE_GROUPS = [
   [
     "Evidence",
@@ -165,11 +187,12 @@ function renderWatchlistList() {
   if (count) count.textContent = String(state.watchlists.length);
   updateWatchlistsStatus();
   if (!container) return;
+  container.setAttribute("aria-busy", state.watchlistsLoading ? "true" : "false");
   if (state.watchlistsLoading && !state.watchlists.length) {
     container.innerHTML = `<div class="empty-note" role="status">Loading watchlists…</div>`;
     return;
   }
-  if (state.watchlistsError) {
+  if (state.watchlistsError && !state.watchlists.length) {
     container.innerHTML = `
       <div class="empty-note" role="alert">
         Could not load watchlists: ${esc(state.watchlistsError)}
@@ -191,7 +214,13 @@ function renderWatchlistList() {
     if (createBtn) createBtn.addEventListener("click", () => openWatchlistForm(null));
     return;
   }
-  container.innerHTML = state.watchlists.map((watchlist) => {
+  const errorBanner = state.watchlistsError
+    ? `<div class="watchlist-error-banner" role="alert">
+        Could not refresh watchlists: ${esc(state.watchlistsError)}
+        <button type="button" class="btn btn-ghost btn-sm" id="watchlists-retry-btn">Retry</button>
+      </div>`
+    : "";
+  container.innerHTML = `${errorBanner}${state.watchlists.map((watchlist) => {
     const id = String(watchlist.id || "");
     const active = id === state.watchlistId;
     const enabled = Boolean(watchlist.enabled);
@@ -223,7 +252,9 @@ function renderWatchlistList() {
         </div>
       </article>
     `;
-  }).join("");
+  }).join("")}`;
+  const retry = document.getElementById("watchlists-retry-btn");
+  if (retry) retry.addEventListener("click", () => refreshWatchlistsView());
   container.querySelectorAll("[data-watchlist-select]").forEach((button) => {
     button.addEventListener("click", () => {
       selectWatchlist(button.dataset.watchlistSelect, { updateRoute: true, replaceRoute: false });
@@ -375,6 +406,8 @@ function renderWatchlistDetail() {
   const container = document.getElementById("watchlist-detail");
   if (!container) return;
   updateWatchlistsStatus();
+  updateWatchlistsTopbarTitle();
+  container.setAttribute("aria-busy", state.watchlistDetailLoading ? "true" : "false");
   const id = state.watchlistId;
   if (!id) {
     if (state.watchlistDetailError) {
@@ -449,7 +482,7 @@ function renderWatchlistDetail() {
         <button type="button" class="btn btn-primary btn-sm" data-watchlist-run="${esc(id)}" ${activeStatus || runBusy ? "disabled" : ""}>${runBusy ? "Starting…" : lastStatus === "running" ? "Running…" : lastStatus === "awaiting_approval" ? "Awaiting approval" : lastStatus === "paused" ? "Paused" : "Run now"}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-edit="${esc(id)}" ${editDisabled ? "disabled" : ""}>Edit</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-toggle-btn="${esc(id)}" ${editDisabled ? "disabled" : ""}>${toggleBusy ? "Saving…" : (watchlist.enabled ? "Disable" : "Enable")}</button>
-        <button type="button" class="btn btn-danger btn-sm" data-watchlist-delete="${esc(id)}" ${deleteBusy ? "disabled" : ""}>${deleteBusy ? "Deleting…" : "Delete"}</button>
+        <button type="button" class="btn btn-danger btn-sm" data-watchlist-delete="${esc(id)}" ${editDisabled ? "disabled" : ""}>${deleteBusy ? "Deleting…" : "Delete"}</button>
       </div>
     </div>
     <div class="watchlist-question">
@@ -599,6 +632,7 @@ async function selectWatchlist(watchlistId, options = {}) {
   state.watchlistId = watchlistId;
   state.watchlistRouteId = watchlistId;
   state.watchlistDetailError = "";
+  state.watchlistDetailLoading = true;
   state.watchlistNotice = "";
   state.watchlistNoticeError = false;
   state.watchlistChanges = [];
@@ -636,17 +670,17 @@ async function openWatchlistsView(options = {}) {
   state.watchlistRouteId = options.watchlistId ? String(options.watchlistId) : null;
   state.watchlistNotice = "";
   state.watchlistNoticeError = false;
+  updateWatchlistsNavState(true);
   const view = document.getElementById("watchlists-view");
   const empty = document.getElementById("empty-state");
   const caseView = document.getElementById("case-view");
-  if (view) view.classList.remove("hidden");
+  if (view) {
+    view.classList.remove("hidden");
+    view.setAttribute("aria-busy", "true");
+  }
   if (empty) empty.classList.add("hidden");
   if (caseView) caseView.classList.add("hidden");
-  const topbar = document.getElementById("topbar-case-label");
-  if (topbar) {
-    topbar.textContent = "Watchlists";
-    topbar.title = "Watchlists";
-  }
+  updateWatchlistsTopbarTitle();
   if (options.updateRoute !== false) syncRoute();
   const requestedId = options.watchlistId ? String(options.watchlistId) : null;
   const list = await loadWatchlists({
@@ -654,6 +688,7 @@ async function openWatchlistsView(options = {}) {
     watchlistId: requestedId || undefined,
     skipDetailRender: true,
   });
+  if (view) view.setAttribute("aria-busy", "false");
   if (!state.watchlistsOpen) return;
   if (!list) {
     updateWatchlistsStatus();
@@ -676,6 +711,7 @@ async function openWatchlistsView(options = {}) {
     clearWatchlistHistory();
     renderWatchlistDetail();
   }
+  renderWatchlistList();
   if (options.focus && state.watchlistsOpen) {
     window.requestAnimationFrame(() => {
       if (!state.watchlistsOpen) return;
@@ -696,8 +732,12 @@ function leaveWatchlistsView(options = {}) {
   state.watchlistDetailRequestSeq = Number(state.watchlistDetailRequestSeq || 0) + 1;
   state.watchlistsLoading = false;
   state.watchlistDetailLoading = false;
+  updateWatchlistsNavState(false);
   const view = document.getElementById("watchlists-view");
-  if (view) view.classList.add("hidden");
+  if (view) {
+    view.classList.add("hidden");
+    view.removeAttribute("aria-busy");
+  }
   if (!wasOpen && options.skipRouteSync !== false) return;
   if (!options.skipRouteSync) syncRoute();
 }
@@ -953,7 +993,7 @@ function openWatchlistForm(existing = null) {
         <label for="watchlist-authorization">Authorization / legal basis (optional)</label>
         <input id="watchlist-authorization" maxlength="2000" value="${esc(watchlist.authorization || "")}" placeholder="Default local analyst authorization">
       </div>
-      <div id="watchlist-form-error" class="form-error hidden" role="alert"></div>
+      <div id="watchlist-form-error" class="form-error hidden" role="alert" tabindex="-1"></div>
       <p class="hint">Watchlist checks stay in your local data directory and reuse one local case per watchlist unless the selector or question changes.</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="watchlist-cancel-btn">Cancel</button>
@@ -969,13 +1009,21 @@ function openWatchlistForm(existing = null) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter || document.getElementById("watchlist-save-btn");
-    const showError = (message) => {
+    const showError = (message, fieldId = "") => {
       if (errorBox) {
         errorBox.textContent = message;
         errorBox.classList.remove("hidden");
       }
+      const field = fieldId ? document.getElementById(fieldId) : null;
+      if (field) {
+        field.setAttribute("aria-invalid", "true");
+        field.focus({ preventScroll: true });
+      } else if (errorBox) {
+        errorBox.focus({ preventScroll: true });
+      }
       toast(message, true);
     };
+    form.querySelectorAll("[aria-invalid]").forEach((field) => field.removeAttribute("aria-invalid"));
     if (errorBox) {
       errorBox.textContent = "";
       errorBox.classList.add("hidden");
@@ -987,13 +1035,21 @@ function openWatchlistForm(existing = null) {
     const name = valueOf("watchlist-name");
     const selector = valueOf("watchlist-selector");
     const question = valueOf("watchlist-question");
-    if (!name || !selector || !question) {
-      showError("Name, selector and question are required.");
+    if (!name) {
+      showError("Name is required.", "watchlist-name");
+      return;
+    }
+    if (!selector) {
+      showError("Selector is required.", "watchlist-selector");
+      return;
+    }
+    if (!question) {
+      showError("Question is required.", "watchlist-question");
       return;
     }
     const maxSteps = Number(valueOf("watchlist-max-steps") || "12");
     if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 100) {
-      showError("Max steps must be a whole number between 1 and 100.");
+      showError("Max steps must be a whole number between 1 and 100.", "watchlist-max-steps");
       return;
     }
     const intervalRaw = valueOf("watchlist-interval-seconds");
@@ -1001,7 +1057,7 @@ function openWatchlistForm(existing = null) {
     if (intervalRaw !== "") {
       intervalSeconds = Number(intervalRaw);
       if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 2592000) {
-        showError("Interval must be a whole number between 1 and 2592000 seconds, or left empty.");
+        showError("Interval must be a whole number between 1 and 2592000 seconds, or left empty.", "watchlist-interval-seconds");
         return;
       }
     }
@@ -1049,6 +1105,10 @@ function openWatchlistForm(existing = null) {
       showError(message);
       if (submit) submit.disabled = false;
     }
+  });
+  form.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target && typeof target.removeAttribute === "function") target.removeAttribute("aria-invalid");
   });
 }
 

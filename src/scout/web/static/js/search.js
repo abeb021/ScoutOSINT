@@ -10,6 +10,57 @@ const SEARCH_KIND_LABELS = {
 
 let searchDebounceTimer = null;
 
+function highlightSearchText(value, query) {
+  const text = String(value ?? "");
+  const needle = String(query ?? "").trim();
+  if (!needle) return esc(text);
+  const lower = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  let out = "";
+  let cursor = 0;
+  let index = lower.indexOf(lowerNeedle);
+  while (index !== -1) {
+    out += esc(text.slice(cursor, index));
+    out += `<mark class="search-highlight">${esc(text.slice(index, index + needle.length))}</mark>`;
+    cursor = index + needle.length;
+    index = lower.indexOf(lowerNeedle, cursor);
+  }
+  return out + esc(text.slice(cursor));
+}
+
+function searchResultFocusables() {
+  return [...document.querySelectorAll("#global-search-results .search-result")];
+}
+
+function focusSearchResult(index) {
+  const buttons = searchResultFocusables();
+  if (!buttons.length) return false;
+  const target = buttons[Math.max(0, Math.min(index, buttons.length - 1))];
+  target.focus({ preventScroll: true });
+  if (typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ block: "nearest" });
+  }
+  return true;
+}
+
+function clearSearchQuery() {
+  state.searchQuery = "";
+  state.searchResults = null;
+  state.searchError = "";
+  state.searchFallback = false;
+  state.searchLoading = false;
+  state.searchRequestSeq += 1;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  const input = document.getElementById("global-search-input");
+  if (input) {
+    input.value = "";
+    input.focus({ preventScroll: true });
+  }
+  renderSearchResults();
+  if (state.searchOpen) syncRoute({ replace: true });
+}
+
 function searchActiveCaseId() {
   if (state.searchScope === "current" && state.activeCaseId) return state.activeCaseId;
   return null;
@@ -30,9 +81,13 @@ function updateSearchScopeSelect() {
 function openSearchOverlay(initialQuery = "", options = {}) {
   const wasOpen = state.searchOpen;
   if (!wasOpen) {
-    state.searchLastFocus = document.activeElement && document.activeElement !== document.body
+    const active = document.activeElement && document.activeElement !== document.body
       ? document.activeElement
       : null;
+    const topbarMenu = document.getElementById("topbar-menu");
+    state.searchLastFocus = active && topbarMenu && topbarMenu.contains(active)
+      ? (topbarMenu.querySelector("summary") || active)
+      : active;
   }
   state.searchOpen = true;
   const query = typeof initialQuery === "string" ? initialQuery.slice(0, 200) : "";
@@ -92,8 +147,11 @@ function closeSearchOverlay(options = {}) {
   if (options.restoreFocus !== false) {
     const target = state.searchLastFocus;
     state.searchLastFocus = null;
-    if (target && target.isConnected && typeof target.focus === "function") {
+    const fallback = document.getElementById("global-search-btn");
+    if (target && target.isConnected && target.offsetParent !== null && typeof target.focus === "function") {
       target.focus({ preventScroll: true });
+    } else if (fallback && typeof fallback.focus === "function") {
+      fallback.focus({ preventScroll: true });
     }
   } else if (options.clearFocus !== false) {
     state.searchLastFocus = null;
@@ -238,6 +296,7 @@ function renderSearchResults() {
   const container = document.getElementById("global-search-results");
   if (!status || !container) return;
   const query = String(state.searchQuery || "").trim();
+  container.setAttribute("aria-busy", state.searchLoading ? "true" : "false");
   status.classList.remove("is-error");
   if (state.searchLoading) {
     status.textContent = query ? `Searching for “${query}”…` : "Searching…";
@@ -276,7 +335,14 @@ function renderSearchResults() {
     ? `${total} result${total === 1 ? "" : "s"} for “${query}”${fallbackNote}`
     : `No results for “${query}”${fallbackNote}`;
   if (!results.length) {
-    container.innerHTML = `<div class="empty-note search-empty">Try a different term, selector, evidence ID or event type.</div>`;
+    container.innerHTML = `
+      <div class="empty-note search-empty" role="status">
+        Try a different term, selector, evidence ID or event type.
+        <br><button type="button" class="btn btn-ghost btn-sm" id="search-clear-query-btn">Clear search</button>
+      </div>
+    `;
+    const clearBtn = document.getElementById("search-clear-query-btn");
+    if (clearBtn) clearBtn.addEventListener("click", clearSearchQuery);
     return;
   }
   const groups = searchResultGroups(results);
@@ -297,10 +363,10 @@ function renderSearchResults() {
           <button type="button" class="search-result" data-search-result-index="${index}">
             <span class="search-result-top">
               <span class="pill">${esc(result.kind || "result")}</span>
-              <span class="search-result-title">${esc(title)}</span>
+              <span class="search-result-title">${highlightSearchText(title, query)}</span>
               <span class="search-result-meta">${esc(metaBits.join(" · "))}</span>
             </span>
-            ${snippet ? `<span class="search-result-snippet">${esc(snippet)}</span>` : ""}
+            ${snippet ? `<span class="search-result-snippet">${highlightSearchText(snippet, query)}</span>` : ""}
           </button>
         `;
       }).join("")}
@@ -450,6 +516,32 @@ function initGlobalSearch() {
         event.preventDefault();
         clearTimeout(searchDebounceTimer);
         runGlobalSearch(input.value || "");
+      } else if (event.key === "ArrowDown") {
+        if (focusSearchResult(0)) event.preventDefault();
+      }
+    });
+  }
+  const results = document.getElementById("global-search-results");
+  if (results) {
+    results.addEventListener("keydown", (event) => {
+      const current = event.target.closest(".search-result");
+      if (!current) return;
+      const buttons = searchResultFocusables();
+      const index = buttons.indexOf(current);
+      if (index < 0) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        focusSearchResult(index + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (index <= 0) input?.focus({ preventScroll: true });
+        else focusSearchResult(index - 1);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        focusSearchResult(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        focusSearchResult(buttons.length - 1);
       }
     });
   }

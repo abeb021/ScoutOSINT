@@ -160,7 +160,7 @@ textarea {
     transition: transform var(--motion-slow) var(--ease-decelerate);
   }
   body .app-shell.sidebar-open .sidebar {
-    box-shadow: 18px 0 48px rgba(0, 0, 0, 0.45);
+    box-shadow: 18px 0 48px var(--diagram-shadow-strong);
   }
   body .app-shell.sidebar-open .sidebar-backdrop {
     animation: scout-fade-in var(--motion-medium) var(--ease-standard) both;
@@ -196,7 +196,10 @@ textarea {
 .artifact-more-btn,
 .chip-link,
 .starter-card,
-.preset-card {
+.preset-card,
+.search-result,
+.watchlist-card,
+.watchlist-card-select {
   transition:
     background var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard),
@@ -318,12 +321,12 @@ textarea {
 .btn-primary {
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 4px 14px rgba(242, 163, 92, 0.12);
+    0 4px 14px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .btn-primary:hover:not(:disabled) {
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.16) inset,
-    0 6px 18px rgba(242, 163, 92, 0.2);
+    0 6px 18px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .chat-send-btn.is-stop { box-shadow: none; }
 .chat-send-btn.is-stop:hover:not(:disabled) {
@@ -376,7 +379,7 @@ textarea {
   border-color: color-mix(in srgb, var(--accent) 70%, var(--border-strong));
   box-shadow:
     0 0 0 2px var(--accent-soft),
-    0 10px 30px rgba(0, 0, 0, 0.18);
+    var(--shadow-md);
 }
 
 .composer-details > summary,
@@ -405,7 +408,7 @@ textarea {
   animation-name: scout-enter-user;
 }
 .user-bubble {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-sm);
   transition:
     border-color var(--motion-fast) var(--ease-standard),
     background var(--motion-fast) var(--ease-standard);
@@ -485,7 +488,7 @@ textarea {
 .preset-card:hover {
   transform: translateY(-1px);
   border-color: var(--border-strong);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  box-shadow: var(--shadow-hover);
 }
 .evidence-item:active,
 .node-card:active,
@@ -576,9 +579,7 @@ textarea {
 }
 .modal {
   border-color: var(--border-strong);
-  box-shadow:
-    0 24px 70px rgba(0, 0, 0, 0.5),
-    0 0 0 1px rgba(255, 255, 255, 0.02);
+  box-shadow: var(--shadow-md);
 }
 
 .toast {
@@ -658,4 +659,17 @@ textarea {
     transform: none !important;
   }
   .toast.is-leaving { opacity: 0; }
+  .search-overlay:not(.hidden),
+  .search-panel,
+  .watchlist-card,
+  .watchlist-card-select,
+  .search-result,
+  .branch-diff-item,
+  .timeline-filter-bar input,
+  .timeline-filter-bar select {
+    transition: none !important;
+    animation: none !important;
+  }
+  .lc-node:hover .lc-card,
+  .lc-node.is-selected .lc-card { filter: none; }
 }

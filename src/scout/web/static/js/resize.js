@@ -245,6 +245,7 @@ function initSidebarToggle() {
     if (!isNarrow()) return;
     if (event.target.closest("#case-list .case-item")) closeDrawer(true);
     else if (event.target.closest("#new-case-btn")) closeDrawer(false);
+    else if (event.target.closest("#watchlists-nav-btn")) closeDrawer(false);
   });
   document.addEventListener("keydown", (event) => {
     if (!isNarrow() || !shell.classList.contains("sidebar-open")) return;

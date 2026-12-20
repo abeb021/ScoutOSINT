@@ -87,18 +87,21 @@
         </div>
         <button class="icon-btn" id="global-search-btn" type="button" title="Search all cases (/)" aria-label="Search all cases"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg></button>
         <details class="topbar-menu" id="topbar-menu">
-          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Session menu" aria-haspopup="menu"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
+          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Session menu" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-menu-pop"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
           <div class="topbar-menu-pop" id="topbar-menu-pop" role="menu" aria-label="Session menu">
             <button class="menu-item" id="global-search-menu-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg> Search all cases</button>
             <button class="menu-item" id="open-watchlists-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-watchlist"></use></svg> Watchlists</button>
             <button class="menu-item" id="artifacts-toggle-btn" type="button" role="menuitem" title="Artifacts appear as Scout works" aria-expanded="false" aria-controls="artifacts-pane" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Artifacts <span class="menu-count hidden" id="artifact-count-badge">0</span></button>
+            <div class="menu-sep" role="separator"></div>
             <button class="menu-item" id="open-providers-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plug"></use></svg> Connect AI</button>
             <button class="menu-item" id="open-mcp-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-tools"></use></svg> MCP tools</button>
+            <div class="menu-sep" role="separator"></div>
             <button class="menu-item" id="refresh-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
             <button class="menu-item" id="export-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
             <button class="menu-item" id="import-menu-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import</button>
             <button class="menu-item" id="empty-new-case-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> Advanced setup</button>
             <button class="menu-item" id="reset-layout-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Reset layout</button>
+            <div class="menu-sep" role="separator"></div>
             <button class="menu-item" id="theme-toggle-btn" type="button" role="menuitem" aria-label="Toggle light theme"><svg class="icon" aria-hidden="true" focusable="false"><use id="theme-toggle-icon" href="#i-sun"></use></svg> <span id="theme-toggle-label">Light theme</span></button>
             <button class="menu-item" id="shortcuts-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-keyboard"></use></svg> Keyboard shortcuts <span class="menu-count">?</span></button>
             <button class="menu-item" id="open-config-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg> Settings</button>
@@ -310,12 +313,12 @@
                       <h2>Research map</h2>
                     </div>
                     <div class="row wrap gap-sm">
-                      <div class="view-switch" id="map-views">
-                        <button class="view-btn active" data-map-view="board">Board</button>
-                        <button class="view-btn" data-map-view="graph">Entity graph</button>
-                        <button class="view-btn" data-map-view="timeline">Timeline</button>
-                        <button class="view-btn" data-map-view="questions">Open questions</button>
-                        <button class="view-btn" data-map-view="evidence">Evidence table</button>
+                      <div class="view-switch" id="map-views" role="group" aria-label="Research map view">
+                        <button class="view-btn active" type="button" data-map-view="board" aria-pressed="true">Board</button>
+                        <button class="view-btn" type="button" data-map-view="graph" aria-pressed="false">Entity graph</button>
+                        <button class="view-btn" type="button" data-map-view="timeline" aria-pressed="false">Timeline</button>
+                        <button class="view-btn" type="button" data-map-view="questions" aria-pressed="false">Open questions</button>
+                        <button class="view-btn" type="button" data-map-view="evidence" aria-pressed="false">Evidence table</button>
                       </div>
                       <div class="muted small" id="map-stats">—</div>
                     </div>
@@ -406,7 +409,7 @@
                     <button class="btn btn-ghost btn-sm" id="steer-btn" type="button">Send steer</button>
                   </div>
                   <div id="run-list" class="run-list"></div>
-                  <div id="branch-merge-panel" class="branch-panel hidden" aria-live="polite"></div>
+                  <div id="branch-merge-panel" class="branch-panel hidden" role="region" aria-label="Branch diff and merge"></div>
                   <div id="replay-panel" class="replay-panel hidden">
                     <div class="panel-head">
                       <div>

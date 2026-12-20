@@ -134,6 +134,48 @@ function relationshipKindLabel(kind) {
   return String(kind || "related_to").replace(/_/g, " ");
 }
 
+function setDiagramFormError(form, message, focusId = "") {
+  const box = form ? form.querySelector(".form-error") : null;
+  if (box) {
+    if (message) {
+      box.textContent = message;
+      box.classList.remove("hidden");
+    } else {
+      box.textContent = "";
+      box.classList.add("hidden");
+    }
+  }
+  if (!message) return;
+  const focusTarget = focusId ? document.getElementById(focusId) : box;
+  if (focusTarget) {
+    if (focusId && typeof focusTarget.setAttribute === "function") {
+      focusTarget.setAttribute("aria-invalid", "true");
+    }
+    if (typeof focusTarget.focus === "function") focusTarget.focus({ preventScroll: true });
+  }
+}
+
+function clearDiagramFormInvalid(form) {
+  if (!form) return;
+  form.querySelectorAll("[aria-invalid]").forEach((field) => field.removeAttribute("aria-invalid"));
+}
+
+function bindDiagramFormErrorReset(form) {
+  if (!form) return;
+  const reset = (event) => {
+    if (event.target && typeof event.target.removeAttribute === "function") {
+      event.target.removeAttribute("aria-invalid");
+    }
+    const box = form.querySelector(".form-error");
+    if (box && !box.classList.contains("hidden")) {
+      box.textContent = "";
+      box.classList.add("hidden");
+    }
+  };
+  form.addEventListener("input", reset);
+  form.addEventListener("change", reset);
+}
+
 function diagramEntityType(node) {
   return String(node?.entity_type || node?.type || "other");
 }
@@ -677,7 +719,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
       titleBits.push(`evidence ${edge.evidence_ids.join(", ")}`);
     }
     return `
-      <g class="lc-edge" data-edge-id="${esc(edge.id)}" data-source-id="${esc(edge.source_id)}" data-target-id="${esc(edge.target_id)}" data-bend="${index}" role="button" tabindex="0">
+      <g class="lc-edge" data-edge-id="${esc(edge.id)}" data-source-id="${esc(edge.source_id)}" data-target-id="${esc(edge.target_id)}" data-bend="${index}" role="button" tabindex="0" aria-label="${esc(titleBits.join(" · "))}">
         <title>${esc(titleBits.join(" · "))}</title>
         <path class="lc-edge-path" d="M ${geometry.sx.toFixed(1)} ${geometry.sy.toFixed(1)} Q ${geometry.cx.toFixed(1)} ${geometry.cy.toFixed(1)} ${geometry.tx.toFixed(1)} ${geometry.ty.toFixed(1)}" fill="none" stroke="${esc(themeColor("--diagram-edge", "#737986"))}" stroke-width="1.7"${dashed} marker-end="url(#lc-arrow)"></path>
         <rect class="lc-edge-label-bg" x="${(geometry.mx - labelWidth / 2).toFixed(1)}" y="${(geometry.my - 18).toFixed(1)}" width="${labelWidth.toFixed(1)}" height="17" rx="5" fill="${esc(themeColor("--diagram-edge-label-bg", "#0f1011"))}" fill-opacity="0.92"></rect>
@@ -774,7 +816,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
   const title = chart?.title || chart?.case_id || "Identity link chart";
   const summary = chart?.summary || {};
   return `
-    <svg class="link-chart-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" data-base-width="${width}" data-base-height="${height}" role="img" aria-label="Identity link chart for ${esc(title)}">
+    <svg class="link-chart-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" data-base-width="${width}" data-base-height="${height}" role="group" aria-label="Interactive identity link chart for ${esc(title)}. Use Tab to focus cards and relationships, Enter to inspect, and Escape to clear selection.">
       <defs>
         <marker id="lc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="${esc(themeColor("--diagram-edge", "#737986"))}"></path>
@@ -922,7 +964,7 @@ function diagramRelationshipCards(chart) {
           ? `<span class="pill">confidence ${esc(edge.confidence)}</span>`
           : "";
         return `
-          <div class="diagram-relationship-card" data-diagram-rel="${esc(edge.id)}" tabindex="0" role="button">
+          <div class="diagram-relationship-card" data-diagram-rel="${esc(edge.id)}" tabindex="0" role="button" aria-label="Inspect relationship ${esc(lcTruncate(String(edge.note || relationshipKindLabel(edge.kind)), 60))} between ${esc(edge.source_name || edge.source_id)} and ${esc(edge.target_name || edge.target_id)}">
             <div class="diagram-rel-head">
               <span class="diagram-rel-nodes">${esc(edge.source_name || edge.source_id)} <span class="accent">→</span> ${esc(edge.target_name || edge.target_id)}</span>
               <span class="pill">${esc(relationshipKindLabel(edge.kind))}</span>
@@ -1282,6 +1324,10 @@ function applyDiagramZoom() {
   svg.style.height = `${Math.round(baseHeight * zoom)}px`;
   const label = document.getElementById("diagram-zoom-label");
   if (label) label.textContent = `${Math.round(zoom * 100)}%`;
+  const zoomIn = document.getElementById("diagram-zoom-in-btn");
+  if (zoomIn) zoomIn.disabled = zoom >= 2.4 - 1e-6;
+  const zoomOut = document.getElementById("diagram-zoom-out-btn");
+  if (zoomOut) zoomOut.disabled = zoom <= 0.4 + 1e-6;
 }
 
 function fitDiagramToView() {
@@ -1441,6 +1487,15 @@ function bindDiagramInteractions(container) {
     if (node) openDiagramNode(node.dataset.nodeId);
   });
   svg.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!diagramUi.selectedNodeId && !diagramUi.selectedEdgeId) return;
+      event.preventDefault();
+      diagramUi.selectedNodeId = null;
+      diagramUi.selectedEdgeId = null;
+      applyDiagramSelection();
+      renderDiagramInspector();
+      return;
+    }
     if (event.key !== "Enter" && event.key !== " ") return;
     const edge = event.target.closest(".lc-edge");
     if (edge) {
@@ -1562,7 +1617,7 @@ function renderDiagram() {
       <div class="identity-graph-layout">
         <div class="identity-graph-main">
           <div id="diagram-filter-empty" class="empty-note hidden">No identities match the current search or filters.</div>
-          <div class="link-chart-wrap" tabindex="0" aria-label="Scrollable identity link chart">${svgMarkup}</div>
+          <div class="link-chart-wrap" tabindex="0" role="region" aria-label="Scrollable identity link chart">${svgMarkup}</div>
         </div>
         <aside class="identity-inspector" id="diagram-inspector" aria-live="polite"></aside>
       </div>
@@ -1700,6 +1755,7 @@ function openAddEntityModal() {
         <label for="diagram-entity-notes">Notes</label>
         <textarea id="diagram-entity-notes" rows="2" placeholder="Why is this identity relevant?"></textarea>
       </div>
+      <div class="form-error hidden" role="alert" tabindex="-1"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-entity-btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Add identity</button>
@@ -1707,10 +1763,14 @@ function openAddEntityModal() {
     </form>
   `);
   document.getElementById("diagram-cancel-entity-btn").addEventListener("click", closeModal);
-  document.getElementById("diagram-entity-form").addEventListener("submit", async (event) => {
+  const addEntityForm = document.getElementById("diagram-entity-form");
+  bindDiagramFormErrorReset(addEntityForm);
+  addEntityForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter;
     if (submit) submit.disabled = true;
+    clearDiagramFormInvalid(addEntityForm);
+    setDiagramFormError(addEntityForm, "");
     try {
       const valueOf = (id) => {
         const element = document.getElementById(id);
@@ -1778,6 +1838,14 @@ function openAddEntityModal() {
       if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
       toast("Identity added");
     } catch (error) {
+      const focusId = /Confidence/i.test(error.message)
+        ? "diagram-entity-confidence"
+        : /Profile URL/i.test(error.message)
+          ? "diagram-entity-profile-url"
+          : /Photo URL/i.test(error.message)
+            ? "diagram-entity-photo-url"
+            : "";
+      setDiagramFormError(addEntityForm, error.message, focusId);
       toast(error.message, true);
       if (submit) submit.disabled = false;
     }
@@ -1913,6 +1981,7 @@ function openEditEntityModal(nodeId) {
         <label for="diagram-edit-entity-notes">Notes</label>
         <textarea id="diagram-edit-entity-notes" rows="2">${esc(node.notes || "")}</textarea>
       </div>
+      <div class="form-error hidden" role="alert" tabindex="-1"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-edit-entity-btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Save changes</button>
@@ -1920,10 +1989,14 @@ function openEditEntityModal(nodeId) {
     </form>
   `);
   document.getElementById("diagram-cancel-edit-entity-btn").addEventListener("click", closeModal);
-  document.getElementById("diagram-edit-entity-form").addEventListener("submit", async (event) => {
+  const editEntityForm = document.getElementById("diagram-edit-entity-form");
+  bindDiagramFormErrorReset(editEntityForm);
+  editEntityForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter;
     if (submit) submit.disabled = true;
+    clearDiagramFormInvalid(editEntityForm);
+    setDiagramFormError(editEntityForm, "");
     try {
       const valueOf = (id) => {
         const element = document.getElementById(id);
@@ -1990,6 +2063,18 @@ function openEditEntityModal(nodeId) {
       if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
       toast("Identity updated");
     } catch (error) {
+      const focusId = /Name is required/i.test(error.message)
+        ? "diagram-edit-entity-name"
+        : /Attributes must/i.test(error.message)
+          ? "diagram-edit-entity-attributes"
+          : /Confidence/i.test(error.message)
+            ? "diagram-edit-entity-confidence"
+            : /Profile URL/i.test(error.message)
+              ? "diagram-edit-entity-profile-url"
+              : /Photo URL/i.test(error.message)
+                ? "diagram-edit-entity-photo-url"
+                : "";
+      setDiagramFormError(editEntityForm, error.message, focusId);
       toast(error.message, true);
       if (submit) submit.disabled = false;
     }
@@ -2020,6 +2105,8 @@ function openDeleteEntityModal(nodeId) {
   const confirmBtn = document.getElementById("diagram-confirm-delete-entity-btn");
   confirmBtn.addEventListener("click", async () => {
     confirmBtn.disabled = true;
+    confirmBtn.setAttribute("aria-busy", "true");
+    confirmBtn.textContent = "Deleting…";
     try {
       await api(`/api/cases/${state.activeCaseId}/entities/${encodeURIComponent(node.id)}`, {
         method: "DELETE",
@@ -2038,6 +2125,8 @@ function openDeleteEntityModal(nodeId) {
     } catch (error) {
       toast(error.message, true);
       confirmBtn.disabled = false;
+      confirmBtn.removeAttribute("aria-busy");
+      confirmBtn.textContent = "Delete identity";
     }
   });
 }
@@ -2076,6 +2165,7 @@ function openMergeEntityModal(targetId = null) {
         <div class="diagram-evidence-options">${sourceOptions}</div>
       </div>
       <div class="empty-note">Fields, identifiers, platforms, attributes and evidence are combined into the target. Source relationships are rewired to the target, redundant or self relationships are removed, and source identities are recorded as removed in the audit log.</div>
+      <div class="form-error hidden" role="alert" tabindex="-1"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-merge-btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Merge identities</button>
@@ -2083,6 +2173,8 @@ function openMergeEntityModal(targetId = null) {
     </form>
   `);
   document.getElementById("diagram-cancel-merge-btn").addEventListener("click", closeModal);
+  const mergeForm = document.getElementById("diagram-merge-form");
+  bindDiagramFormErrorReset(mergeForm);
   const targetSelect = document.getElementById("diagram-merge-target");
   const syncSourceBoxes = () => {
     const currentTarget = targetSelect.value;
@@ -2094,16 +2186,22 @@ function openMergeEntityModal(targetId = null) {
   };
   targetSelect.addEventListener("change", syncSourceBoxes);
   syncSourceBoxes();
-  document.getElementById("diagram-merge-form").addEventListener("submit", async (event) => {
+  mergeForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter;
     if (submit) submit.disabled = true;
+    setDiagramFormError(mergeForm, "");
     try {
       const target = targetSelect.value;
       const sourceIds = [...document.querySelectorAll('input[name="diagram-merge-source-id"]:checked')]
         .map((input) => input.value)
         .filter((id) => id !== target);
-      if (!sourceIds.length) throw new Error("Select at least one duplicate source identity");
+      if (!sourceIds.length) {
+        const firstSource = mergeForm.querySelector('input[name="diagram-merge-source-id"]:not(:disabled)');
+        setDiagramFormError(mergeForm, "Select at least one duplicate source identity", firstSource ? firstSource.id : "");
+        if (firstSource) firstSource.focus({ preventScroll: true });
+        throw new Error("Select at least one duplicate source identity");
+      }
       const result = await api(`/api/cases/${state.activeCaseId}/entities/merge`, {
         method: "POST",
         body: { target_id: target, source_ids: sourceIds },
@@ -2116,6 +2214,9 @@ function openMergeEntityModal(targetId = null) {
       if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
       toast("Identities merged");
     } catch (error) {
+      if (error.message !== "Select at least one duplicate source identity") {
+        setDiagramFormError(mergeForm, error.message);
+      }
       toast(error.message, true);
       if (submit) submit.disabled = false;
     }
@@ -2129,9 +2230,10 @@ function openAddRelationshipModal() {
     toast("Add at least two identities first", true);
     return;
   }
-  const options = nodes.map((node) =>
-    `<option value="${esc(node.id)}">${esc(node.name || node.label || node.id)} (${esc(diagramEntityLabel(diagramEntityType(node)))})</option>`
-  ).join("");
+  const optionFor = (node, selected = false) =>
+    `<option value="${esc(node.id)}"${selected ? " selected" : ""}>${esc(node.name || node.label || node.id)} (${esc(diagramEntityLabel(diagramEntityType(node)))})</option>`;
+  const options = nodes.map((node) => optionFor(node)).join("");
+  const targetOptions = nodes.map((node, index) => optionFor(node, index === 1)).join("");
   const evidenceOptions = (state.evidence || []).slice(0, 40).map((item) => `
     <label class="diagram-evidence-option">
       <input type="checkbox" name="diagram-evidence-id" value="${esc(item.id)}">
@@ -2148,7 +2250,7 @@ function openAddRelationshipModal() {
         </div>
         <div class="field">
           <label for="diagram-rel-target">Target identity</label>
-          <select id="diagram-rel-target">${options}</select>
+          <select id="diagram-rel-target">${targetOptions}</select>
         </div>
       </div>
       <div class="field-row">
@@ -2171,6 +2273,7 @@ function openAddRelationshipModal() {
         <label>Link retained evidence (optional)</label>
         <div class="diagram-evidence-options">${evidenceOptions || `<div class="muted small">No retained evidence yet.</div>`}</div>
       </div>
+      <div class="form-error hidden" role="alert" tabindex="-1"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-rel-btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Add relationship</button>
@@ -2178,14 +2281,21 @@ function openAddRelationshipModal() {
     </form>
   `);
   document.getElementById("diagram-cancel-rel-btn").addEventListener("click", closeModal);
-  document.getElementById("diagram-relationship-form").addEventListener("submit", async (event) => {
+  const relForm = document.getElementById("diagram-relationship-form");
+  bindDiagramFormErrorReset(relForm);
+  relForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.submitter;
     if (submit) submit.disabled = true;
+    clearDiagramFormInvalid(relForm);
+    setDiagramFormError(relForm, "");
     try {
       const sourceId = document.getElementById("diagram-rel-source").value;
       const targetId = document.getElementById("diagram-rel-target").value;
-      if (sourceId === targetId) throw new Error("Source and target identities must be different");
+      if (sourceId === targetId) {
+        document.getElementById("diagram-rel-target").setAttribute("aria-invalid", "true");
+        throw new Error("Source and target identities must be different");
+      }
       const evidenceIds = [...document.querySelectorAll('input[name="diagram-evidence-id"]:checked')]
         .map((input) => input.value);
       const confidenceRaw = document.getElementById("diagram-rel-confidence").value.trim();
@@ -2213,6 +2323,12 @@ function openAddRelationshipModal() {
       if (diagramUi.selectedEdgeId) openDiagramEdge(diagramUi.selectedEdgeId);
       toast("Relationship added");
     } catch (error) {
+      const focusId = /Confidence/i.test(error.message)
+        ? "diagram-rel-confidence"
+        : /Source and target/i.test(error.message)
+          ? "diagram-rel-target"
+          : "";
+      setDiagramFormError(relForm, error.message, focusId);
       toast(error.message, true);
       if (submit) submit.disabled = false;
     }

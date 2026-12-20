@@ -26,8 +26,10 @@
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 .identity-search-wrap:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-selection);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 .identity-search-wrap .icon { width: 14px; height: 14px; color: var(--faint); }
 .identity-search-wrap input {
@@ -144,8 +146,8 @@
   max-height: min(72vh, 700px);
   overflow: auto;
   border-radius: 12px;
-  background-color: #101113;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-color: var(--diagram-grid, #101113);
+  background-image: radial-gradient(var(--grid-dot, rgba(255, 255, 255, 0.055)) 1px, transparent 1px);
   background-size: 18px 18px;
   border: 1px solid var(--border);
   padding: 8px;
@@ -204,22 +206,22 @@
 }
 .lc-node:hover .lc-card,
 .lc-node.is-hovered .lc-card {
-  fill: #1b1d21;
+  fill: var(--diagram-card-hover, #1b1d21);
   stroke-width: 2;
-  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.35));
+  filter: drop-shadow(0 6px 12px var(--diagram-shadow, rgba(0, 0, 0, 0.35)));
 }
 .lc-node:focus-visible .lc-card {
   stroke: var(--accent);
   stroke-width: 2.4;
 }
 .lc-node.is-selected .lc-card {
-  fill: #1f2125;
+  fill: var(--diagram-card-selected, #1f2125);
   stroke: var(--accent);
   stroke-width: 2.4;
-  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.4));
+  filter: drop-shadow(0 6px 14px var(--diagram-shadow-strong, rgba(0, 0, 0, 0.4)));
 }
-.lc-node.is-connected .lc-card { fill: #191b1f; stroke-width: 1.9; }
-.lc-node.is-hover-neighbor .lc-card { stroke-width: 2; fill: #1a1c20; }
+.lc-node.is-connected .lc-card { fill: var(--diagram-card-connected, #191b1f); stroke-width: 1.9; }
+.lc-node.is-hover-neighbor .lc-card { stroke-width: 2; fill: var(--diagram-card-neighbor, #1a1c20); }
 .lc-node.is-filter-hidden { opacity: 0.12; pointer-events: none; }
 .lc-node.lc-status-excluded { opacity: 0.68; }
 .lc-node.lc-status-excluded.is-selected,
@@ -230,11 +232,14 @@
   transition: stroke 0.12s ease, stroke-width 0.12s ease;
 }
 .lc-edge:hover .lc-edge-path,
+.lc-edge:focus-visible .lc-edge-path,
 .lc-edge.is-hovered .lc-edge-path,
 .lc-edge.is-hover-edge .lc-edge-path {
   stroke: var(--accent);
   stroke-width: 2.2;
 }
+.lc-edge:focus-visible { outline: none; }
+.lc-edge:focus-visible .lc-edge-label-bg { stroke: var(--accent); stroke-width: 1.2; }
 .lc-edge.is-selected .lc-edge-path {
   stroke: var(--accent-hover);
   stroke-width: 2.5;
@@ -244,6 +249,7 @@
   stroke-width: 2;
 }
 .lc-edge:hover .lc-edge-label,
+.lc-edge:focus-visible .lc-edge-label,
 .lc-edge.is-selected .lc-edge-label,
 .lc-edge.is-connected .lc-edge-label { fill: var(--ink); }
 .lc-edge.is-filter-hidden { opacity: 0.1; pointer-events: none; }
@@ -491,6 +497,11 @@
   border-color: var(--accent);
   background: var(--surface-2);
 }
+.diagram-relationship-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--accent);
+}
 .diagram-rel-nodes { color: var(--text); }
 
 /* ------------------------------------------------------------ map identity cards + graph */
@@ -527,8 +538,13 @@
 }
 .entity-node-badges { margin-top: 1px; }
 .graph-svg .g-node-entity { cursor: pointer; }
-.graph-svg .g-node-entity .g-entity-body { transition: filter 0.12s ease, stroke-width 0.12s ease; }
-.graph-svg .g-node-entity:hover .g-entity-body { filter: brightness(1.18); stroke-width: 2; }
+.graph-svg .g-node-entity .g-entity-body { transition: fill 0.12s ease, stroke 0.12s ease, stroke-width 0.12s ease; }
+.graph-svg .g-node-entity:hover .g-entity-body,
+.graph-svg .g-node-entity:focus-visible .g-entity-body {
+  fill: var(--diagram-card-hover);
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
 .graph-svg .g-entity-initials {
   fill: var(--muted);
   font-family: var(--mono);
@@ -653,7 +669,7 @@
 .lc-status-candidate .lc-name,
 .lc-status-candidate .lc-type { font-style: italic; }
 .lc-status-excluded .lc-name { text-decoration: line-through; }
-.lc-status-excluded .lc-card { fill: #141518; }
+.lc-status-excluded .lc-card { fill: var(--diagram-card-excluded, #141518); }
 
 .lc-pulse-ring {
   pointer-events: none;
@@ -710,7 +726,7 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #101114;
+  background: var(--diagram-avatar-bg, #101114);
 }
 .identity-inspector-hero.is-portrait { height: min(220px, 32vh); }
 .identity-inspector-hero img {

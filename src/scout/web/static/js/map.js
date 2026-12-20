@@ -245,22 +245,36 @@ const MAP_VIEW_HINTS = {
   evidence: "Evidence table · click an evidence ID to open the raw snapshot and provenance.",
 };
 
+function bindMapNodeActivation(root) {
+  if (!root) return;
+  root.querySelectorAll("[data-node-id]").forEach((node) => {
+    if (node.dataset.mapBound === "1") return;
+    node.dataset.mapBound = "1";
+    node.addEventListener("click", () => handleNodeClick(node.dataset.nodeId));
+    node.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      handleNodeClick(node.dataset.nodeId);
+    });
+  });
+}
+
 function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
   document.getElementById("map-stats").textContent = `${map.nodes.length} nodes · ${map.edges.length} edges`;
   const hint = document.getElementById("map-hint");
   if (hint) hint.textContent = MAP_VIEW_HINTS[state.mapView] || MAP_VIEW_HINTS.board;
   document.querySelectorAll("[data-map-view]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.mapView === state.mapView);
+    const active = btn.dataset.mapView === state.mapView;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
   });
   const board = document.getElementById("map-board");
   board.classList.toggle("map-board", state.mapView === "board");
   if (state.mapView === "graph") {
     board.innerHTML = renderGraphView(map);
     bindMapPhotoFallbacks(board);
-    board.querySelectorAll("[data-node-id]").forEach((node) => {
-      node.addEventListener("click", () => handleNodeClick(node.dataset.nodeId));
-    });
+    bindMapNodeActivation(board);
   } else if (state.mapView === "timeline") {
     board.innerHTML = renderTimelineView(map);
     bindTimelineFilters(board, map);
@@ -278,9 +292,7 @@ function renderMap() {
   } else {
     board.innerHTML = renderBoardView(map);
     bindMapPhotoFallbacks(board);
-    board.querySelectorAll("[data-node-id]").forEach((card) => {
-      card.addEventListener("click", () => handleNodeClick(card.dataset.nodeId));
-    });
+    bindMapNodeActivation(board);
   }
   const edges = document.getElementById("edge-list");
   if (!map.edges.length) {
@@ -315,7 +327,7 @@ function renderBoardView(map) {
         const pairs = mapEntityPairs(node).slice(0, 3);
         const evidenceCount = Array.isArray(node.evidence_ids) ? node.evidence_ids.length : 0;
         return `
-          <div class="node-card node-entity entity-node-card" data-node-id="${esc(node.id)}" data-node-kind="entity">
+          <div class="node-card node-entity entity-node-card" data-node-id="${esc(node.id)}" data-node-kind="entity" role="button" tabindex="0" aria-label="Open identity ${esc(node.name || node.id)}">
             <div class="entity-node-card-head">
               ${mapAvatarMarkup(node, "identity-avatar-sm")}
               <div class="entity-node-card-title">
@@ -338,7 +350,7 @@ function renderBoardView(map) {
         `;
       }
       return `
-        <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}">
+        <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}" role="button" tabindex="0" aria-label="Open ${esc(node.kind)} ${esc(nodeTitle(node))}">
           <span class="node-badge">${esc(node.kind)}</span>
           <div class="node-title">${esc(nodeTitle(node))}</div>
           ${nodeMeta(node) ? `<div class="node-id">${esc(nodeMeta(node))}</div>` : ""}
@@ -419,7 +431,7 @@ function renderGraphView(map) {
         const initials = mapInitials(name);
         const statusAttr = status ? ` data-status="${esc(status)}"` : "";
         return `
-          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})">
+          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${nodeTitle(node)} · ${family.label}${status ? ` · ${status}` : ""}`)}">
             <title>${esc(nodeTitle(node))} · ${esc(family.label)}${status ? ` · ${esc(status)}` : ""}</title>
             ${bodyMarkup}
             <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
@@ -434,7 +446,7 @@ function renderGraphView(map) {
       const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
       const color = mapNodeColor(node.kind);
       return `
-        <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})">
+        <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${node.kind}: ${label}`)}">
           <title>${esc(label)}</title>
           <circle r="24" fill="${color}" fill-opacity="0.22" stroke="${color}"></circle>
           <text class="g-kind" y="-4" text-anchor="middle">${esc(node.kind)}</text>
@@ -454,7 +466,7 @@ function renderGraphView(map) {
   `).join("");
   return `
     <div class="graph-wrap">
-      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Research map identity graph">
+      <svg class="graph-svg" viewBox="0 0 ${width} ${height}" role="group" aria-label="Research map identity graph. Use Tab to focus nodes and Enter to open details.">
         <defs>${clipDefs}</defs>
         ${edgeSvg}
         ${nodeSvg}
@@ -540,6 +552,7 @@ function renderTimelineView(map) {
     .concat(types.map((type) => `<option value="${esc(type)}" ${filters.type === type ? "selected" : ""}>${esc(type)}</option>`))
     .join("");
   const filtered = filterTimelineEntries(entries);
+  const filterActive = Boolean(filters.query || filters.type !== "all" || filters.from || filters.to);
   return `
     <div class="timeline-filter-bar" role="search" aria-label="Filter map timeline">
       <div class="filter-field timeline-search-field">
@@ -558,8 +571,9 @@ function renderTimelineView(map) {
         <label for="timeline-date-to">To date</label>
         <input id="timeline-date-to" type="date" value="${esc(filters.to || "")}">
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" id="timeline-filter-clear-btn">Clear</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="timeline-filter-clear-btn" ${filterActive ? "" : "disabled"}>Clear</button>
     </div>
+    <div id="timeline-filter-status" class="timeline-filter-status muted small" role="status" aria-live="polite">Showing ${filtered.length} of ${entries.length} timeline entries.</div>
     <div id="timeline-list" class="map-timeline-list">${renderTimelineEntries(filtered)}</div>
   `;
 }
@@ -567,9 +581,19 @@ function renderTimelineView(map) {
 function bindTimelineFilters(board, map) {
   const entries = mapTimelineEntries(map);
   const list = () => document.getElementById("timeline-list");
+  const statusLine = () => document.getElementById("timeline-filter-status");
+  const clearButton = () => document.getElementById("timeline-filter-clear-btn");
   const update = () => {
     const target = list();
-    if (target) target.innerHTML = renderTimelineEntries(filterTimelineEntries(entries));
+    const filtered = filterTimelineEntries(entries);
+    if (target) target.innerHTML = renderTimelineEntries(filtered);
+    const status = statusLine();
+    if (status) status.textContent = `Showing ${filtered.length} of ${entries.length} timeline entries.`;
+    const filters = state.mapTimelineFilters || {};
+    const clearBtn = clearButton();
+    if (clearBtn) {
+      clearBtn.disabled = !(filters.query || filters.type !== "all" || filters.from || filters.to);
+    }
   };
   const search = document.getElementById("timeline-search");
   if (search) {
@@ -646,13 +670,13 @@ function renderQuestionsView(map) {
 function renderEvidenceTableView() {
   if (!state.evidence.length) return `<div class="empty-note">No retained evidence yet.</div>`;
   return `
-    <div style="overflow-x:auto">
-      <table class="data-table">
-        <thead><tr><th>Evidence</th><th>Source URL</th><th>Retrieved</th><th>SHA-256</th><th>Size</th><th>Tool call</th><th>Parser</th><th>Redactions</th></tr></thead>
+    <div class="table-scroll map-evidence-table-wrap">
+      <table class="data-table map-evidence-table">
+        <thead><tr><th scope="col">Evidence</th><th scope="col">Source URL</th><th scope="col">Retrieved</th><th scope="col">SHA-256</th><th scope="col">Size</th><th scope="col">Tool call</th><th scope="col">Parser</th><th scope="col">Redactions</th></tr></thead>
         <tbody>
           ${state.evidence.map((item) => `
             <tr>
-              <td class="mono"><a href="#" data-open-evidence="${esc(item.id)}" style="color:var(--accent)">${esc(item.id)}</a></td>
+              <td class="mono"><button type="button" class="chip-link" data-open-evidence="${esc(item.id)}">${esc(item.id)}</button></td>
               <td class="mono">${esc(item.source_url)}</td>
               <td>${esc(fmtTime(item.retrieved_at))}</td>
               <td class="mono">${esc(item.sha256.slice(0, 16))}…</td>

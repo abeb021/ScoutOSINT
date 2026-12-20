@@ -80,6 +80,12 @@
   box-shadow: none;
   transform: none;
 }
+.node-card[role="button"] { cursor: pointer; }
+.node-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--accent);
+}
 .node-title {
   font-size: 12px;
   font-weight: 550;
@@ -197,7 +203,10 @@
   font-family: var(--mono);
   font-size: 11px;
 }
-.graph-svg .g-node { cursor: pointer; }
+.graph-svg .g-node { cursor: pointer; outline: none; }
+.graph-svg .g-node:focus-visible circle { stroke: var(--accent) !important; stroke-width: 2.4; }
+.graph-svg .g-node:focus-visible .g-entity-body { stroke: var(--accent) !important; stroke-width: 2.4; }
+.graph-svg .g-node:focus-visible .g-entity-name { fill: var(--text); }
 .graph-svg .g-node circle {
   stroke-width: 1.4;
   transition: stroke 0.14s ease;
@@ -320,3 +329,7 @@
   font-weight: 600;
 }
 .data-table a:hover { text-decoration: underline; }
+
+/* Evidence table view */
+.data-table.map-evidence-table { min-width: 860px; }
+.map-evidence-table .chip-link { white-space: nowrap; }

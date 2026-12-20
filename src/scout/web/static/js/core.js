@@ -209,6 +209,19 @@ async function loadProxiedMediaUrl(value) {
   }
 }
 
+function dropFailedPhoto(image) {
+  if (!image) return;
+  const hero = image.closest ? image.closest(".identity-inspector-hero") : null;
+  if (hero && hero.contains(image)) {
+    const loaded = [...hero.querySelectorAll("img")].some((img) => img !== image && !img.hidden);
+    if (!loaded) {
+      hero.remove();
+      return;
+    }
+  }
+  image.remove();
+}
+
 function hydrateProxiedPhotos(root) {
   if (!root) return;
   const selector = "img[data-identity-photo], img[data-map-photo], image[data-lc-avatar], image[data-map-avatar]";
@@ -217,16 +230,17 @@ function hydrateProxiedPhotos(root) {
     image.dataset.proxyBound = "1";
     const rawUrl = image.getAttribute("data-photo-url") || "";
     if (!rawUrl) {
-      image.remove();
+      dropFailedPhoto(image);
       return;
     }
     if (image.dataset.fallbackBound !== "1") {
       image.dataset.fallbackBound = "1";
-      image.addEventListener("error", () => image.remove());
+      image.addEventListener("error", () => dropFailedPhoto(image));
     }
     loadProxiedMediaUrl(rawUrl).then((objectUrl) => {
+      if (!image.isConnected) return;
       if (!objectUrl) {
-        image.remove();
+        dropFailedPhoto(image);
         return;
       }
       if (String(image.tagName || "").toLowerCase() === "img") {
@@ -238,7 +252,7 @@ function hydrateProxiedPhotos(root) {
         image.setAttribute("opacity", "1");
       }
     }).catch(() => {
-      image.remove();
+      if (image.isConnected) dropFailedPhoto(image);
     });
   });
 }

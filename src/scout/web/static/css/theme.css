@@ -11,23 +11,23 @@
   --ink: #15181d;
   --text: #15181d;
   --muted: #4f5865;
-  --faint: #667080;
-  --border: #d7dce3;
-  --border-strong: #96a0af;
-  --focus: #b45309;
-  --accent: #b45309;
-  --accent-hover: #92400e;
+  --faint: #5c6675;
+  --border: #cfd5de;
+  --border-strong: #768090;
+  --focus: #a84806;
+  --accent: #a84806;
+  --accent-hover: #8f3d05;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(180, 83, 9, 0.12);
-  --accent-selection: rgba(180, 83, 9, 0.24);
+  --accent-soft: rgba(168, 72, 6, 0.12);
+  --accent-selection: rgba(168, 72, 6, 0.24);
   --sidebar: #eef0f4;
   --sidebar-2: #e3e7ee;
   --sidebar-3: #d7dce6;
   --sidebar-text: #15181d;
   --sidebar-muted: #586273;
   --sidebar-border: #cfd5de;
-  --green: #18794e;
-  --green-soft: rgba(24, 121, 78, 0.12);
+  --green: #157049;
+  --green-soft: rgba(21, 112, 73, 0.12);
   --amber: #8a5200;
   --amber-soft: rgba(138, 82, 0, 0.12);
   --red: #b42318;
@@ -38,9 +38,12 @@
   --purple-soft: rgba(107, 70, 193, 0.12);
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
   --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.14);
+  --shadow-hover: 0 6px 18px rgba(15, 23, 42, 0.12);
   --overlay: rgba(15, 23, 42, 0.42);
   --backdrop: rgba(15, 23, 42, 0.38);
   --grid-dot: rgba(15, 23, 42, 0.09);
+  --diagram-shadow: rgba(15, 23, 42, 0.16);
+  --diagram-shadow-strong: rgba(15, 23, 42, 0.2);
 
   --node-question: #1d4ed8;
   --node-hypothesis: #6d28d9;
@@ -58,7 +61,7 @@
   --entity-email: #b91c1c;
   --entity-phone: #b91c1c;
   --entity-organization: #15803d;
-  --entity-domain: #b45309;
+  --entity-domain: #a84806;
   --entity-url: #8a5a00;
   --entity-ip: #475569;
   --entity-photo: #be185d;
@@ -68,7 +71,7 @@
   --status-confirmed: #15803d;
   --status-probable: #1d4ed8;
   --status-candidate: #92600a;
-  --status-open: #b45309;
+  --status-open: #a84806;
   --status-excluded: #b91c1c;
   --status-unrated: #586273;
 
@@ -81,7 +84,7 @@
   --diagram-card-neighbor: #f5f7fa;
   --diagram-card-excluded: #f3f4f6;
   --diagram-avatar-bg: #f0f2f5;
-  --diagram-edge: #96a0af;
+  --diagram-edge: #768090;
   --diagram-edge-label-bg: #ffffff;
   --diagram-edge-label: #4f5865;
   --diagram-divider: #d7dce3;
@@ -89,7 +92,10 @@
 
 :root[data-theme="light"] body { background: var(--bg); color: var(--ink); }
 :root[data-theme="light"] .workspace {
-  background: var(--bg);
+  background:
+    radial-gradient(900px 420px at 82% -10%, rgba(168, 72, 6, 0.045), transparent 62%),
+    radial-gradient(720px 360px at 8% 112%, rgba(29, 95, 184, 0.03), transparent 64%),
+    var(--bg);
 }
 :root[data-theme="light"] .modal-overlay { background: var(--overlay); }
 :root[data-theme="light"] body .app-shell.sidebar-open .sidebar-backdrop {
@@ -118,8 +124,8 @@
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
 }
 :root[data-theme="light"] .lc-node:hover .lc-card,
-:root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); filter: drop-shadow(0 6px 12px rgba(15, 23, 42, 0.14)); }
-:root[data-theme="light"] .lc-node.is-selected .lc-card { fill: var(--diagram-card-selected); filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.16)); }
+:root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); filter: drop-shadow(0 6px 12px var(--diagram-shadow)); }
+:root[data-theme="light"] .lc-node.is-selected .lc-card { fill: var(--diagram-card-selected); filter: drop-shadow(0 6px 14px var(--diagram-shadow-strong)); }
 :root[data-theme="light"] .lc-node.is-connected .lc-card { fill: var(--diagram-card-connected); }
 :root[data-theme="light"] .lc-node.is-hover-neighbor .lc-card { fill: var(--diagram-card-neighbor); }
 :root[data-theme="light"] .lc-node.lc-status-excluded .lc-card { fill: var(--diagram-card-excluded); }

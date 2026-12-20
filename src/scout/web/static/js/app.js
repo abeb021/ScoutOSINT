@@ -22,10 +22,18 @@ async function init() {
   const topbarMenu = document.getElementById("topbar-menu");
   if (topbarMenu) {
     const topbarSummary = topbarMenu.querySelector("summary");
+    const syncMenuExpanded = () => {
+      if (topbarSummary) topbarSummary.setAttribute("aria-expanded", String(topbarMenu.open));
+    };
+    topbarMenu.addEventListener("toggle", syncMenuExpanded);
+    syncMenuExpanded();
     const menuItems = () => [...topbarMenu.querySelectorAll(".menu-item:not(:disabled)")];
     topbarMenu.querySelectorAll(".menu-item").forEach((item) => {
       item.addEventListener("click", () => {
-        if (topbarMenu.open) topbarMenu.open = false;
+        if (topbarMenu.open) {
+          topbarMenu.open = false;
+          topbarSummary?.setAttribute("aria-expanded", "false");
+        }
         topbarSummary?.focus({ preventScroll: true });
       });
     });
@@ -47,6 +55,7 @@ async function init() {
         event.preventDefault();
         event.stopPropagation();
         topbarMenu.open = false;
+        topbarSummary?.setAttribute("aria-expanded", "false");
         topbarSummary?.focus({ preventScroll: true });
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -79,6 +88,7 @@ async function init() {
       const topbarMenu = document.getElementById("topbar-menu");
       if (topbarMenu && topbarMenu.open) {
         topbarMenu.open = false;
+        topbarMenu.querySelector("summary")?.setAttribute("aria-expanded", "false");
         topbarMenu.querySelector("summary")?.focus({ preventScroll: true });
         return;
       }
@@ -187,10 +197,15 @@ async function init() {
   document.getElementById("export-btn").addEventListener("click", exportCase);
   document.getElementById("start-run-btn").addEventListener("click", startRun);
   document.getElementById("close-replay-btn").addEventListener("click", () => {
+    const closedRunId = state.selectedRunId;
     state.replay = null;
     state.selectedRunId = null;
     renderReplay();
     syncRoute();
+    const trigger = [...document.querySelectorAll("[data-replay]")]
+      .find((button) => button.dataset.replay === closedRunId);
+    const target = trigger || document.getElementById("main-content");
+    if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
   });
   document.getElementById("refresh-report-btn").addEventListener("click", () => loadReport(false));
   document.getElementById("generate-report-btn").addEventListener("click", generateReport);
@@ -264,6 +279,8 @@ async function init() {
       } else if (event.key === "End") {
         event.preventDefault();
         items[items.length - 1]?.focus({ preventScroll: true });
+      } else if (event.key === "Tab") {
+        closeArtifactMore(false);
       }
     });
     artifactMoreMenu.querySelectorAll(".tab").forEach((btn) => {
