@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -44,6 +45,7 @@ def _evidence(
     retrieved_at: datetime,
     size_bytes: int = 100,
     redactions: list[str] | None = None,
+    sha256: str | None = None,
 ) -> EvidenceRecord:
     return EvidenceRecord(
         id=evidence_id,
@@ -51,7 +53,7 @@ def _evidence(
         source_url=source_url,
         retrieved_at=retrieved_at,
         content_type="application/json",
-        sha256=SHA,
+        sha256=sha256 or hashlib.sha256(evidence_id.encode("utf-8")).hexdigest(),
         size_bytes=size_bytes,
         blob_ref=f"blob-{evidence_id}",
         tool_call_id=tool_call_id,
@@ -658,6 +660,15 @@ def test_build_dossier_contract_and_outputs() -> None:
         "confirmed_findings": 1,
         "needs_review_findings": 2,
         "rejected_findings": 1,
+        "findings_with_confirmed_confidence": 0,
+        "confidence_breakdown": {
+            "confirmed": 0,
+            "probable": 1,
+            "unverified": 0,
+            "inferred": 0,
+            "speculative": 0,
+            "unspecified": 3,
+        },
         "evidence": 6,
         "sources": 6,
         "domains": 4,

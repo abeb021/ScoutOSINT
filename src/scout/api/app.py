@@ -645,6 +645,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             status=body.status,
             confidence=body.confidence,
             evidence_ids=list(body.evidence_ids),
+            platform_evidence={key: list(values) for key, values in body.platform_evidence.items()},
             operator=actor.id,
         )
 

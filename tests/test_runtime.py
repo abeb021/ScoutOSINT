@@ -962,7 +962,10 @@ def test_report_methodology_and_limitations_derive_from_runs_events_and_map(
             "failed": 1,
             "denied": 0,
         }
-        assert methodology["evidence_items"] == 0
+        assert methodology["evidence_items"] == 1
+        failed_evidence = report["source_appendix"]
+        assert len(failed_evidence) == 1
+        assert failed_evidence[0]["tool_call_id"]
         limitations = report["limitations"]
         assert [item["question"] for item in limitations["open_gaps"]] == [
             "Can the missing profile be fetched?"

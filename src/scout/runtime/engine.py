@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
+import unicodedata
+from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, cast
 
@@ -55,6 +58,28 @@ MAX_SECONDS = 300.0
 PROMPT_OBSERVATION_CHARS = 8000
 PROMPT_OBSERVATION_WINDOW = 12
 MAX_NODE_TEXT = 512
+MAX_ERROR_EVIDENCE_BYTES = 16_000
+MAX_FINGERPRINT_BLOB_BYTES = 2_000_000
+FINGERPRINT_INDEX_LIMIT = 1024
+EXISTING_EVIDENCE_LIMIT = 20
+_VOLATILE_EVIDENCE_KEYS = frozenset(
+    {
+        "fetched_at",
+        "retrieved_at",
+        "scanned_at",
+        "checked_at",
+        "measured_at",
+        "queried_at",
+        "response_time_ms",
+        "duration_ms",
+        "elapsed_ms",
+        "latency",
+        "latency_ms",
+    }
+)
+_VOLATILE_EVIDENCE_KEYS_NORMALIZED = frozenset(
+    key.replace("_", "").replace("-", "") for key in _VOLATILE_EVIDENCE_KEYS
+)
 
 
 def _clip_text(value: str, limit: int = MAX_NODE_TEXT) -> str:
@@ -66,6 +91,90 @@ def _clip_text(value: str, limit: int = MAX_NODE_TEXT) -> str:
     if limit <= 1:
         return text[:limit]
     return text[: limit - 1].rstrip() + "…"
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _bounded_json_value(
+    value: Any,
+    *,
+    depth: int = 5,
+    max_items: int = 40,
+    max_string: int = 1000,
+) -> Any:
+    if depth <= 0:
+        return str(value)[:max_string]
+    if isinstance(value, dict):
+        bounded: dict[str, Any] = {}
+        items = list(value.items())
+        for key, item in items[:max_items]:
+            bounded[str(key)[:128]] = _bounded_json_value(
+                item,
+                depth=depth - 1,
+                max_items=max_items,
+                max_string=max_string,
+            )
+        if len(items) > max_items:
+            bounded["…"] = f"{len(items) - max_items} more key(s) omitted"
+        return bounded
+    if isinstance(value, (list, tuple)):
+        bounded_list = [
+            _bounded_json_value(
+                item,
+                depth=depth - 1,
+                max_items=max_items,
+                max_string=max_string,
+            )
+            for item in list(value)[:max_items]
+        ]
+        if len(value) > max_items:
+            bounded_list.append(f"… {len(value) - max_items} more item(s)")
+        return bounded_list
+    if isinstance(value, str):
+        if len(value) <= max_string:
+            return value
+        return value[: max_string - 1] + "…"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:max_string]
+
+
+def _strip_volatile_evidence_keys(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            str(key): _strip_volatile_evidence_keys(item)
+            for key, item in value.items()
+            if str(key).lower().replace("_", "").replace("-", "")
+            not in _VOLATILE_EVIDENCE_KEYS_NORMALIZED
+        }
+    if isinstance(value, list):
+        return [_strip_volatile_evidence_keys(item) for item in value]
+    return value
+
+
+def evidence_content_fingerprint(text: str) -> str:
+    """Fingerprint stored evidence content while ignoring volatile fetch metadata."""
+
+    stripped = text.strip()
+    if stripped[:1] in "{[":
+        try:
+            parsed = json.loads(stripped)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            canonical = _canonical_json(_strip_volatile_evidence_keys(parsed))
+            return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = " ".join(normalized.split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 class RunEngine:
@@ -92,6 +201,8 @@ class RunEngine:
         ).strip().lower() not in {"0", "false", "off", "no"}
         self.reporter = ReportBuilder(store)
         self.case = store.get_case()
+        self._fingerprint_index: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+        self._fingerprint_scanned = False
 
     def execute(self, run_id: str) -> RunRecord:
         run = self.store.get_run(run_id)
@@ -585,38 +696,92 @@ class RunEngine:
         _ = playbook
         return None
 
-    def _execute_tool(
+    @staticmethod
+    def _inputs_key(arguments: dict[str, Any]) -> str:
+        return _canonical_json(arguments)
+
+    def _remember_fingerprint(
         self,
+        source_url: str,
+        arguments: dict[str, Any],
+        fingerprint: str,
+        evidence_id: str,
+    ) -> None:
+        key = (source_url, self._inputs_key(arguments), fingerprint)
+        self._fingerprint_index[key] = evidence_id
+        self._fingerprint_index.move_to_end(key)
+        while len(self._fingerprint_index) > FINGERPRINT_INDEX_LIMIT:
+            self._fingerprint_index.popitem(last=False)
+
+    def _evidence_expired(self, record: EvidenceRecord) -> bool:
+        return record.expires_at is not None and record.expires_at <= utc_now()
+
+    def _ensure_fingerprint_index(self) -> None:
+        if self._fingerprint_scanned:
+            return
+        self._fingerprint_scanned = True
+        try:
+            records = self.store.list_evidence()
+        except Exception:  # pragma: no cover - defensive store boundary
+            return
+        for record in reversed(records):
+            if len(self._fingerprint_index) >= FINGERPRINT_INDEX_LIMIT:
+                break
+            if self._evidence_expired(record):
+                continue
+            if not record.blob_ref or not self.store.blobs.exists(record.blob_ref):
+                continue
+            try:
+                raw = self.store.blobs.get(record.blob_ref)
+            except (OSError, ValueError):
+                continue
+            if len(raw) > MAX_FINGERPRINT_BLOB_BYTES:
+                continue
+            fingerprint = evidence_content_fingerprint(raw.decode("utf-8", errors="replace"))
+            key = (
+                record.source_url,
+                self._inputs_key(record.tool_inputs),
+                fingerprint,
+            )
+            self._fingerprint_index.setdefault(key, record.id)
+
+    def _lookup_existing_evidence(
+        self,
+        *,
+        source_url: str,
+        arguments: dict[str, Any],
+        fingerprint: str,
+    ) -> EvidenceRecord | None:
+        self._ensure_fingerprint_index()
+        key = (source_url, self._inputs_key(arguments), fingerprint)
+        evidence_id = self._fingerprint_index.get(key)
+        if evidence_id is None:
+            return None
+        self._fingerprint_index.move_to_end(key)
+        record = self.store.get_evidence(evidence_id)
+        if (
+            record is None
+            or self._evidence_expired(record)
+            or not record.blob_ref
+            or not self.store.blobs.exists(record.blob_ref)
+        ):
+            self._fingerprint_index.pop(key, None)
+            return None
+        return record
+
+    def _persist_evidence(
+        self,
+        *,
         run: RunRecord,
         manifest: ToolManifest,
         arguments: dict[str, Any],
         tool_call_id: str,
-    ) -> dict[str, Any]:
-        try:
-            result = self.gateway.call_tool(manifest.id, arguments)
-        except ToolGatewayError as exc:
-            self.store.append_event(
-                EventType.TOOL_CALL_EXECUTED,
-                Actor.AGENT,
-                {
-                    "tool_call_id": tool_call_id,
-                    "tool_id": manifest.id,
-                    "tool_name": manifest.name,
-                    "status": "error",
-                    "error": str(exc)[:1000],
-                },
-                run_id=run.id,
-            )
-            return {
-                "tool_id": manifest.id,
-                "tool_name": manifest.name,
-                "evidence_id": None,
-                "result_text": f"Tool execution error: {exc}",
-                "status": "error",
-            }
-
-        classification = classify_tool_result(result.raw_text, result.parsed_json)
-        redacted_text, redactions = self.redactor.redact(result.raw_text)
+        redacted_text: str,
+        redactions: list[str],
+        content_type: str,
+        source_url: str,
+        summary: str,
+    ) -> tuple[EvidenceRecord, EvidenceNode]:
         raw_bytes = redacted_text.encode("utf-8")
         sha256, size_bytes, blob_ref = self.store.blobs.put(raw_bytes)
         evidence_id = new_id("evi")
@@ -631,16 +796,16 @@ class RunEngine:
             id=evidence_id,
             case_id=self.case.id,
             run_id=run.id,
-            source_url=f"mcp://{result.server_id}/{result.tool_name}",
+            source_url=source_url,
             retrieved_at=retrieved_at,
-            content_type=result.content_type,
+            content_type=content_type,
             sha256=sha256,
             size_bytes=size_bytes,
             blob_ref=blob_ref,
             tool_call_id=tool_call_id,
             tool_inputs=arguments,
             parser_version=(
-                manifest.parser_version or f"{result.server_id}.{result.tool_name}@0.1.0"
+                manifest.parser_version or f"{manifest.server_id}.{manifest.name}@0.1.0"
             ),
             retention_policy=self.retention_policy,
             expires_at=expires_at,
@@ -652,11 +817,256 @@ class RunEngine:
             case_id=self.case.id,
             created_by=Actor.AGENT,
             kind="evidence",
-            summary=(
-                f"{result.tool_name} output via {result.server_id} "
-                f"({result.content_type}, {size_bytes} bytes)"
-            ),
+            summary=summary,
         )
+        return record, evidence_node
+
+    def _append_evidence_events(
+        self, run: RunRecord, record: EvidenceRecord, node: EvidenceNode
+    ) -> None:
+        self.store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": record.model_dump(mode="json"), "node_id": node.id},
+            run_id=run.id,
+        )
+        self.store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": node.model_dump(mode="json")},
+            run_id=run.id,
+        )
+
+    def _redact_error_arguments(self, value: Any) -> tuple[Any, list[str]]:
+        redactions: list[str] = []
+
+        def _sensitive_key(key: str) -> bool:
+            lowered = key.lower().replace("-", "_")
+            return lowered in {
+                "api_key",
+                "apikey",
+                "token",
+                "access_token",
+                "refresh_token",
+                "secret",
+                "client_secret",
+                "password",
+                "passwd",
+                "authorization",
+                "cookie",
+                "set_cookie",
+            } or lowered.endswith(("_secret", "_token", "_key", "_password"))
+
+        def walk(item: Any) -> Any:
+            if isinstance(item, dict):
+                cleaned: dict[str, Any] = {}
+                for raw_key, nested in item.items():
+                    key = str(raw_key)
+                    if _sensitive_key(key) and nested not in (None, ""):
+                        cleaned[key] = "[REDACTED:sensitive_argument]"
+                        if "sensitive_argument" not in redactions:
+                            redactions.append("sensitive_argument")
+                        continue
+                    cleaned[key] = walk(nested)
+                return cleaned
+            if isinstance(item, list):
+                return [walk(entry) for entry in item]
+            if isinstance(item, str):
+                redacted, matched = self.redactor.redact(item)
+                for name in matched:
+                    if name not in redactions:
+                        redactions.append(name)
+                return redacted
+            return item
+
+        return walk(value), redactions
+
+    def _render_error_evidence(
+        self,
+        manifest: ToolManifest,
+        arguments: dict[str, Any],
+        error_message: str,
+    ) -> tuple[str, list[str]]:
+        redacted_arguments, argument_redactions = self._redact_error_arguments(arguments)
+        compact_arguments = _bounded_json_value(redacted_arguments)
+        arguments_json = _canonical_json(compact_arguments)
+        limit = MAX_ERROR_EVIDENCE_BYTES
+        last_text = ""
+        last_redactions: list[str] = list(argument_redactions)
+        for _ in range(6):
+            payload: dict[str, Any] = {
+                "tool_id": manifest.id,
+                "tool_name": manifest.name,
+                "server_id": manifest.server_id,
+                "status": "error",
+                "error": error_message[: max(64, min(1000, limit // 16))],
+            }
+            max_args = max(32, limit - 512)
+            if len(arguments_json.encode("utf-8")) <= max_args:
+                payload["arguments"] = compact_arguments
+            else:
+                payload["arguments"] = {
+                    "truncated": True,
+                    "preview": arguments_json[: max(32, limit // 8)],
+                }
+            text = _canonical_json(payload)
+            redacted_text, redactions = self.redactor.redact(text)
+            combined = list(argument_redactions)
+            for name in redactions:
+                if name not in combined:
+                    combined.append(name)
+            last_text = redacted_text
+            last_redactions = combined
+            if len(redacted_text.encode("utf-8")) <= MAX_ERROR_EVIDENCE_BYTES:
+                return redacted_text, combined
+            limit = max(256, limit // 2)
+        # Defensive byte bound if redaction expansion exceeded the budget.
+        encoded = last_text.encode("utf-8")[:MAX_ERROR_EVIDENCE_BYTES]
+        return encoded.decode("utf-8", errors="ignore"), last_redactions
+
+    def _execute_tool_error(
+        self,
+        run: RunRecord,
+        manifest: ToolManifest,
+        arguments: dict[str, Any],
+        tool_call_id: str,
+        raw_error: str,
+    ) -> dict[str, Any]:
+        error_message = self.redactor.redact(raw_error)[0][:1000] or "tool execution failed"
+        redacted_text, redactions = self._render_error_evidence(manifest, arguments, raw_error)
+        source_url = f"mcp://{manifest.server_id}/{manifest.name}"
+        fingerprint = evidence_content_fingerprint(redacted_text)
+        existing = self._lookup_existing_evidence(
+            source_url=source_url,
+            arguments=arguments,
+            fingerprint=fingerprint,
+        )
+        deduplicated = existing is not None
+        note = "tool execution error payload retained as evidence"
+        record: EvidenceRecord | None = None
+        node: EvidenceNode | None = None
+        if existing is not None:
+            evidence_id = existing.id
+            size_bytes = existing.size_bytes
+            content_type = existing.content_type
+            note += f"; identical error payload already retained as evidence {evidence_id}"
+        else:
+            record, node = self._persist_evidence(
+                run=run,
+                manifest=manifest,
+                arguments=arguments,
+                tool_call_id=tool_call_id,
+                redacted_text=redacted_text,
+                redactions=redactions,
+                content_type="application/json",
+                source_url=source_url,
+                summary=(
+                    f"{manifest.name} failed via {manifest.server_id} "
+                    f"(application/json, {len(redacted_text.encode('utf-8'))} bytes)"
+                ),
+            )
+            evidence_id = record.id
+            size_bytes = record.size_bytes
+            content_type = record.content_type
+            self._remember_fingerprint(source_url, arguments, fingerprint, evidence_id)
+        executed_payload: dict[str, Any] = {
+            "tool_call_id": tool_call_id,
+            "tool_id": manifest.id,
+            "tool_name": manifest.name,
+            "status": "error",
+            "error": error_message,
+            "evidence_id": evidence_id,
+            "content_type": content_type,
+            "size_bytes": size_bytes,
+            "cached": False,
+            "note": note,
+        }
+        if deduplicated:
+            executed_payload["deduplicated"] = True
+            executed_payload["reused_evidence_id"] = evidence_id
+        self.store.append_event(
+            EventType.TOOL_CALL_EXECUTED,
+            Actor.AGENT,
+            executed_payload,
+            run_id=run.id,
+        )
+        if record is not None and node is not None:
+            self._append_evidence_events(run, record, node)
+        observation: dict[str, Any] = {
+            "tool_id": manifest.id,
+            "tool_name": manifest.name,
+            "evidence_id": evidence_id,
+            "result_text": (
+                f"Tool execution error: {error_message}\n"
+                f"Structured error payload retained as evidence {evidence_id}"
+            )[:PROMPT_OBSERVATION_CHARS],
+            "status": "error",
+            "error": error_message,
+            "note": note,
+        }
+        if deduplicated:
+            observation["deduplicated"] = True
+        return observation
+
+    def _execute_tool(
+        self,
+        run: RunRecord,
+        manifest: ToolManifest,
+        arguments: dict[str, Any],
+        tool_call_id: str,
+    ) -> dict[str, Any]:
+        try:
+            result = self.gateway.call_tool(manifest.id, arguments)
+        except ToolGatewayError as exc:
+            return self._execute_tool_error(
+                run,
+                manifest,
+                arguments,
+                tool_call_id,
+                str(exc) or "tool execution failed",
+            )
+
+        classification = classify_tool_result(result.raw_text, result.parsed_json)
+        redacted_text, redactions = self.redactor.redact(result.raw_text)
+        source_url = f"mcp://{result.server_id}/{result.tool_name}"
+        fingerprint = evidence_content_fingerprint(redacted_text)
+        existing = self._lookup_existing_evidence(
+            source_url=source_url,
+            arguments=arguments,
+            fingerprint=fingerprint,
+        )
+        deduplicated = existing is not None
+        note: str | None = classification.note
+        record: EvidenceRecord | None = None
+        node: EvidenceNode | None = None
+        if existing is not None:
+            evidence_id = existing.id
+            size_bytes = existing.size_bytes
+            content_type = existing.content_type
+            dedupe_note = (
+                f"identical content already retained as evidence {evidence_id}; "
+                "evidence record reused"
+            )
+            note = f"{note}; {dedupe_note}" if note else dedupe_note
+        else:
+            record, node = self._persist_evidence(
+                run=run,
+                manifest=manifest,
+                arguments=arguments,
+                tool_call_id=tool_call_id,
+                redacted_text=redacted_text,
+                redactions=redactions,
+                content_type=result.content_type,
+                source_url=source_url,
+                summary=(
+                    f"{result.tool_name} output via {result.server_id} "
+                    f"({result.content_type}, {len(redacted_text.encode('utf-8'))} bytes)"
+                ),
+            )
+            evidence_id = record.id
+            size_bytes = record.size_bytes
+            content_type = record.content_type
+            self._remember_fingerprint(source_url, arguments, fingerprint, evidence_id)
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -664,32 +1074,25 @@ class RunEngine:
             "status": classification.status,
             "duration_ms": round(result.duration_ms, 2),
             "evidence_id": evidence_id,
-            "content_type": result.content_type,
+            "content_type": content_type,
             "size_bytes": size_bytes,
             "cached": result.cached,
         }
+        if deduplicated:
+            executed_payload["deduplicated"] = True
+            executed_payload["reused_evidence_id"] = evidence_id
         if classification.error is not None:
             executed_payload["error"] = classification.error
-        if classification.note is not None:
-            executed_payload["note"] = classification.note
+        if note is not None:
+            executed_payload["note"] = note
         self.store.append_event(
             EventType.TOOL_CALL_EXECUTED,
             Actor.AGENT,
             executed_payload,
             run_id=run.id,
         )
-        self.store.append_event(
-            EventType.EVIDENCE_STORED,
-            Actor.SYSTEM,
-            {"record": record.model_dump(mode="json"), "node_id": evidence_node.id},
-            run_id=run.id,
-        )
-        self.store.append_event(
-            EventType.NODE_ADDED,
-            Actor.AGENT,
-            {"node": evidence_node.model_dump(mode="json")},
-            run_id=run.id,
-        )
+        if record is not None and node is not None:
+            self._append_evidence_events(run, record, node)
         observation: dict[str, Any] = {
             "tool_id": manifest.id,
             "tool_name": manifest.name,
@@ -697,10 +1100,12 @@ class RunEngine:
             "result_text": redacted_text[:PROMPT_OBSERVATION_CHARS],
             "status": classification.status,
         }
+        if deduplicated:
+            observation["deduplicated"] = True
         if classification.error is not None:
             observation["error"] = classification.error
-        if classification.note is not None:
-            observation["note"] = classification.note
+        if note is not None:
+            observation["note"] = note
         return observation
 
     def _handle_propose_finding(
@@ -1133,11 +1538,11 @@ class RunEngine:
                 return _clip_text(value.strip())
             return None
 
+        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
         evidence_ids: list[str] = []
         raw_evidence_ids = action.get("evidence_ids")
         if isinstance(raw_evidence_ids, list):
-            research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-            nodes_by_id = {node.id: node for node in research_map.nodes}
             for item in raw_evidence_ids:
                 value = str(item).strip()
                 if not value or value in evidence_ids:
@@ -1158,6 +1563,69 @@ class RunEngine:
                     )
                     return
                 evidence_ids.append(value)
+        platform_evidence: dict[str, list[str]] = {}
+        raw_platform_evidence = action.get("platform_evidence")
+        if isinstance(raw_platform_evidence, dict):
+            for raw_platform, raw_ids in raw_platform_evidence.items():
+                platform = str(raw_platform).strip()
+                if not platform:
+                    observations.append(
+                        {
+                            "tool_id": "internal.add_entity",
+                            "tool_name": "add_entity",
+                            "evidence_id": None,
+                            "result_text": "platform_evidence platform names must not be empty.",
+                            "status": "error",
+                        }
+                    )
+                    return
+                if platform in platform_evidence:
+                    observations.append(
+                        {
+                            "tool_id": "internal.add_entity",
+                            "tool_name": "add_entity",
+                            "evidence_id": None,
+                            "result_text": "platform_evidence contains duplicate platforms.",
+                            "status": "error",
+                        }
+                    )
+                    return
+                if raw_ids is not None and not isinstance(raw_ids, list):
+                    observations.append(
+                        {
+                            "tool_id": "internal.add_entity",
+                            "tool_name": "add_entity",
+                            "evidence_id": None,
+                            "result_text": (
+                                f"platform_evidence[{platform!r}] must be a list of "
+                                "evidence node ids."
+                            ),
+                            "status": "error",
+                        }
+                    )
+                    return
+                platform_ids: list[str] = []
+                for item in raw_ids or []:
+                    value = str(item).strip()
+                    if not value or value in platform_ids:
+                        continue
+                    target = nodes_by_id.get(value)
+                    if not isinstance(target, EvidenceNode):
+                        observations.append(
+                            {
+                                "tool_id": "internal.add_entity",
+                                "tool_name": "add_entity",
+                                "evidence_id": None,
+                                "result_text": (
+                                    f"Unknown evidence node id {value!r} in "
+                                    f"platform_evidence[{platform!r}]."
+                                ),
+                                "status": "error",
+                            }
+                        )
+                        return
+                    platform_ids.append(value)
+                platform_evidence[platform] = platform_ids
         raw_status = action.get("status")
         status_value = (
             str(raw_status).strip().lower()
@@ -1190,6 +1658,7 @@ class RunEngine:
                 status=status_value,
                 confidence=confidence_value,
                 evidence_ids=evidence_ids,
+                platform_evidence=platform_evidence,
             )
         except Exception as exc:
             observations.append(
@@ -1527,6 +1996,7 @@ class RunEngine:
                 for manifest in manifests
             ],
             "observations": trimmed_observations,
+            "existing_evidence": self._existing_evidence_state(),
             "compaction_summary": compaction_summary,
             "steering": [
                 item if isinstance(item, dict) else {"note": str(item)}
@@ -1535,6 +2005,36 @@ class RunEngine:
             "budget": budget or {},
             "usage": usage,
         }
+
+    def _existing_evidence_state(self) -> list[dict[str, Any]]:
+        try:
+            records = self.store.list_evidence()
+        except Exception:  # pragma: no cover - defensive store boundary
+            return []
+        usable = [record for record in records if not self._evidence_expired(record)]
+        recent = usable[-EXISTING_EVIDENCE_LIMIT:]
+        items: list[dict[str, Any]] = []
+        for record in recent:
+            parser_version = record.parser_version
+            tool_name = parser_version.split("@", 1)[0].split(".")[-1]
+            items.append(
+                {
+                    "evidence_id": record.id,
+                    "source_url": record.source_url,
+                    "tool_name": tool_name,
+                    "parser_version": parser_version,
+                    "retrieved_at": record.retrieved_at.isoformat(),
+                    "content_type": record.content_type,
+                    "size_bytes": record.size_bytes,
+                    "tool_inputs": _bounded_json_value(
+                        record.tool_inputs,
+                        depth=3,
+                        max_items=12,
+                        max_string=240,
+                    ),
+                }
+            )
+        return items
 
     def _budget_state(
         self,

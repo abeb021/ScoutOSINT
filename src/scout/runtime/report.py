@@ -26,6 +26,15 @@ from ..domain.research_map import (
 from ..store.case_store import CaseStore
 from .pdf import render_text_pdf
 
+CONFIDENCE_VS_STATUS_NOTE = (
+    "Findings are grouped and counted by review status "
+    "(confirmed / needs_review / rejected); analytic confidence "
+    "(confirmed / probable / unverified / inferred / speculative) is tracked "
+    "separately and does not by itself mean a finding was confirmed in review. "
+    "A needs_review finding can carry analytic confidence 'confirmed'."
+)
+_CONFIDENCE_VALUES = ("confirmed", "probable", "unverified", "inferred", "speculative")
+
 
 class ReportBuilder:
     def __init__(self, store: CaseStore, *, branch_id: str | None = None) -> None:
@@ -39,6 +48,10 @@ class ReportBuilder:
         confirmed: list[dict[str, Any]] = []
         needs_review: list[dict[str, Any]] = []
         rejected: list[dict[str, Any]] = []
+        confidence_breakdown: dict[str, int] = {
+            **{value: 0 for value in _CONFIDENCE_VALUES},
+            "unspecified": 0,
+        }
         excluded: list[dict[str, str]] = []
 
         for node in research_map.nodes:
@@ -68,6 +81,11 @@ class ReportBuilder:
                 "analyst_note": node.analyst_note,
                 "evidence": evidence_items,
             }
+            confidence_value = item.get("confidence")
+            confidence_key = (
+                str(confidence_value) if confidence_value in confidence_breakdown else "unspecified"
+            )
+            confidence_breakdown[confidence_key] += 1
             if node.status is FindingStatus.CONFIRMED:
                 confirmed.append(item)
             elif node.status is FindingStatus.REJECTED:
@@ -104,6 +122,10 @@ class ReportBuilder:
                 "profile_url": n.profile_url,
                 "photo_url": n.photo_url,
                 "platforms": list(n.platforms),
+                "platform_evidence": {
+                    platform: list(evidence_ids)
+                    for platform, evidence_ids in n.platform_evidence.items()
+                },
                 "status": n.status.value if n.status is not None else None,
                 "confidence": n.confidence,
                 "evidence_ids": list(n.evidence_ids),
@@ -150,11 +172,26 @@ class ReportBuilder:
             or (edge.source_id in entity_ids and edge.target_id in entity_ids)
         ]
 
-        source_appendix = [
-            self._evidence_summary(record)
+        retained_records = [
+            record
             for record in sorted(evidence.values(), key=lambda item: item.retrieved_at)
             if self.store.blobs.exists(record.blob_ref)
         ]
+        source_appendix: list[dict[str, Any]] = []
+        appendix_by_sha: dict[str, dict[str, Any]] = {}
+        for record in retained_records:
+            summary = self._evidence_summary(record)
+            duplicate = appendix_by_sha.get(record.sha256)
+            if duplicate is not None:
+                duplicate["evidence_ids"].append(record.id)
+                duplicate["duplicate_evidence_ids"].append(record.id)
+                duplicate["duplicate_count"] = len(duplicate["duplicate_evidence_ids"])
+                continue
+            summary["evidence_ids"] = [record.id]
+            summary["duplicate_evidence_ids"] = []
+            summary["duplicate_count"] = 0
+            source_appendix.append(summary)
+            appendix_by_sha[record.sha256] = summary
         runs = [run.model_dump(mode="json") for run in self.store.list_runs()]
         events = self.store.list_events()
         event_log = [
@@ -170,7 +207,8 @@ class ReportBuilder:
         methodology = self._build_methodology(
             runs=runs,
             events=events,
-            evidence_count=len(source_appendix),
+            evidence_count=len(retained_records),
+            source_appendix_count=len(source_appendix),
         )
         limitations = self._build_limitations(
             research_map=research_map,
@@ -186,9 +224,11 @@ class ReportBuilder:
                 "confirmed_findings": len(confirmed),
                 "findings_needing_review": len(needs_review),
                 "rejected_findings": len(rejected),
+                "findings_with_confirmed_confidence": confidence_breakdown["confirmed"],
+                "confidence_breakdown": confidence_breakdown,
                 "gaps": len(gaps),
                 "contradictions": len(contradictions),
-                "evidence_items": len(source_appendix),
+                "evidence_items": len(retained_records),
                 "events": len(event_log),
                 "runs": len(runs),
                 "identity_candidates": len(identity_candidates),
@@ -219,6 +259,7 @@ class ReportBuilder:
         runs: list[dict[str, Any]],
         events: list[EventEnvelope],
         evidence_count: int,
+        source_appendix_count: int | None = None,
     ) -> dict[str, Any]:
         playbooks = sorted({str(run.get("playbook")) for run in runs if run.get("playbook")})
         autonomy_modes = sorted({str(run.get("mode")) for run in runs if run.get("mode")})
@@ -254,6 +295,10 @@ class ReportBuilder:
                 "denied": denied,
             },
             "evidence_items": evidence_count,
+            "source_appendix_items": (
+                source_appendix_count if source_appendix_count is not None else evidence_count
+            ),
+            "finding_status_note": CONFIDENCE_VS_STATUS_NOTE,
         }
 
     @staticmethod
@@ -374,6 +419,17 @@ class ReportBuilder:
                 f"{tool_calls.get('denied', 0)} denied"
             )
             lines.append(f"- Retained evidence items: {methodology.get('evidence_items', 0)}")
+            if methodology.get("finding_status_note"):
+                lines.append(
+                    f"- Finding status vs confidence: {methodology['finding_status_note']}"
+                )
+            summary_info = report.get("summary") or {}
+            if "findings_with_confirmed_confidence" in summary_info:
+                lines.append(
+                    "- Findings with confirmed analytic confidence: "
+                    f"{summary_info.get('findings_with_confirmed_confidence', 0)} "
+                    "(analytic confidence is separate from review status)"
+                )
             lines.append("")
         lines += ["## Confirmed findings", ""]
         if not report["confirmed_findings"]:
@@ -449,6 +505,17 @@ class ReportBuilder:
                 ]
                 if platforms:
                     fields.append("platforms: " + ", ".join(f"`{item}`" for item in platforms))
+                platform_evidence = entity.get("platform_evidence")
+                if isinstance(platform_evidence, dict) and platform_evidence:
+                    rendered_platform_evidence = []
+                    for platform, ids in platform_evidence.items():
+                        id_list = [str(item) for item in ids or [] if str(item).strip()]
+                        if id_list:
+                            rendered_platform_evidence.append(
+                                f"{platform}: " + ", ".join(f"`{item}`" for item in id_list)
+                            )
+                    if rendered_platform_evidence:
+                        fields.append("platform evidence: " + "; ".join(rendered_platform_evidence))
                 evidence_ids = [
                     str(item) for item in entity.get("evidence_ids") or [] if str(item).strip()
                 ]
@@ -553,11 +620,21 @@ class ReportBuilder:
         if not report["source_appendix"]:
             lines.append("_No retained evidence._")
         for source in report["source_appendix"]:
-            lines.append(
+            line = (
                 f"- `{source['id']}` — {source['source_url']} — "
                 f"sha256 `{source['sha256']}` — blob `{source['blob_ref']}` — "
                 f"tool call `{source['tool_call_id']}` — {source['parser_version']}"
             )
+            duplicates = [
+                str(item)
+                for item in source.get("duplicate_evidence_ids") or []
+                if str(item).strip()
+            ]
+            if duplicates:
+                line += " — identical content also retained as " + ", ".join(
+                    f"`{item}`" for item in duplicates
+                )
+            lines.append(line)
         lines += ["", "## Run log", ""]
         for run in report["runs"]:
             lines.append(

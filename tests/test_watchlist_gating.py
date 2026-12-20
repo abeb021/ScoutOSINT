@@ -498,20 +498,23 @@ def test_service_finalize_suppresses_removals_from_unavailable_sources(
         second = service.run_watchlist(watchlist_id, background=False)
         assert second["watchlist_run"]["status"] == "completed"
         assert second["watchlist_run"]["baseline"] is False
-        assert second["watchlist_run"]["changed"] is False
-        assert second["change"] is None
+        # Failed tool calls now retain structured error evidence, so the diff sees
+        # added error-payload evidence; removals from unavailable sources stay suppressed.
+        assert second["watchlist_run"]["changed"] is True
+        assert second["change"] is not None
         run = second["watchlist_run"]
         assert run["unknown_suppressed"] >= len(evidence) + 1
         assert "mcp://fixture/search_username" in run["unavailable_sources"]
         assert "mcp://fixture/fetch_profile" in run["unavailable_sources"]
         summary = run["change_summary"]
-        assert summary["changed"] is False
+        assert summary["changed"] is True
+        assert summary["added_evidence"] == 2
         assert summary["removed_evidence"] == 0
         assert summary["removed_findings"] == 0
         assert summary["unknown_suppressed"] == run["unknown_suppressed"]
         assert "mcp://fixture/search_username" in summary["unavailable_sources"]
-        assert len(service.list_watchlist_changes(watchlist_id)) == 1
-        assert service.get_watchlist(watchlist_id).change_count == 0
+        assert len(service.list_watchlist_changes(watchlist_id)) == 2
+        assert service.get_watchlist(watchlist_id).change_count == 1
 
 
 def test_service_successful_source_removal_still_flags_change(tmp_path: Path) -> None:
