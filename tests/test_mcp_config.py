@@ -73,6 +73,13 @@ def test_mcp_templates_and_server_test() -> None:
     assert len(result["tools"]) == 8
     assert any(tool["tool_class"] == "active" for tool in result["tools"])
 
+    web_builtin = next(t for t in templates if t.id == "web-public-sources").config
+    assert "rdap_ip_lookup" in web_builtin.tool_overrides
+    rdap_override = web_builtin.tool_overrides["rdap_ip_lookup"]
+    assert rdap_override.tool_class == "passive"
+    assert rdap_override.noise_level == "low"
+    assert rdap_override.rate_limit is not None
+
     dns_builtin = next(t for t in templates if t.id == "dns-auth-builtin").config
     dns_result = check_server_config(dns_builtin)
     assert dns_result["ok"] is True

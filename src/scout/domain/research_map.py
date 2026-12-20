@@ -101,6 +101,20 @@ class FindingStatus(StrEnum):
     REJECTED = "rejected"
 
 
+class FindingConfidence(StrEnum):
+    """Analytic confidence label for a finding claim.
+
+    Distinct from :class:`FindingStatus`, which tracks the analyst review
+    lifecycle (candidate/needs_review/confirmed/rejected).
+    """
+
+    CONFIRMED = "confirmed"
+    PROBABLE = "probable"
+    UNVERIFIED = "unverified"
+    INFERRED = "inferred"
+    SPECULATIVE = "speculative"
+
+
 class FindingNode(NodeBase):
     """A claim supported by one or more Evidence nodes.
 
@@ -111,6 +125,7 @@ class FindingNode(NodeBase):
     claim: NonEmptyStr
     evidence_ids: list[NonEmptyStr] = Field(min_length=1)
     status: FindingStatus = FindingStatus.CANDIDATE
+    confidence: FindingConfidence | None = None
     analyst_note: str | None = None
 
     @field_validator("evidence_ids")

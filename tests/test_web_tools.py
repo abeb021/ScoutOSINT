@@ -716,6 +716,7 @@ def test_mcp_server_initialize_list_and_tool_dispatch(
         "certificate_transparency",
         "wayback_snapshots",
         "ip_exposure_profile",
+        "rdap_ip_lookup",
     }
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"

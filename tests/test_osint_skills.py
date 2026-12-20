@@ -90,6 +90,8 @@ def test_planner_prompt_contains_osint_discipline_and_playbook_skill() -> None:
     assert "Active playbook skill: Domain / infrastructure investigation playbook" in system
     assert "RDAP" in system
     assert "brute-force subdomains" in system
+    assert "rdap_ip_lookup" in system
+    assert 'confidence":"confirmed|probable|unverified|inferred|speculative' in SYSTEM_PROMPT
     person_system = build_planner_messages({}, load_playbook("person_username"))[0]["content"]
     assert "Active playbook skill: Person / username investigation playbook" in person_system
     assert "same person" in person_system

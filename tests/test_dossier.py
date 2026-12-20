@@ -14,6 +14,7 @@ from scout.domain.research_map import (
     EntityNode,
     EntityType,
     EvidenceNode,
+    FindingConfidence,
     FindingNode,
     FindingStatus,
     GapNode,
@@ -186,6 +187,7 @@ def _fixtures() -> tuple[
             claim="Alice maintains github.com/alice",
             evidence_ids=["evi_fetch", "evi_search"],
             status=FindingStatus.CONFIRMED,
+            confidence=FindingConfidence.PROBABLE,
             analyst_note="Verified against fetched page",
         ),
         FindingNode(
@@ -454,6 +456,8 @@ def test_build_dossier_contract_and_outputs() -> None:
         "generated_at",
         "target",
         "summary",
+        "methodology",
+        "limitations",
         "entities",
         "profiles",
         "queries",
@@ -526,7 +530,9 @@ def test_build_dossier_contract_and_outputs() -> None:
     assert [item["id"] for item in findings["rejected"]] == ["fnd_rejected"]
     confirmed = findings["confirmed"][0]
     assert confirmed["status"] == "confirmed"
+    assert confirmed["confidence"] == "probable"
     assert confirmed["analyst_note"] == "Verified against fetched page"
+    assert findings["needs_review"][0]["confidence"] is None
     citations = {citation["id"]: citation for citation in confirmed["evidence"]}
     assert citations["evi_fetch"]["source_url"] == "mcp://web/fetch_public_page"
     assert citations["evi_fetch"]["domain"] == "github.com"
@@ -615,6 +621,36 @@ def test_build_dossier_contract_and_outputs() -> None:
     assert navigation["hypotheses"][0]["statement"].startswith("Alice GitHub")
     assert navigation["contradictions"][0]["description"].startswith("Wikipedia")
 
+    # Methodology and limitations are derived from available events/evidence/map.
+    methodology = dossier["methodology"]
+    assert methodology["playbooks"] == []
+    assert methodology["autonomy_modes"] == []
+    assert methodology["tools_used"] == [
+        "custom",
+        "fetch_public_page",
+        "github_user_profile",
+        "missing_tool",
+        "web_search",
+        "wikipedia_summary",
+    ]
+    assert methodology["search_queries"] == 2
+    assert methodology["evidence_items"] == 6
+    assert methodology["model_turns"] == 1
+    assert methodology["tool_calls"] == {
+        "requested": 3,
+        "executed": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "denied": 0,
+    }
+    limitations = dossier["limitations"]
+    assert [item["question"] for item in limitations["open_gaps"]] == [
+        "Which aliases are confirmed?"
+    ]
+    assert limitations["open_hypotheses"][0]["statement"].startswith("Alice GitHub")
+    assert limitations["failed_tool_calls"] == []
+    assert limitations["pending_identity_candidates"] == []
+
     # Exact summary counts.
     assert dossier["summary"] == {
         "entities": 3,
@@ -652,5 +688,96 @@ def test_format_dossier_markdown_contains_key_sections_and_urls() -> None:
     assert "## Findings" in markdown
     assert "## Queries" in markdown
     assert "## Gaps" in markdown
+    assert "## Methodology" in markdown
+    assert "## Limitations and open questions" in markdown
+    assert "confidence: probable" in markdown
     assert "Which aliases are confirmed?" in markdown
     assert "evi_fetch" in markdown
+
+
+def test_dossier_limitations_distinguish_failed_calls_and_pending_identities() -> None:
+    case, research_map, evidence, events, evidence_content = _fixtures()
+    candidate_edge = ResearchEdge(
+        id="edge_candidate",
+        case_id=CASE_ID,
+        created_by=Actor.AGENT,
+        kind=EdgeKind.SAME_AS,
+        source_id="ent_alice",
+        target_id="ent_other",
+        note="Similar avatar only",
+        same_as_status=SameAsStatus.CANDIDATE,
+    )
+    updated_map = ResearchMap(
+        case_id=CASE_ID,
+        nodes=list(research_map.nodes),
+        edges=[*research_map.edges, candidate_edge],
+    )
+    extra_events = [
+        *events,
+        _event(
+            "evt_run_started",
+            9,
+            EventType.RUN_STARTED,
+            _at(-1),
+            {"playbook": "person_username", "mode": "restricted"},
+        ),
+        _event(
+            "evt_failed_call",
+            10,
+            EventType.TOOL_CALL_EXECUTED,
+            _at(7),
+            {
+                "tool_call_id": "call_fail",
+                "tool_id": "web.fetch_public_page",
+                "tool_name": "fetch_public_page",
+                "status": "error",
+                "error": "request timed out",
+            },
+        ),
+        _event(
+            "evt_empty_success",
+            11,
+            EventType.TOOL_CALL_EXECUTED,
+            _at(8),
+            {
+                "tool_call_id": "call_empty",
+                "tool_id": "web.web_search",
+                "tool_name": "web_search",
+                "status": "ok",
+                "evidence_id": "evi_search",
+            },
+        ),
+    ]
+    dossier = build_dossier(case, updated_map, evidence, extra_events, evidence_content)
+    methodology = dossier["methodology"]
+    assert methodology["playbooks"] == ["person_username"]
+    assert methodology["autonomy_modes"] == ["restricted"]
+    assert methodology["tool_calls"] == {
+        "requested": 3,
+        "executed": 2,
+        "succeeded": 1,
+        "failed": 1,
+        "denied": 0,
+    }
+    limitations = dossier["limitations"]
+    assert len(limitations["failed_tool_calls"]) == 1
+    failed = limitations["failed_tool_calls"][0]
+    assert failed["tool_call_id"] == "call_fail"
+    assert failed["tool_name"] == "fetch_public_page"
+    assert failed["error"] == "request timed out"
+    pending = limitations["pending_identity_candidates"]
+    assert len(pending) == 1
+    assert pending[0]["id"] == "edge_candidate"
+    assert pending[0]["source_id"] == "ent_alice"
+    assert pending[0]["target_id"] == "ent_other"
+    assert pending[0]["status"] == "candidate"
+    assert pending[0]["note"] == "Similar avatar only"
+
+    markdown = format_dossier_markdown(dossier)
+    assert "## Methodology" in markdown
+    assert "- Playbooks: person_username" in markdown
+    assert "## Limitations and open questions" in markdown
+    assert "Tool call failed (not an empty result): `fetch_public_page`" in markdown
+    assert "call_fail" in markdown
+    assert "Pending identity match" in markdown
+    assert "Similar avatar only" in markdown

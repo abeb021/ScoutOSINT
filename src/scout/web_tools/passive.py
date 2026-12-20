@@ -1,9 +1,10 @@
 """Passive public-web infrastructure tools inspired by OSINT Agent Skills.
 
 These helpers are read-only lookups against third-party public services:
-certificate transparency (crt.sh), Internet Archive Wayback CDX, and Shodan
-InternetDB. They never contact the target's own servers directly and enforce
-bounded, explicit timeouts and input validation.
+certificate transparency (crt.sh), Internet Archive Wayback CDX, Shodan
+InternetDB and RDAP IP registration data (rdap.org). They never contact the
+target's own servers directly and enforce bounded, explicit timeouts and input
+validation.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ DEFAULT_TIMEOUT = 10.0
 CRT_SH_URL = "https://crt.sh/"
 WAYBACK_CDX_URL = "https://web.archive.org/cdx/search/cdx"
 SHODAN_INTERNETDB_URL = "https://internetdb.shodan.io"
+RDAP_IP_URL = "https://rdap.org/ip"
 
 _API_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -282,4 +284,124 @@ def ip_exposure_profile(
         "vulns": sorted(str(item) for item in vulns if str(item).strip())
         if isinstance(vulns, list)
         else [],
+    }
+
+
+def _rdap_entity_name(entity: dict[str, Any]) -> str:
+    vcard = entity.get("vcardArray")
+    if isinstance(vcard, list) and len(vcard) > 1 and isinstance(vcard[1], list):
+        for entry in vcard[1]:
+            if (
+                isinstance(entry, list)
+                and len(entry) > 3
+                and entry[0] == "fn"
+                and isinstance(entry[3], str)
+                and entry[3].strip()
+            ):
+                return entry[3].strip()
+    for key in ("name", "title", "fn"):
+        value = entity.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _rdap_entities(raw: Any) -> list[dict[str, Any]]:
+    entities: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return entities
+    seen: set[tuple[str, str, tuple[str, ...]]] = set()
+    pending: list[Any] = list(raw)
+    while pending:
+        item = pending.pop(0)
+        if not isinstance(item, dict):
+            continue
+        roles_raw = item.get("roles")
+        roles: list[str] = (
+            sorted(
+                {
+                    str(role).strip().lower()
+                    for role in roles_raw
+                    if isinstance(role, str) and role.strip()
+                }
+            )
+            if isinstance(roles_raw, list)
+            else []
+        )
+        handle = str(item.get("handle") or "").strip()
+        name = _rdap_entity_name(item)
+        key = (handle, name, tuple(roles))
+        if key not in seen and (handle or name or roles):
+            seen.add(key)
+            entities.append({"handle": handle, "name": name, "roles": roles})
+        nested = item.get("entities")
+        if isinstance(nested, list):
+            pending.extend(nested)
+    return entities
+
+
+def rdap_ip_lookup(
+    ip: str,
+    *,
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Look up public IP registration metadata via RDAP (rdap.org redirector)."""
+
+    raw_ip = (ip or "").strip()
+    try:
+        parsed_ip = ipaddress.ip_address(raw_ip)
+    except ValueError as exc:
+        raise WebToolError(f"invalid IP address: {ip!r}") from exc
+    if not parsed_ip.is_global:
+        raise WebToolError("IP RDAP lookup requires a public IP address")
+    normalized_ip = str(parsed_ip)
+    with _client_scope(client, timeout) as http:
+        try:
+            response = http.get(
+                f"{RDAP_IP_URL}/{normalized_ip}",
+                headers=_API_HEADERS,
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise WebToolError(f"RDAP request failed: {exc}") from exc
+    if response.status_code == 404:
+        return {
+            "ip": normalized_ip,
+            "source": "rdap.org",
+            "found": False,
+            "handle": "",
+            "name": "",
+            "country": "",
+            "start_address": "",
+            "end_address": "",
+            "entities": [],
+            "status": [],
+        }
+    payload = _response_json(response, "RDAP")
+    if not isinstance(payload, dict):
+        raise WebToolError("RDAP returned unexpected response shape")
+    raw_status = payload.get("status")
+    statuses = (
+        sorted(
+            {
+                str(item).strip()
+                for item in raw_status
+                if isinstance(item, str) and str(item).strip()
+            }
+        )
+        if isinstance(raw_status, list)
+        else []
+    )
+    return {
+        "ip": normalized_ip,
+        "source": "rdap.org",
+        "found": True,
+        "handle": str(payload.get("handle") or "").strip(),
+        "name": str(payload.get("name") or "").strip(),
+        "country": str(payload.get("country") or "").strip(),
+        "start_address": str(payload.get("startAddress") or "").strip(),
+        "end_address": str(payload.get("endAddress") or "").strip(),
+        "entities": _rdap_entities(payload.get("entities")),
+        "status": statuses,
     }

@@ -12,6 +12,7 @@ from scout.web_tools import (
     WebToolError,
     certificate_transparency,
     ip_exposure_profile,
+    rdap_ip_lookup,
     wayback_snapshots,
 )
 
@@ -176,6 +177,117 @@ def test_ip_exposure_profile_normalizes_public_ip_and_404() -> None:
         ip_exposure_profile("not-an-ip")
 
 
+def test_rdap_ip_lookup_normalizes_public_ip_metadata_and_404() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path.endswith("/93.184.216.35"):
+            return httpx.Response(404, json={"errorCode": 404})
+        return httpx.Response(
+            200,
+            json={
+                "objectClassName": "ip network",
+                "handle": "NET-93-184-216-0-1",
+                "name": "EXAMPLE-NET",
+                "country": "US",
+                "startAddress": "93.184.216.0",
+                "endAddress": "93.184.216.255",
+                "status": ["validated", "active", "active"],
+                "entities": [
+                    {
+                        "handle": "NET-EX",
+                        "roles": ["registrant"],
+                        "vcardArray": [
+                            "vcard",
+                            [
+                                ["version", {}, "text", "4.0"],
+                                ["fn", {}, "text", "Example Org"],
+                            ],
+                        ],
+                    },
+                    {
+                        "handle": "ABUSE",
+                        "roles": ["abuse"],
+                        "entities": [
+                            {
+                                "handle": "NESTED",
+                                "name": "Nested Org",
+                                "roles": ["technical"],
+                            }
+                        ],
+                    },
+                    "ignored",
+                ],
+            },
+        )
+
+    client = _client(handler)
+    result = rdap_ip_lookup("93.184.216.34", client=client)
+    missing = rdap_ip_lookup("93.184.216.35", client=client)
+    client.close()
+    assert seen == [
+        "https://rdap.org/ip/93.184.216.34",
+        "https://rdap.org/ip/93.184.216.35",
+    ]
+    assert result == {
+        "ip": "93.184.216.34",
+        "source": "rdap.org",
+        "found": True,
+        "handle": "NET-93-184-216-0-1",
+        "name": "EXAMPLE-NET",
+        "country": "US",
+        "start_address": "93.184.216.0",
+        "end_address": "93.184.216.255",
+        "entities": [
+            {"handle": "NET-EX", "name": "Example Org", "roles": ["registrant"]},
+            {"handle": "ABUSE", "name": "", "roles": ["abuse"]},
+            {"handle": "NESTED", "name": "Nested Org", "roles": ["technical"]},
+        ],
+        "status": ["active", "validated"],
+    }
+    assert missing == {
+        "ip": "93.184.216.35",
+        "source": "rdap.org",
+        "found": False,
+        "handle": "",
+        "name": "",
+        "country": "",
+        "start_address": "",
+        "end_address": "",
+        "entities": [],
+        "status": [],
+    }
+
+
+def test_rdap_ip_lookup_validates_input_and_handles_errors() -> None:
+    with pytest.raises(WebToolError, match="public IP"):
+        rdap_ip_lookup("127.0.0.1")
+    with pytest.raises(WebToolError, match="invalid IP"):
+        rdap_ip_lookup("not-an-ip")
+    with pytest.raises(WebToolError, match="HTTP 503"):
+        rdap_ip_lookup(
+            "93.184.216.34",
+            client=_client(lambda request: httpx.Response(503, text="busy")),
+        )
+    with pytest.raises(WebToolError, match="non-JSON"):
+        rdap_ip_lookup(
+            "93.184.216.34",
+            client=_client(lambda request: httpx.Response(200, text="not json")),
+        )
+    with pytest.raises(WebToolError, match="unexpected response shape"):
+        rdap_ip_lookup(
+            "93.184.216.34",
+            client=_client(lambda request: httpx.Response(200, json=["unexpected"])),
+        )
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection reset", request=request)
+
+    with pytest.raises(WebToolError, match="RDAP request failed"):
+        rdap_ip_lookup("93.184.216.34", client=_client(failing))
+
+
 def test_web_mcp_server_dispatches_passive_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         web_server,
@@ -201,6 +313,11 @@ def test_web_mcp_server_dispatches_passive_tools(monkeypatch: pytest.MonkeyPatch
         "ip_exposure_profile",
         lambda ip: {"ip": ip, "source": "internetdb.shodan.io"},
     )
+    monkeypatch.setattr(
+        web_server,
+        "rdap_ip_lookup",
+        lambda ip: {"ip": ip, "source": "rdap.org"},
+    )
     calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         (
             "certificate_transparency",
@@ -221,6 +338,11 @@ def test_web_mcp_server_dispatches_passive_tools(monkeypatch: pytest.MonkeyPatch
             "ip_exposure_profile",
             {"ip": "93.184.216.34"},
             {"ip": "93.184.216.34", "source": "internetdb.shodan.io"},
+        ),
+        (
+            "rdap_ip_lookup",
+            {"ip": "93.184.216.34"},
+            {"ip": "93.184.216.34", "source": "rdap.org"},
         ),
     ]
     for name, arguments, expected in calls:
