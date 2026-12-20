@@ -47,6 +47,7 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="sidebar-toggle-btn"' in text
         assert 'id="reset-layout-btn"' in text
         assert 'id="topbar-menu"' in text
+        assert 'id="i-stop"' in text
         assert 'id="new-run-mode"' in text
         assert 'id="new-run-model-select"' in text
         assert 'id="run-model-select"' in text
@@ -86,3 +87,7 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert "selectedRunModelOptions" in chat_js
         assert "provider_profile" in chat_js
         assert "chat-msg-meta" in chat_js
+        assert "stopActiveRun" in chat_js
+        assert "Stop agent" in chat_js
+        app_js = client.get("/static/js/app.js").text
+        assert "stopActiveRun" in app_js

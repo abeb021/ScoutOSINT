@@ -597,8 +597,13 @@ function updateComposerState() {
     input.placeholder = active ? "Working…" : "Message";
   }
   if (send) {
-    send.disabled = active;
-    send.title = active ? "A run is active" : "Send message";
+    send.disabled = false;
+    send.classList.toggle("is-stop", active);
+    send.classList.remove("is-stopping");
+    send.title = active ? "Stop agent" : "Send message";
+    send.setAttribute("aria-label", active ? "Stop agent" : "Send");
+    const use = send.querySelector("use");
+    if (use) use.setAttribute("href", active ? "#i-stop" : "#i-arrow-up");
   }
   if (modelSelect) {
     const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
@@ -687,6 +692,38 @@ async function sendNewChat() {
     toast(error.message, true);
   } finally {
     if (button) button.disabled = false;
+  }
+}
+
+async function stopActiveRun() {
+  if (!state.activeCaseId) return;
+  const activeRun = (state.runs || []).find((run) => (
+    run && ["running", "awaiting_approval"].includes(run.status)
+  ));
+  if (!activeRun) return;
+  const button = document.getElementById("chat-message-send-btn");
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-stopping");
+    button.title = "Stopping…";
+  }
+  try {
+    await api(`/api/cases/${state.activeCaseId}/runs/${activeRun.id}/cancel`, {
+      method: "POST",
+    });
+    toast("Agent stopped");
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    await refreshCaseData(false);
+    await loadCases();
+    if (state.activeTab === "report") await loadReport(true);
+    if (hasActiveRun()) schedulePoll();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    updateComposerState();
   }
 }
 

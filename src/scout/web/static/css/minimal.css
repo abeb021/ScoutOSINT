@@ -428,6 +428,17 @@
 }
 .chat-send-btn:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .chat-send-btn .icon { width: 16px; height: 16px; }
+.chat-send-btn.is-stop {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.chat-send-btn.is-stop:hover {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: var(--red);
+}
+.chat-send-btn.is-stop .icon { width: 14px; height: 14px; }
 .chat-composer-hint,
 .chat-empty-thread { display: none !important; }
 .chat-msg-meta {

@@ -78,7 +78,12 @@ async function init() {
       }
     });
   }
-  if (chatMessageSend) chatMessageSend.addEventListener("click", sendChatMessage);
+  if (chatMessageSend) {
+    chatMessageSend.addEventListener("click", () => {
+      if (hasActiveRun()) stopActiveRun();
+      else sendChatMessage();
+    });
+  }
   document.getElementById("close-modal-btn").addEventListener("click", closeModal);
   document.getElementById("modal-overlay").addEventListener("click", (event) => {
     if (event.target === event.currentTarget) closeModal();

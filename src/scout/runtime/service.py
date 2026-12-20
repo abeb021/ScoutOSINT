@@ -973,6 +973,46 @@ class ScoutService:
         run = self.get_run(case_id, run_id)
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
             return run
+        pending = run.checkpoint.get("pending_action")
+        pending_dict = pending if isinstance(pending, dict) else {}
+        tool_call_id = str(pending_dict.get("tool_call_id") or new_id("call"))
+        for approval in store.list_approvals(status=ApprovalStatus.PENDING):
+            if approval.run_id != run.id:
+                continue
+            resolved = approval.model_copy(
+                update={
+                    "status": ApprovalStatus.DENIED,
+                    "resolved_at": utc_now(),
+                    "resolved_by": "system",
+                    "resolution_note": "run cancelled",
+                }
+            )
+            store.save_approval(resolved)
+            store.append_event(
+                EventType.APPROVAL_RESOLVED,
+                Actor.SYSTEM,
+                {
+                    "approval_id": approval.id,
+                    "approved": False,
+                    "note": "run cancelled",
+                    "run_id": run.id,
+                    "operator": "system",
+                },
+                run_id=run.id,
+            )
+            store.append_event(
+                EventType.TOOL_CALL_DENIED,
+                Actor.SYSTEM,
+                {
+                    "approval_id": approval.id,
+                    "tool_call_id": tool_call_id,
+                    "tool_id": approval.tool_id,
+                    "decision": "denied",
+                    "reason": "run cancelled",
+                    "run_id": run.id,
+                },
+                run_id=run.id,
+            )
         run.status = RunStatus.CANCELLED
         run.ended_at = utc_now()
         store.save_run(run)

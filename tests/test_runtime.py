@@ -200,6 +200,40 @@ def test_restricted_active_tool_denial_never_executes(tmp_path: Path) -> None:
         assert store.list_evidence() == []
 
 
+def test_cancel_run_stops_agent_and_resolves_pending_approvals(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+                "rationale": "Approval should be cancelled with the run",
+            },
+            {"action": "finish", "summary": "Should not run after cancel."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        pending = service.list_approvals(case_id, status=ApprovalStatus.PENDING)
+        assert len(pending) == 1
+        cancelled = service.cancel_run(case_id, run.id)
+        assert cancelled.status is RunStatus.CANCELLED
+        assert cancelled.ended_at is not None
+        assert service.list_approvals(case_id, status=ApprovalStatus.PENDING) == []
+        resolved = service.list_approvals(case_id)
+        assert len(resolved) == 1
+        assert resolved[0].status is ApprovalStatus.DENIED
+        assert resolved[0].resolution_note == "run cancelled"
+        store = service.manager.get_store(case_id)
+        event_types = [event.type.value for event in store.list_events(run_id=run.id)]
+        assert "run_cancelled" in event_types
+        assert "approval_resolved" in event_types
+        assert "tool_call_denied" in event_types
+        assert store.verify_event_chain() is True
+
+
 def test_verifier_rejects_unsupported_finding_and_records_gap(tmp_path: Path) -> None:
     provider = ScriptedProvider(
         [
