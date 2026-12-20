@@ -101,7 +101,8 @@ include breaking changes).
   under `deploy/`.
 - **Benchmarks/checks:** expanded hermetic suite (9 tasks) with adversarial
   identity false-match guard and metric, plus live fixture-fallback baseline
-  documentation and 15 opt-in skips.
+  documentation, 591 passing tests + 15 opt-in skips, and JS unit/module tests
+  (17 Node tests, 23 ES modules).
 
 ### Changed
 

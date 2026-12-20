@@ -417,7 +417,7 @@ scripts/check.sh            # combined local checks
 scripts/check.sh --release  # additionally builds/verifies wheel + sdist
 ```
 
-Current checks: **pending final run** (opt-in real-OSINT/real-provider smoke tests skipped by default); `mypy src tests`, `ruff check`, `ruff format --check`, JS syntax/module graph, and Node unit tests are clean. CI is defined in `.github/workflows/ci.yml` (lint/format/mypy/pytest/static+forbidden-substring scan/JS syntax/module graph/unit tests, Compose config/Docker build/health smoke) and `release-check.yml` (manual artifact build/verify). Docker build + container health smoke and wheel/sdist verification passed locally.
+Current checks: **591 passed, 15 skipped** (opt-in real-OSINT/real-provider smoke tests skipped by default); `mypy src tests` clean (205 source files), `ruff check`/`ruff format --check` clean (218 files), JS syntax clean, ES module graph valid (23 modules, single entry), Node unit tests **17/17 passed**, and release wheel/sdist verification passed. CI is defined in `.github/workflows/ci.yml` (lint/format/mypy/pytest/static+forbidden-substring scan/JS syntax/module graph/unit tests, Compose config/Docker build/health smoke) and `release-check.yml` (manual artifact build/verify). Docker build + container health smoke and wheel/sdist verification passed locally; optional `tsc -p jsconfig.json` JSDoc check is configured and skipped when `tsc` is unavailable.
 
 ### Project layout
 
