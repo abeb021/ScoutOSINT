@@ -74,16 +74,15 @@ async function init() {
     chatMessageInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
-        sendChatMessage();
+        handleComposerSend();
       }
     });
   }
-  if (chatMessageSend) {
-    chatMessageSend.addEventListener("click", () => {
-      if (hasActiveRun()) stopActiveRun();
-      else sendChatMessage();
-    });
-  }
+  if (chatMessageSend) chatMessageSend.addEventListener("click", handleComposerSend);
+  const chatMessageStop = document.getElementById("chat-message-stop-btn");
+  if (chatMessageStop) chatMessageStop.addEventListener("click", stopActiveRun);
+  const deliveryMode = document.getElementById("message-delivery-mode");
+  if (deliveryMode) deliveryMode.addEventListener("change", updateComposerState);
   document.getElementById("close-modal-btn").addEventListener("click", closeModal);
   document.getElementById("modal-overlay").addEventListener("click", (event) => {
     if (event.target === event.currentTarget) closeModal();

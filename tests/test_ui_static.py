@@ -48,6 +48,8 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="reset-layout-btn"' in text
         assert 'id="topbar-menu"' in text
         assert 'id="i-stop"' in text
+        assert 'id="chat-message-stop-btn"' in text
+        assert 'id="message-delivery-mode"' in text
         assert 'id="new-run-mode"' in text
         assert 'id="new-run-model-select"' in text
         assert 'id="run-model-select"' in text
@@ -89,5 +91,10 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert "chat-msg-meta" in chat_js
         assert "stopActiveRun" in chat_js
         assert "Stop agent" in chat_js
+        assert "queueChatMessage" in chat_js
+        assert "steerActiveRunFromComposer" in chat_js
+        assert "processQueuedMessages" in chat_js
+        assert "chatQueuedBubble" in chat_js
         app_js = client.get("/static/js/app.js").text
         assert "stopActiveRun" in app_js
+        assert "handleComposerSend" in app_js

@@ -147,8 +147,15 @@
                         <option value="unrestricted">Full access</option>
                       </select>
                       <select id="run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
+                      <select id="message-delivery-mode" class="mode-select hidden" title="While agent is working" aria-label="Message delivery mode">
+                        <option value="queue">Queue</option>
+                        <option value="steer">Steer</option>
+                      </select>
                     </div>
-                    <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
+                    <div class="chat-composer-actions">
+                      <button class="btn btn-primary chat-send-btn is-stop hidden" id="chat-message-stop-btn" type="button" title="Stop agent" aria-label="Stop agent" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-stop"></use></svg></button>
+                      <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
+                    </div>
                   </div>
                 </div>
               </div>

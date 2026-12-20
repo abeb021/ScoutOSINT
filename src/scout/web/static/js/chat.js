@@ -196,6 +196,180 @@ function chatUserBubble(text) {
   `;
 }
 
+function chatSteerBubble(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  return `
+    <div class="chat-msg user chat-steer-msg">
+      <div class="chat-msg-stack">
+        <div class="chat-bubble user-bubble"><span class="chat-message-tag">Steer</span>${esc(clean)}</div>
+        <div class="chat-msg-meta">Analyst steering note</div>
+      </div>
+    </div>
+  `;
+}
+
+function chatQueuedBubble(entry) {
+  const text = String(entry && entry.content || "").trim();
+  if (!text) return "";
+  const id = String(entry.id || "");
+  return `
+    <div class="chat-msg user chat-queued-msg" data-queued-id="${esc(id)}">
+      <div class="chat-msg-stack">
+        <div class="chat-bubble user-bubble queued-bubble"><span class="chat-message-tag">Queued</span>${esc(text)}</div>
+        <div class="chat-msg-meta">
+          <span>sends after current run</span>
+          ${id ? `<button type="button" class="queued-remove-btn" data-remove-queued="${esc(id)}">Remove</button>` : ""}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function queuedMessagesFor(caseId) {
+  if (!caseId) return [];
+  if (!state.queuedMessages || typeof state.queuedMessages !== "object") {
+    state.queuedMessages = {};
+  }
+  const existing = state.queuedMessages[caseId];
+  if (Array.isArray(existing)) return existing;
+  const created = [];
+  state.queuedMessages[caseId] = created;
+  return created;
+}
+
+function composerDeliveryMode() {
+  const select = document.getElementById("message-delivery-mode");
+  const value = select ? String(select.value || "queue") : "queue";
+  return value === "steer" ? "steer" : "queue";
+}
+
+function queueChatMessage() {
+  if (!state.activeCaseId) return;
+  const input = document.getElementById("chat-message-input");
+  const text = (input?.value || "").trim();
+  if (!text) {
+    if (input) input.focus();
+    return;
+  }
+  const options = readRunOptions();
+  const entry = {
+    id: `queued_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    content: text,
+    options: {
+      mode: options.mode,
+      playbook: options.playbook,
+      ...(options.provider_profile ? { provider_profile: options.provider_profile } : {}),
+      ...(options.model ? { model: options.model } : {}),
+    },
+    at: new Date().toISOString(),
+  };
+  queuedMessagesFor(state.activeCaseId).push(entry);
+  if (input) {
+    input.value = "";
+    autoResizeTextarea(input);
+  }
+  renderChat({ force: true, forceScroll: true });
+  toast("Message queued");
+}
+
+function removeQueuedMessage(id) {
+  const caseId = state.activeCaseId;
+  if (!caseId || !id) return;
+  const list = queuedMessagesFor(caseId);
+  const index = list.findIndex((item) => String(item.id) === String(id));
+  if (index >= 0) list.splice(index, 1);
+  renderChat({ force: true });
+}
+
+async function steerActiveRunFromComposer() {
+  if (!state.activeCaseId) return;
+  const activeRun = (state.runs || []).find((run) => (
+    run && ["running", "awaiting_approval"].includes(run.status)
+  ));
+  if (!activeRun) return;
+  const input = document.getElementById("chat-message-input");
+  const text = (input?.value || "").trim();
+  if (!text) {
+    if (input) input.focus();
+    return;
+  }
+  const send = document.getElementById("chat-message-send-btn");
+  if (send) send.disabled = true;
+  try {
+    await api(`/api/cases/${state.activeCaseId}/runs/${activeRun.id}/steer`, {
+      method: "POST",
+      body: { note: text },
+    });
+    if (input) {
+      input.value = "";
+      autoResizeTextarea(input);
+    }
+    toast("Steering note sent");
+    await refreshCaseData(true);
+    if (hasActiveRun()) schedulePoll();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    updateComposerState();
+  }
+}
+
+async function processQueuedMessages() {
+  const caseId = state.activeCaseId;
+  if (!caseId || hasActiveRun()) return;
+  if (state._processingQueueCase === caseId) return;
+  const list = queuedMessagesFor(caseId);
+  if (!list.length) return;
+  state._processingQueueCase = caseId;
+  const entry = list.shift();
+  const localList = state.localMessages[caseId] || (state.localMessages[caseId] = []);
+  const localEntry = { content: entry.content, at: new Date().toISOString() };
+  localList.push(localEntry);
+  let failed = false;
+  renderChat({ force: true, forceScroll: true });
+  try {
+    await api(`/api/cases/${caseId}/runs`, {
+      method: "POST",
+      body: { ...(entry.options || {}), message: entry.content },
+    });
+    await refreshCaseData(true);
+    await loadCases();
+    if (hasActiveRun()) schedulePoll();
+  } catch (error) {
+    failed = true;
+    const idx = localList.indexOf(localEntry);
+    if (idx >= 0) localList.splice(idx, 1);
+    list.unshift(entry);
+    toast(`Queued message failed: ${error.message}`, true);
+  } finally {
+    if (state._processingQueueCase === caseId) state._processingQueueCase = null;
+    if (state.activeCaseId === caseId) renderChat({ force: true });
+    if (!failed && state.activeCaseId === caseId && !hasActiveRun() && queuedMessagesFor(caseId).length) {
+      void processQueuedMessages();
+    }
+  }
+}
+
+async function handleComposerSend() {
+  if (!state.activeCaseId) return;
+  if (!hasActiveRun()) {
+    await sendChatMessage();
+    return;
+  }
+  const input = document.getElementById("chat-message-input");
+  const text = (input?.value || "").trim();
+  if (!text) {
+    if (input) input.focus();
+    return;
+  }
+  if (composerDeliveryMode() === "steer") {
+    await steerActiveRunFromComposer();
+  } else {
+    queueChatMessage();
+  }
+}
+
 function summarizeToolArgs(args) {
   if (!args || typeof args !== "object") return "";
   const entries = Object.entries(args)
@@ -420,6 +594,7 @@ function renderChat(options = {}) {
   const events = (Array.isArray(state.chatEvents) ? state.chatEvents.slice() : [])
     .sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
   const localMessages = state.localMessages[state.activeCaseId] || [];
+  const queuedMessages = queuedMessagesFor(state.activeCaseId);
   const pendingApprovals = (state.approvals || []).filter((item) => item.status === "pending");
   const runsKey = (state.runs || []).map((run) => [
     run.id,
@@ -436,6 +611,7 @@ function renderChat(options = {}) {
     runs: runsKey,
     approvals: pendingApprovals.map((item) => [item.id, item.tool_id]),
     local: localMessages.map((item) => item.content),
+    queued: queuedMessages.map((item) => [item.id, item.content]),
   });
   if (signature === state.chatSignature && !options.force) return;
 
@@ -478,6 +654,11 @@ function renderChat(options = {}) {
     const run = runMap.get(runId) || { id: runId, status: "unknown", created_at: "" };
     const runEvents = eventsByRun.get(runId) || [];
     for (const event of runEvents) {
+      if (event.type === "run_steered") {
+        const note = String(payloadOf(event).note ?? "").trim();
+        if (note) parts.push(chatSteerBubble(note));
+        continue;
+      }
       if (event.type !== "user_message") continue;
       const p = payloadOf(event);
       const content = String(p.content ?? p.message ?? p.text ?? "").trim();
@@ -519,6 +700,10 @@ function renderChat(options = {}) {
       }
       parts.push(chatUserBubble(content));
     }
+  }
+
+  for (const item of queuedMessages) {
+    parts.push(chatQueuedBubble(item));
   }
 
   for (const item of pendingApprovals) {
@@ -575,6 +760,9 @@ function bindChatEvents(thread) {
       resolveApproval(btn.dataset.chatDeny, false, note);
     });
   });
+  thread.querySelectorAll("[data-remove-queued]").forEach((btn) => {
+    btn.addEventListener("click", () => removeQueuedMessage(btn.dataset.removeQueued));
+  });
   thread.querySelectorAll(".chat-activity").forEach((details) => {
     const key = details.dataset.activityKey;
     if (!key) return;
@@ -590,20 +778,38 @@ function updateComposerState() {
   const active = hasActiveRun();
   const input = document.getElementById("chat-message-input");
   const send = document.getElementById("chat-message-send-btn");
+  const stop = document.getElementById("chat-message-stop-btn");
+  const delivery = document.getElementById("message-delivery-mode");
   const start = document.getElementById("start-run-btn");
   const modelSelect = document.getElementById("run-model-select");
+  const deliveryMode = composerDeliveryMode();
+  const sendLabel = active
+    ? (deliveryMode === "steer" ? "Send steering note" : "Queue message")
+    : "Send message";
   if (input) {
-    input.disabled = active;
-    input.placeholder = active ? "Working…" : "Message";
+    input.disabled = false;
+    input.placeholder = active
+      ? (deliveryMode === "steer" ? "Steer the active agent…" : "Queue a message for after this run…")
+      : "Message";
   }
   if (send) {
     send.disabled = false;
-    send.classList.toggle("is-stop", active);
-    send.classList.remove("is-stopping");
-    send.title = active ? "Stop agent" : "Send message";
-    send.setAttribute("aria-label", active ? "Stop agent" : "Send");
+    send.classList.remove("is-stop");
+    send.title = sendLabel;
+    send.setAttribute("aria-label", sendLabel);
     const use = send.querySelector("use");
-    if (use) use.setAttribute("href", active ? "#i-stop" : "#i-arrow-up");
+    if (use) use.setAttribute("href", "#i-arrow-up");
+  }
+  if (stop) {
+    stop.classList.toggle("hidden", !active);
+    stop.hidden = !active;
+    stop.disabled = false;
+    stop.title = "Stop agent";
+    stop.setAttribute("aria-label", "Stop agent");
+  }
+  if (delivery) {
+    delivery.classList.toggle("hidden", !active);
+    delivery.disabled = !active;
   }
   if (modelSelect) {
     const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
@@ -701,10 +907,9 @@ async function stopActiveRun() {
     run && ["running", "awaiting_approval"].includes(run.status)
   ));
   if (!activeRun) return;
-  const button = document.getElementById("chat-message-send-btn");
+  const button = document.getElementById("chat-message-stop-btn");
   if (button) {
     button.disabled = true;
-    button.classList.add("is-stopping");
     button.title = "Stopping…";
   }
   try {

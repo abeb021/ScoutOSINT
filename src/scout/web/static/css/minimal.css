@@ -439,6 +439,35 @@
   color: var(--red);
 }
 .chat-send-btn.is-stop .icon { width: 14px; height: 14px; }
+.chat-composer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.chat-message-tag {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.chat-bubble.queued-bubble {
+  border-style: dashed;
+  opacity: 0.82;
+}
+.queued-remove-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font: inherit;
+  font-size: 10.5px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.queued-remove-btn:hover { color: var(--text); }
 .chat-composer-hint,
 .chat-empty-thread { display: none !important; }
 .chat-msg-meta {

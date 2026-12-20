@@ -43,6 +43,7 @@ const state = {
   modalMode: null,
   chatEvents: [],
   localMessages: {},
+  queuedMessages: {},
   chatSignature: "",
 };
 

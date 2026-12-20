@@ -429,6 +429,9 @@ async function refreshCaseData(silent = false) {
       if (state.activeTab === "report") await loadReport(true);
       if (state.activeTab === "review") renderReview();
       if (state.activeTab === "dossier") renderDossier();
+      if (typeof processQueuedMessages === "function") {
+        await processQueuedMessages();
+      }
     }
   } catch (error) {
     if (!silent) toast(error.message, true);
