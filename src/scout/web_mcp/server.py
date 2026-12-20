@@ -9,8 +9,10 @@ ip_exposure_profile and rdap_ip_lookup.
 
 from __future__ import annotations
 
+import atexit
 import json
 import sys
+import threading
 from typing import Any
 
 from ..web_tools import (
@@ -30,6 +32,50 @@ from ..web_tools import (
 
 DEFAULT_MAX_RESULTS = 8
 MAX_RESULTS_CAP = 20
+
+_FETCHER_LOCK = threading.Lock()
+_SHARED_FETCHER: Any = None
+_SHARED_FETCHER_CLASS: type | None = None
+
+
+def _close_shared_fetcher() -> None:
+    global _SHARED_FETCHER, _SHARED_FETCHER_CLASS
+    with _FETCHER_LOCK:
+        fetcher = _SHARED_FETCHER
+        _SHARED_FETCHER = None
+        _SHARED_FETCHER_CLASS = None
+    close = getattr(fetcher, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _get_shared_fetcher() -> Any:
+    """Return one long-lived WebFetcher so caching/rate limits span MCP calls.
+
+    The class identity is checked so tests that monkeypatch ``WebFetcher`` get a
+    fresh fake instead of a previously cached real instance.
+    """
+
+    global _SHARED_FETCHER, _SHARED_FETCHER_CLASS
+    current_cls = WebFetcher
+    with _FETCHER_LOCK:
+        if _SHARED_FETCHER is None or _SHARED_FETCHER_CLASS is not current_cls:
+            previous = _SHARED_FETCHER
+            close = getattr(previous, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+            _SHARED_FETCHER = current_cls()
+            _SHARED_FETCHER_CLASS = current_cls
+        return _SHARED_FETCHER
+
+
+atexit.register(_close_shared_fetcher)
 
 PASSIVE_NETWORK_ANNOTATIONS: dict[str, Any] = {
     "readOnlyHint": True,
@@ -79,7 +125,7 @@ TOOLS: list[dict[str, Any]] = [
             "Fetch a public http(s) page in the default direct lane (crawl-lane callers "
             "can opt into robots.txt enforcement) with hard timeout, private/internal "
             "address blocking, manual redirect validation, size limits, per-host rate "
-            "limiting, bounded per-fetcher caching, and extracted title/description/text/"
+            "limiting, bounded shared-server caching, and extracted title/description/text/"
             "links. JavaScript-rendered pages fall back to metadata and same-origin bundle "
             "strings/links; never execute page scripts."
         ),
@@ -264,13 +310,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _tool_result(payload)
         if name == "web_fetch":
             url = _required_string(arguments, "url")
-            fetcher = WebFetcher()
-            try:
-                return _tool_result(fetcher.fetch(url))
-            finally:
-                close = getattr(fetcher, "close", None)
-                if callable(close):
-                    close()
+            return _tool_result(_get_shared_fetcher().fetch(url))
         if name == "wikipedia_search":
             query = _required_string(arguments, "query")
             max_results = _max_results_arg(arguments)
