@@ -21,6 +21,11 @@ from ..attachment_sandbox import (
     guess_content_type,
     sanitize_filename,
 )
+from ..branch_ops import (
+    MergeConflictError,
+    edge_conflict,
+    node_conflict,
+)
 from ..domain.attachment import AttachmentRecord
 from ..domain.base import Actor, new_id, utc_now
 from ..domain.case import CaseRecord
@@ -37,6 +42,7 @@ from ..domain.research_map import (
     FindingStatus,
     ResearchEdge,
     ResearchMap,
+    ResearchNode,
     SameAsStatus,
 )
 from ..dossier import build_dossier
@@ -54,6 +60,15 @@ from ..mcp_config import (
     validate_config_for_api,
 )
 from ..observability import LocalDiagnostics
+from ..pagination import (
+    DEFAULT_PAGE_LIMIT,
+    MAX_PAGE_LIMIT,
+    decode_cursor,
+    encode_cursor,
+    page_envelope,
+    paginate_by_key,
+    validate_page_limit,
+)
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
 from ..providers.demo import DemoProvider
@@ -64,6 +79,7 @@ from ..providers.profiles import (
     fetch_provider_models,
     provider_label_from_provider,
 )
+from ..search import search_cases
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
 from ..team import TeamManager
@@ -551,6 +567,47 @@ class ScoutService:
     def list_cases(self) -> list[CaseRecord]:
         return self.manager.list_cases()
 
+    def list_cases_page(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        page_limit = validate_page_limit(
+            limit,
+            default=DEFAULT_PAGE_LIMIT,
+            maximum=MAX_PAGE_LIMIT,
+        )
+        page, next_cursor = paginate_by_key(
+            self.manager.list_cases(),
+            limit=page_limit,
+            cursor=cursor,
+            key_func=lambda case: (case.created_at.isoformat(), case.id),
+            reverse=True,
+        )
+        return page_envelope(
+            [case.model_dump(mode="json") for case in page],
+            limit=page_limit,
+            next_cursor=next_cursor,
+            has_more=next_cursor is not None,
+        )
+
+    def search(
+        self,
+        *,
+        query: str,
+        case_id: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return search_cases(
+            self.manager,
+            query=query,
+            case_id=case_id,
+            limit=limit,
+            offset=offset,
+        )
+
     def get_case(self, case_id: str) -> CaseRecord:
         return self.manager.get_store(case_id).get_case()
 
@@ -572,18 +629,63 @@ class ScoutService:
                     continue
         return build_dossier(case, research_map, evidence, events, content)
 
+    @staticmethod
+    def _evidence_detail_payload(
+        store: Any,
+        record: Any,
+    ) -> dict[str, Any]:
+        data = record.model_dump(mode="json")
+        exists = store.blobs.exists(record.blob_ref)
+        preview = ""
+        if exists:
+            content = store.blobs.get(record.blob_ref)
+            preview = content.decode("utf-8", errors="replace")
+        return {**data, "blob_exists": exists, "preview": preview}
+
     def list_evidence_details(self, case_id: str) -> list[dict[str, Any]]:
         store = self.manager.get_store(case_id)
         items: list[dict[str, Any]] = []
         for record in store.list_evidence():
-            data = record.model_dump(mode="json")
-            exists = store.blobs.exists(record.blob_ref)
-            preview = ""
-            if exists:
-                content = store.blobs.get(record.blob_ref)
-                preview = content.decode("utf-8", errors="replace")
-            items.append({**data, "blob_exists": exists, "preview": preview})
+            items.append(self._evidence_detail_payload(store, record))
         return items
+
+    def list_evidence_details_page(
+        self,
+        case_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        page_limit = validate_page_limit(
+            limit,
+            default=DEFAULT_PAGE_LIMIT,
+            maximum=MAX_PAGE_LIMIT,
+        )
+        after_rowid = 0
+        if cursor is not None:
+            payload = decode_cursor(cursor)
+            raw_rowid = payload.get("rowid")
+            if (
+                isinstance(raw_rowid, bool)
+                or not isinstance(raw_rowid, int)
+                or raw_rowid < 0
+            ):
+                raise ValueError("invalid cursor")
+            after_rowid = raw_rowid
+        rows, has_more = store.list_evidence_page(after_rowid=after_rowid, limit=page_limit)
+        items = [
+            self._evidence_detail_payload(store, record) for _, record in rows
+        ]
+        next_cursor = (
+            encode_cursor({"rowid": rows[-1][0]}) if has_more and rows else None
+        )
+        return page_envelope(
+            items,
+            limit=page_limit,
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
 
     def get_evidence_detail(self, case_id: str, evidence_id: str) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
@@ -1014,18 +1116,95 @@ class ScoutService:
     def list_runs(self, case_id: str) -> list[RunRecord]:
         return self.manager.get_store(case_id).list_runs()
 
-    def get_run_events(
-        self, case_id: str, run_id: str, *, after_seq: int = 0
-    ) -> list[dict[str, Any]]:
-        store = self.manager.get_store(case_id)
-        return [
-            event.model_dump(mode="json")
-            for event in store.list_events(after_seq=after_seq, run_id=run_id)
-        ]
+    def list_runs_page(
+        self,
+        case_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        page_limit = validate_page_limit(
+            limit,
+            default=DEFAULT_PAGE_LIMIT,
+            maximum=MAX_PAGE_LIMIT,
+        )
+        page, next_cursor = paginate_by_key(
+            self.list_runs(case_id),
+            limit=page_limit,
+            cursor=cursor,
+            key_func=lambda run: (run.created_at.isoformat(), run.id),
+            reverse=True,
+        )
+        return page_envelope(
+            [run.model_dump(mode="json") for run in page],
+            limit=page_limit,
+            next_cursor=next_cursor,
+            has_more=next_cursor is not None,
+        )
 
-    def get_case_events(self, case_id: str, *, after_seq: int = 0) -> list[dict[str, Any]]:
+    @staticmethod
+    def _events_payload(
+        store: Any,
+        *,
+        after_seq: int,
+        run_id: str | None,
+        limit: int | None,
+    ) -> Any:
+        if limit is None:
+            return [
+                event.model_dump(mode="json")
+                for event in store.list_events(after_seq=after_seq, run_id=run_id)
+            ]
+        page_limit = validate_page_limit(
+            limit,
+            default=DEFAULT_PAGE_LIMIT,
+            maximum=MAX_PAGE_LIMIT,
+        )
+        events = store.list_events(after_seq=after_seq, run_id=run_id, limit=page_limit + 1)
+        has_more = len(events) > page_limit
+        page = events[:page_limit]
+        next_after_seq = page[-1].seq if page else after_seq
+        next_cursor = encode_cursor({"after_seq": next_after_seq}) if has_more else None
+        return {
+            **page_envelope(
+                [event.model_dump(mode="json") for event in page],
+                limit=page_limit,
+                next_cursor=next_cursor,
+                has_more=has_more,
+            ),
+            "next_after_seq": next_after_seq,
+        }
+
+    def get_run_events(
+        self,
+        case_id: str,
+        run_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> Any:
         store = self.manager.get_store(case_id)
-        return [event.model_dump(mode="json") for event in store.list_events(after_seq=after_seq)]
+        return self._events_payload(
+            store,
+            after_seq=after_seq,
+            run_id=run_id,
+            limit=limit,
+        )
+
+    def get_case_events(
+        self,
+        case_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> Any:
+        store = self.manager.get_store(case_id)
+        return self._events_payload(
+            store,
+            after_seq=after_seq,
+            run_id=None,
+            limit=limit,
+        )
 
     def pause_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
@@ -1213,7 +1392,18 @@ class ScoutService:
         )
         return run
 
-    def merge_run(self, case_id: str, branch_run_id: str) -> dict[str, Any]:
+    def merge_run(
+        self,
+        case_id: str,
+        branch_run_id: str,
+        *,
+        node_ids: list[str] | None = None,
+        edge_ids: list[str] | None = None,
+        conflict_policy: str = "prefer_branch",
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        if conflict_policy not in {"prefer_branch", "prefer_main", "fail"}:
+            raise ValueError(f"unknown conflict_policy: {conflict_policy}")
         store = self.manager.get_store(case_id)
         branch_run = self.get_run(case_id, branch_run_id)
         if branch_run.branch_id is None:
@@ -1222,74 +1412,198 @@ class ScoutService:
         main_map = store.get_map(case_id)
         main_nodes = {node.id: node for node in main_map.nodes}
         main_edges = {edge.id: edge for edge in main_map.edges}
+        branch_nodes_by_id = {node.id: node for node in branch_map.nodes}
+        branch_edges_by_id = {edge.id: edge for edge in branch_map.edges}
+
+        skipped_node_ids: list[str] = []
+        if node_ids is not None:
+            unknown_nodes = [item for item in node_ids if item not in branch_nodes_by_id]
+            if unknown_nodes:
+                raise ValueError(
+                    "node ids not found in branch map: " + ", ".join(unknown_nodes)
+                )
+            selected_node_ids = set(node_ids)
+            selected_nodes = [
+                node for node in branch_map.nodes if node.id in selected_node_ids
+            ]
+        else:
+            selected_nodes = list(branch_map.nodes)
+
+        node_conflicts: list[dict[str, Any]] = []
+        node_updates: list[tuple[str, ResearchNode]] = []
+        for node in selected_nodes:
+            existing = main_nodes.get(node.id)
+            if existing is None:
+                node_updates.append(("add", node))
+                continue
+            conflict = node_conflict(existing, node, resolution=conflict_policy)
+            if conflict is None:
+                skipped_node_ids.append(node.id)
+                continue
+            node_conflicts.append(conflict)
+            if conflict_policy == "prefer_branch":
+                node_updates.append(("update", node))
+            else:
+                skipped_node_ids.append(node.id)
+
+        final_nodes_by_id: dict[str, ResearchNode] = dict(main_nodes)
+        for _, node in node_updates:
+            final_nodes_by_id[node.id] = node
+
+        def _edge_available(edge: ResearchEdge) -> bool:
+            for endpoint in (edge.source_id, edge.target_id):
+                if endpoint not in final_nodes_by_id:
+                    return False
+            for evidence_id in edge.evidence_ids:
+                target = final_nodes_by_id.get(evidence_id)
+                if not isinstance(target, EvidenceNode):
+                    return False
+            return True
+
+        skipped_edge_ids: list[str] = []
+        if edge_ids is not None:
+            unknown_edges = [item for item in edge_ids if item not in branch_edges_by_id]
+            if unknown_edges:
+                raise ValueError(
+                    "edge ids not found in branch map: " + ", ".join(unknown_edges)
+                )
+            selected_edge_ids = set(edge_ids)
+            selected_edges = [
+                edge for edge in branch_map.edges if edge.id in selected_edge_ids
+            ]
+            for edge in selected_edges:
+                if not _edge_available(edge):
+                    raise ValueError(
+                        f"edge {edge.id} references nodes not present in target map; "
+                        "include required branch nodes in node_ids"
+                    )
+        else:
+            selected_edges = []
+            for edge in branch_map.edges:
+                if _edge_available(edge):
+                    selected_edges.append(edge)
+                else:
+                    skipped_edge_ids.append(edge.id)
+
+        edge_conflicts: list[dict[str, Any]] = []
+        edge_updates: list[tuple[str, ResearchEdge]] = []
+        for edge in selected_edges:
+            existing_edge = main_edges.get(edge.id)
+            if existing_edge is None:
+                edge_updates.append(("add", edge))
+                continue
+            conflict = edge_conflict(existing_edge, edge, resolution=conflict_policy)
+            if conflict is None:
+                skipped_edge_ids.append(edge.id)
+                continue
+            edge_conflicts.append(conflict)
+            if conflict_policy == "prefer_branch":
+                edge_updates.append(("update", edge))
+            else:
+                skipped_edge_ids.append(edge.id)
+
+        conflicts = sorted(
+            [*node_conflicts, *edge_conflicts],
+            key=lambda item: (0 if item["kind"] == "node" else 1, str(item["id"])),
+        )
+        if conflict_policy == "fail" and conflicts:
+            failure_payload: dict[str, Any] = {
+                "branch_run_id": branch_run.id,
+                "branch_id": branch_run.branch_id,
+                "parent_run_id": branch_run.parent_run_id,
+                "conflict_policy": conflict_policy,
+                "conflict_count": len(conflicts),
+                "conflicts": conflicts,
+                "operator": operator or "analyst",
+            }
+            store.append_event(
+                EventType.BRANCH_MERGE_FAILED,
+                Actor.ANALYST,
+                cast(dict[str, JsonValue], failure_payload),
+            )
+            self.diagnostics.log(
+                "warning",
+                "run_merge_conflict",
+                case_id=case_id,
+                branch_run_id=branch_run.id,
+                branch_id=branch_run.branch_id,
+                conflict_count=len(conflicts),
+                conflict_policy=conflict_policy,
+            )
+            raise MergeConflictError(
+                f"merge conflict: {len(conflicts)} conflicting node(s)/edge(s) "
+                "with conflict_policy='fail'",
+                conflicts,
+            )
+
         added_nodes = 0
         updated_nodes = 0
         added_edges = 0
         updated_edges = 0
-        for node in branch_map.nodes:
-            existing = main_nodes.get(node.id)
+        applied_node_ids: list[str] = []
+        applied_edge_ids: list[str] = []
+        for action, node in node_updates:
             node_data = node.model_dump(mode="json")
-            if existing is None:
-                store.append_event(
-                    EventType.NODE_ADDED,
-                    Actor.ANALYST,
-                    {
-                        "node": node_data,
-                        "source_branch_id": branch_run.branch_id,
-                    },
-                )
+            node_payload: dict[str, Any] = {
+                "node": node_data,
+                "source_branch_id": branch_run.branch_id,
+            }
+            if operator is not None:
+                node_payload["operator"] = operator
+            if action == "add":
+                store.append_event(EventType.NODE_ADDED, Actor.ANALYST, node_payload)
                 added_nodes += 1
-            elif existing.model_dump(mode="json") != node_data:
-                store.append_event(
-                    EventType.NODE_UPDATED,
-                    Actor.ANALYST,
-                    {
-                        "node": node_data,
-                        "source_branch_id": branch_run.branch_id,
-                    },
-                )
+            else:
+                store.append_event(EventType.NODE_UPDATED, Actor.ANALYST, node_payload)
                 updated_nodes += 1
-        for edge in branch_map.edges:
-            existing_edge = main_edges.get(edge.id)
+            applied_node_ids.append(node.id)
+        for action, edge in edge_updates:
             edge_data = edge.model_dump(mode="json")
-            if existing_edge is None:
-                store.append_event(
-                    EventType.EDGE_ADDED,
-                    Actor.ANALYST,
-                    {
-                        "edge": edge_data,
-                        "source_branch_id": branch_run.branch_id,
-                    },
-                )
+            edge_payload: dict[str, Any] = {
+                "edge": edge_data,
+                "source_branch_id": branch_run.branch_id,
+            }
+            if operator is not None:
+                edge_payload["operator"] = operator
+            store.append_event(EventType.EDGE_ADDED, Actor.ANALYST, edge_payload)
+            if action == "add":
                 added_edges += 1
-            elif existing_edge.model_dump(mode="json") != edge_data:
-                store.append_event(
-                    EventType.EDGE_ADDED,
-                    Actor.ANALYST,
-                    {
-                        "edge": edge_data,
-                        "source_branch_id": branch_run.branch_id,
-                    },
-                )
+            else:
                 updated_edges += 1
+            applied_edge_ids.append(edge.id)
+
         summary: dict[str, Any] = {
             "branch_run_id": branch_run.id,
             "branch_id": branch_run.branch_id,
             "parent_run_id": branch_run.parent_run_id,
+            "conflict_policy": conflict_policy,
             "added_nodes": added_nodes,
             "updated_nodes": updated_nodes,
             "added_edges": added_edges,
             "updated_edges": updated_edges,
+            "applied_node_ids": applied_node_ids,
+            "applied_edge_ids": applied_edge_ids,
+            "skipped_node_ids": skipped_node_ids,
+            "skipped_edge_ids": skipped_edge_ids,
+            "conflict_count": len(conflicts),
+            "conflicts": conflicts,
+            "operator": operator or "analyst",
         }
-        store.append_event(EventType.BRANCH_MERGED, Actor.ANALYST, summary)
+        store.append_event(
+            EventType.BRANCH_MERGED,
+            Actor.ANALYST,
+            cast(dict[str, JsonValue], dict(summary)),
+        )
         self.diagnostics.log(
             "info",
             "run_merged",
             case_id=case_id,
             branch_run_id=branch_run.id,
             branch_id=branch_run.branch_id,
+            conflict_policy=conflict_policy,
             added_nodes=added_nodes,
             updated_nodes=updated_nodes,
+            conflict_count=len(conflicts),
         )
         return {
             **summary,
@@ -1308,12 +1622,48 @@ class ScoutService:
         store = self.manager.get_store(case_id)
         a = self.get_run(case_id, run_a)
         b = self.get_run(case_id, run_b)
-        counts_a = Counter(e.type.value for e in store.list_events(run_id=run_a))
-        counts_b = Counter(e.type.value for e in store.list_events(run_id=run_b))
+        counts_a = Counter(e.type.value for e in store.iter_events(run_id=run_a))
+        counts_b = Counter(e.type.value for e in store.iter_events(run_id=run_b))
         all_types = sorted(set(counts_a) | set(counts_b))
+        map_a = store.get_map(case_id, branch_id=a.branch_id)
+        map_b = store.get_map(case_id, branch_id=b.branch_id)
+        nodes_a = {node.id: node for node in map_a.nodes}
+        nodes_b = {node.id: node for node in map_b.nodes}
+        edges_a = {edge.id: edge for edge in map_a.edges}
+        edges_b = {edge.id: edge for edge in map_b.edges}
+        changed_nodes: list[dict[str, Any]] = []
+        for node_id in sorted(set(nodes_a) & set(nodes_b)):
+            conflict = node_conflict(nodes_a[node_id], nodes_b[node_id])
+            if conflict is not None:
+                changed_nodes.append(conflict)
+        changed_edges: list[dict[str, Any]] = []
+        for edge_id in sorted(set(edges_a) & set(edges_b)):
+            conflict = edge_conflict(edges_a[edge_id], edges_b[edge_id])
+            if conflict is not None:
+                changed_edges.append(conflict)
+        conflicts = [*changed_nodes, *changed_edges]
+        map_diff = {
+            "node_ids_only_in_run_a": sorted(set(nodes_a) - set(nodes_b)),
+            "node_ids_only_in_run_b": sorted(set(nodes_b) - set(nodes_a)),
+            "edge_ids_only_in_run_a": sorted(set(edges_a) - set(edges_b)),
+            "edge_ids_only_in_run_b": sorted(set(edges_b) - set(edges_a)),
+            "changed_nodes": changed_nodes,
+            "changed_edges": changed_edges,
+            "conflicts": conflicts,
+        }
         return {
-            "run_a": {"id": a.id, "status": a.status.value, "mode": a.mode.value},
-            "run_b": {"id": b.id, "status": b.status.value, "mode": b.mode.value},
+            "run_a": {
+                "id": a.id,
+                "status": a.status.value,
+                "mode": a.mode.value,
+                "branch_id": a.branch_id,
+            },
+            "run_b": {
+                "id": b.id,
+                "status": b.status.value,
+                "mode": b.mode.value,
+                "branch_id": b.branch_id,
+            },
             "event_counts": {
                 event_type: {
                     "run_a": counts_a.get(event_type, 0),
@@ -1322,6 +1672,8 @@ class ScoutService:
                 }
                 for event_type in all_types
             },
+            "map_diff": map_diff,
+            "conflicts": conflicts,
         }
 
     # --------------------------------------------------------------- approvals
@@ -1330,6 +1682,33 @@ class ScoutService:
         self, case_id: str, status: ApprovalStatus | None = None
     ) -> list[ApprovalRecord]:
         return self.manager.get_store(case_id).list_approvals(status=status)
+
+    def list_approvals_page(
+        self,
+        case_id: str,
+        *,
+        status: ApprovalStatus | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        page_limit = validate_page_limit(
+            limit,
+            default=DEFAULT_PAGE_LIMIT,
+            maximum=MAX_PAGE_LIMIT,
+        )
+        page, next_cursor = paginate_by_key(
+            self.list_approvals(case_id, status=status),
+            limit=page_limit,
+            cursor=cursor,
+            key_func=lambda approval: (approval.created_at.isoformat(), approval.id),
+            reverse=True,
+        )
+        return page_envelope(
+            [approval.model_dump(mode="json") for approval in page],
+            limit=page_limit,
+            next_cursor=next_cursor,
+            has_more=next_cursor is not None,
+        )
 
     # --------------------------------------------------------------- decisions
 

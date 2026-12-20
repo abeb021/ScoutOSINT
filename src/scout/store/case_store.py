@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,60 @@ from ..domain.research_map import (
 from .blob_store import BlobStore
 from .models import ApprovalRecord, ApprovalStatus, RunRecord
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
+
+_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    (
+        "1",
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS case_info (
+            id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS events (
+            seq INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            case_id TEXT NOT NULL,
+            run_id TEXT,
+            branch_id TEXT,
+            type TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            prev_hash TEXT,
+            event_hash TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
+        CREATE TABLE IF NOT EXISTS evidence (
+            id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS attachments (
+            id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+            id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS approvals (
+            id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL
+        );
+        """,
+    ),
+    (
+        "2",
+        """
+        CREATE INDEX IF NOT EXISTS idx_events_case_seq ON events(case_id, seq);
+        CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+        """,
+    ),
+)
 
 _NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
 _EDGE_ADAPTER: TypeAdapter[ResearchEdge] = TypeAdapter(ResearchEdge)
@@ -55,6 +109,13 @@ class CaseStore:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
+    @staticmethod
+    def _version_number(value: object) -> int:
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return 0
+
     def _init_schema(self) -> None:
         with self._lock:
             conn = self._connect()
@@ -65,49 +126,86 @@ class CaseStore:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
-                    CREATE TABLE IF NOT EXISTS case_info (
-                        id TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS events (
-                        seq INTEGER PRIMARY KEY,
-                        id TEXT NOT NULL UNIQUE,
-                        case_id TEXT NOT NULL,
-                        run_id TEXT,
-                        branch_id TEXT,
-                        type TEXT NOT NULL,
-                        actor TEXT NOT NULL,
-                        timestamp TEXT NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        prev_hash TEXT,
-                        event_hash TEXT
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
-                    CREATE TABLE IF NOT EXISTS evidence (
-                        id TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS attachments (
-                        id TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS runs (
-                        id TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS approvals (
-                        id TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL
+                    CREATE TABLE IF NOT EXISTS schema_migrations (
+                        version TEXT PRIMARY KEY,
+                        applied_at TEXT NOT NULL
                     );
                     """
                 )
-                conn.execute(
-                    "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
-                    (SCHEMA_VERSION,),
+                applied_versions = {
+                    str(row["version"])
+                    for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+                }
+                meta_row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+                meta_version = self._version_number(meta_row["value"]) if meta_row else 0
+                applied_max = max(
+                    (self._version_number(version) for version in applied_versions),
+                    default=0,
                 )
+                current_version = max(meta_version, applied_max)
+                now_iso = utc_now().isoformat()
+                for version, _ in _MIGRATIONS:
+                    version_number = self._version_number(version)
+                    if version_number <= meta_version and version not in applied_versions:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) "
+                            "VALUES (?, ?)",
+                            (version, now_iso),
+                        )
+                        applied_versions.add(version)
+                for version, script in _MIGRATIONS:
+                    if self._version_number(version) <= current_version:
+                        continue
+                    conn.executescript(script)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) "
+                        "VALUES (?, ?)",
+                        (version, utc_now().isoformat()),
+                    )
+                    conn.execute(
+                        "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (version,),
+                    )
+                    current_version = self._version_number(version)
+                if not meta_row:
+                    conn.execute(
+                        "INSERT INTO meta(key, value) VALUES ('schema_version', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (SCHEMA_VERSION,),
+                    )
                 conn.commit()
             finally:
                 conn.close()
+
+    def schema_info(self) -> dict[str, Any]:
+        """Return migration status for diagnostics and migration tests."""
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT version, applied_at FROM schema_migrations "
+                    "ORDER BY CAST(version AS INTEGER) ASC"
+                ).fetchall()
+                meta_row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+            finally:
+                conn.close()
+        applied = [
+            {"version": str(row["version"]), "applied_at": str(row["applied_at"])}
+            for row in rows
+        ]
+        current = str(meta_row["value"]) if meta_row is not None else "0"
+        return {
+            "current": current,
+            "expected": SCHEMA_VERSION,
+            "ok": current == SCHEMA_VERSION,
+            "applied": applied,
+        }
 
     # ------------------------------------------------------------------ case
 
@@ -274,6 +372,30 @@ class CaseStore:
                 conn.close()
         return [self._row_to_event(row) for row in rows]
 
+    def iter_events(
+        self,
+        *,
+        after_seq: int = 0,
+        run_id: str | None = None,
+        batch_size: int = 500,
+    ) -> Iterator[EventEnvelope]:
+        """Yield events lazily in bounded batches to avoid loading full histories."""
+
+        batch_limit = max(1, min(batch_size, 5_000))
+        current = after_seq
+        while True:
+            batch = self.list_events(
+                after_seq=current,
+                run_id=run_id,
+                limit=batch_limit,
+            )
+            if not batch:
+                return
+            yield from batch
+            current = batch[-1].seq
+            if len(batch) < batch_limit:
+                return
+
     def latest_seq(self) -> int:
         with self._lock:
             conn = self._connect()
@@ -284,10 +406,9 @@ class CaseStore:
         return int(row["max_seq"]) if row and row["max_seq"] is not None else 0
 
     def verify_event_chain(self) -> bool:
-        events = self.list_events()
         expected_prev: str | None = None
         expected_seq = 1
-        for event in events:
+        for event in self.iter_events():
             if event.seq != expected_seq:
                 return False
             if event.prev_hash != expected_prev:
@@ -351,6 +472,32 @@ class CaseStore:
             finally:
                 conn.close()
         return [EvidenceRecord.model_validate_json(row["data_json"]) for row in rows]
+
+    def list_evidence_page(
+        self,
+        *,
+        after_rowid: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[tuple[int, EvidenceRecord]], bool]:
+        """Return one evidence page ordered by SQLite rowid plus has_more flag."""
+
+        page_limit = max(1, limit)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT rowid, data_json FROM evidence WHERE rowid > ? "
+                    "ORDER BY rowid ASC LIMIT ?",
+                    (after_rowid, page_limit + 1),
+                ).fetchall()
+            finally:
+                conn.close()
+        has_more = len(rows) > page_limit
+        page = rows[:page_limit]
+        return [
+            (int(row["rowid"]), EvidenceRecord.model_validate_json(row["data_json"]))
+            for row in page
+        ], has_more
 
     def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
         with self._lock:

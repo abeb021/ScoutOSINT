@@ -72,6 +72,12 @@ class ForkRunRequest(ScoutModel):
     provider_profile: NonEmptyStr | None = None
 
 
+class MergeRunRequest(ScoutModel):
+    node_ids: list[NonEmptyStr] | None = None
+    edge_ids: list[NonEmptyStr] | None = None
+    conflict_policy: Literal["prefer_branch", "prefer_main", "fail"] = "prefer_branch"
+
+
 class EdgeDecisionRequest(ScoutModel):
     edge_id: NonEmptyStr
     decision: Literal["confirm", "reject", "needs_review"]

@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import html
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from ..attachment_sandbox import sanitize_filename
+from ..branch_ops import MergeConflictError
 from ..dossier import format_dossier_markdown
 from ..runtime.diagram import (
     LINK_CHART_SCHEMA,
@@ -23,8 +31,14 @@ from ..runtime.diagram import (
 )
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
-from ..store.case_store import StoreManager
-from ..store.models import ApprovalStatus
+from ..store.case_store import SCHEMA_VERSION, StoreManager
+from ..store.models import ApprovalStatus, RunStatus
+from ..streaming import (
+    DEFAULT_STREAM_TIMEOUT,
+    TERMINAL_EVENT_TYPES,
+    sse_event_stream,
+    validate_stream_params,
+)
 from ..team import ActorContext, Role, role_allows
 from ..tools.gateway import MCPServerConfig
 from .models import (
@@ -37,6 +51,7 @@ from .models import (
     ForkRunRequest,
     IdentityProposeRequest,
     MCPTestRequest,
+    MergeRunRequest,
     ProviderProfileSaveRequest,
     ProviderTestRequest,
     PruneRequest,
@@ -48,6 +63,7 @@ from .models import (
 )
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+_OPTIONAL_BODY: Any = Body(default=None)
 
 
 def _service_from_request(request: Request) -> ScoutService:
@@ -121,6 +137,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     async def _value_error(_: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
+    @app.exception_handler(MergeConflictError)
+    async def _merge_conflict(_: Request, exc: MergeConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "conflicts": exc.conflicts},
+        )
+
     @app.exception_handler(FileNotFoundError)
     async def _file_error(_: Request, exc: FileNotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
@@ -170,8 +193,31 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         app.mount("/static", StaticFiles(directory=WEB_STATIC_DIR), name="static")
 
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "scout-local-api", "version": "0.1.0"}
+    def health(request: Request) -> dict[str, Any]:
+        svc = current_service(request)
+        ready = svc.data_dir.is_dir() and os.access(svc.data_dir, os.W_OK)
+        return {
+            "status": "ok" if ready else "degraded",
+            "ready": ready,
+            "service": "scout-local-api",
+            "version": "0.1.0",
+            "schema_version": SCHEMA_VERSION,
+        }
+
+    @app.get("/api/search", dependencies=[Depends(require_token)])
+    def search(
+        request: Request,
+        q: str = "",
+        case_id: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return current_service(request).search(
+            query=q,
+            case_id=case_id,
+            limit=limit,
+            offset=offset,
+        )
 
     @app.get("/api/config", dependencies=[Depends(require_token)])
     def get_config(request: Request) -> dict[str, Any]:
@@ -386,8 +432,15 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     # ------------------------------------------------------------------- cases
 
     @app.get("/api/cases", dependencies=[Depends(require_token)])
-    def list_cases(request: Request) -> list[dict[str, Any]]:
-        return [case.model_dump(mode="json") for case in current_service(request).list_cases()]
+    def list_cases(
+        request: Request,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        service_obj = current_service(request)
+        if limit is None and cursor is None:
+            return [case.model_dump(mode="json") for case in service_obj.list_cases()]
+        return service_obj.list_cases_page(limit=limit, cursor=cursor)
 
     @app.post("/api/cases", dependencies=[Depends(require_analyst)])
     def create_case(body: CaseCreateRequest, request: Request) -> dict[str, Any]:
@@ -529,13 +582,87 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     def get_case_diagnostics(case_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).get_case_diagnostics(case_id)
 
+    @app.get(
+        "/api/cases/{case_id}/events/stream",
+        dependencies=[Depends(require_token)],
+    )
+    async def stream_case_events(
+        case_id: str,
+        request: Request,
+        after_seq: int = 0,
+        run_id: str | None = None,
+        timeout_seconds: float = DEFAULT_STREAM_TIMEOUT,
+    ) -> StreamingResponse:
+        service_obj = current_service(request)
+        store = service_obj.manager.get_store(case_id)
+        validate_stream_params(after_seq=after_seq, timeout_seconds=timeout_seconds)
+        if run_id is not None:
+            service_obj.get_run(case_id, run_id)
+
+        def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
+            return list(
+                store.list_events(after_seq=after, run_id=requested_run_id)
+            )
+
+        def terminal_check() -> bool:
+            if run_id is None:
+                return False
+            run = store.get_run(run_id)
+            if run is None or run.status not in {
+                RunStatus.COMPLETED,
+                RunStatus.FAILED,
+                RunStatus.CANCELLED,
+            }:
+                return False
+            return any(
+                event.type in TERMINAL_EVENT_TYPES
+                for event in store.list_events(run_id=run_id)
+            )
+
+        async def disconnected() -> bool:
+            return await request.is_disconnected()
+
+        generator = sse_event_stream(
+            fetch_events,
+            after_seq=after_seq,
+            run_id=run_id,
+            timeout_seconds=timeout_seconds,
+            terminal_check=terminal_check,
+            disconnected=disconnected,
+        )
+        return StreamingResponse(
+            generator,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @app.get("/api/cases/{case_id}/events", dependencies=[Depends(require_token)])
-    def get_case_events(case_id: str, request: Request, after_seq: int = 0) -> list[dict[str, Any]]:
-        return current_service(request).get_case_events(case_id, after_seq=after_seq)
+    def get_case_events(
+        case_id: str,
+        request: Request,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> Any:
+        return current_service(request).get_case_events(
+            case_id,
+            after_seq=after_seq,
+            limit=limit,
+        )
 
     @app.get("/api/cases/{case_id}/evidence", dependencies=[Depends(require_token)])
-    def list_evidence(case_id: str, request: Request) -> list[dict[str, Any]]:
-        return current_service(request).list_evidence_details(case_id)
+    def list_evidence(
+        case_id: str,
+        request: Request,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        service_obj = current_service(request)
+        if limit is None and cursor is None:
+            return service_obj.list_evidence_details(case_id)
+        return service_obj.list_evidence_details_page(case_id, limit=limit, cursor=cursor)
 
     @app.get(
         "/api/cases/{case_id}/evidence/{evidence_id}",
@@ -625,8 +752,16 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     # -------------------------------------------------------------------- runs
 
     @app.get("/api/cases/{case_id}/runs", dependencies=[Depends(require_token)])
-    def list_runs(case_id: str, request: Request) -> list[dict[str, Any]]:
-        return [run.model_dump(mode="json") for run in current_service(request).list_runs(case_id)]
+    def list_runs(
+        case_id: str,
+        request: Request,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        service_obj = current_service(request)
+        if limit is None and cursor is None:
+            return [run.model_dump(mode="json") for run in service_obj.list_runs(case_id)]
+        return service_obj.list_runs_page(case_id, limit=limit, cursor=cursor)
 
     @app.post("/api/cases/{case_id}/runs", dependencies=[Depends(require_analyst)])
     def create_run(case_id: str, body: RunCreateRequest, request: Request) -> dict[str, Any]:
@@ -657,8 +792,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         run_id: str,
         request: Request,
         after_seq: int = 0,
-    ) -> list[dict[str, Any]]:
-        return current_service(request).get_run_events(case_id, run_id, after_seq=after_seq)
+        limit: int | None = None,
+    ) -> Any:
+        return current_service(request).get_run_events(
+            case_id,
+            run_id,
+            after_seq=after_seq,
+            limit=limit,
+        )
 
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/pause",
@@ -726,9 +867,18 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         case_id: str,
         run_id: str,
         request: Request,
-        _: Annotated[ActorContext, Depends(require_analyst)],
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+        body: MergeRunRequest | None = _OPTIONAL_BODY,
     ) -> dict[str, Any]:
-        return current_service(request).merge_run(case_id, run_id)
+        payload = body or MergeRunRequest()
+        return current_service(request).merge_run(
+            case_id,
+            run_id,
+            node_ids=payload.node_ids,
+            edge_ids=payload.edge_ids,
+            conflict_policy=payload.conflict_policy,
+            operator=actor.id,
+        )
 
     @app.post(
         "/api/cases/{case_id}/runs/{run_id}/replay",
@@ -751,17 +901,27 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         case_id: str,
         request: Request,
         status: str | None = None,
-    ) -> list[dict[str, Any]]:
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
         approval_status: ApprovalStatus | None = None
         if status is not None:
             try:
                 approval_status = ApprovalStatus(status)
             except ValueError as exc:
                 raise ValueError(f"unknown approval status: {status}") from exc
-        return [
-            item.model_dump(mode="json")
-            for item in current_service(request).list_approvals(case_id, status=approval_status)
-        ]
+        service_obj = current_service(request)
+        if limit is None and cursor is None:
+            return [
+                item.model_dump(mode="json")
+                for item in service_obj.list_approvals(case_id, status=approval_status)
+            ]
+        return service_obj.list_approvals_page(
+            case_id,
+            status=approval_status,
+            limit=limit,
+            cursor=cursor,
+        )
 
     @app.post("/api/cases/{case_id}/approvals/{approval_id}")
     def resolve_approval(

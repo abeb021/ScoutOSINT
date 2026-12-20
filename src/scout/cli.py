@@ -267,6 +267,27 @@ def _cmd_cases(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_search(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        result = client.search(
+            args.query,
+            case_id=args.case_id,
+            limit=args.limit,
+            offset=args.offset,
+        )
+    if args.json:
+        _print_json(result)
+        return 0
+    scope = f" in case {result['case_id']}" if result.get("case_id") else ""
+    print(f"{result['total']} match(es) for {result['query']!r}{scope}")
+    for item in result["results"]:
+        seq = f" seq={item['seq']}" if "seq" in item else ""
+        print(f"[{item['kind']}] {item['id']}{seq} — {item['title']}")
+        if item.get("snippet"):
+            print(f"    {item['snippet']}")
+    return 0
+
+
 def _cmd_case_create(args: argparse.Namespace) -> int:
     with _client(args) as client:
         case = client.create_case(
@@ -480,6 +501,18 @@ def build_parser() -> argparse.ArgumentParser:
     cases = sub.add_parser("cases", help="List local cases via client SDK")
     _add_client_args(cases)
     cases.set_defaults(func=_cmd_cases)
+
+    search = sub.add_parser(
+        "search",
+        help="Full-text search across local cases, maps, evidence, and events",
+    )
+    _add_client_args(search)
+    search.add_argument("query")
+    search.add_argument("--case-id", default=None)
+    search.add_argument("--limit", type=int, default=30)
+    search.add_argument("--offset", type=int, default=0)
+    search.add_argument("--json", action="store_true")
+    search.set_defaults(func=_cmd_search)
 
     case_create = sub.add_parser("case-create", help="Create a case via client SDK")
     _add_client_args(case_create)
