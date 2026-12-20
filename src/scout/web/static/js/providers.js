@@ -111,10 +111,11 @@ const PROVIDER_PRESETS = [
   },
   {
     key: "opencode",
-    name: "OpenCode CLI",
+    name: "Local CLI bridge",
     tag: "cli",
-    description: "Local CLI agent",
+    description: "Local CLI command bridge (no API key; advanced)",
     needsKey: false,
+    menuHidden: true,
     showBaseUrlMain: false,
     models: ["opencode"],
     profile: {
@@ -1119,7 +1120,10 @@ function renderProvidersModal() {
   const selectedKind = (editing && editing.kind) || selectedPreset.profile.kind || "openai";
   const needsKey = Boolean(selectedPreset.needsKey) && selectedKind !== "opencode" && selectedKind !== "env";
   const showBaseMain = Boolean(selectedPreset.showBaseUrlMain) && selectedKind !== "opencode" && selectedKind !== "env";
-  const presetsHtml = PROVIDER_PRESETS.map((preset) => {
+  const visiblePresets = PROVIDER_PRESETS.filter(
+    (preset) => !preset.menuHidden || preset.key === selectedPreset.key
+  );
+  const presetsHtml = visiblePresets.map((preset) => {
     const isSelected = preset.key === selectedPreset.key;
     return `
       <button type="button" class="provider-pill ${isSelected ? "active is-active" : ""}" data-provider-preset="${esc(preset.key)}" aria-pressed="${isSelected ? "true" : "false"}">${esc(providerPresetChipLabel(preset))}</button>
