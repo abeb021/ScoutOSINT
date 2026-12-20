@@ -11,6 +11,7 @@ This package is deliberately local-first and containment-conscious:
 from __future__ import annotations
 
 from .fetch import USER_AGENT, WebFetcher, WebToolError
+from .passive import certificate_transparency, ip_exposure_profile, wayback_snapshots
 from .search import (
     brave_search,
     duckduckgo_search,
@@ -30,12 +31,15 @@ __all__ = [
     "WebFetcher",
     "WebToolError",
     "brave_search",
+    "certificate_transparency",
     "duckduckgo_search",
     "github_user_profile",
     "github_user_search",
+    "ip_exposure_profile",
     "multi_search",
     "serper_search",
     "tavily_search",
+    "wayback_snapshots",
     "wikidata_entity",
     "wikidata_search",
     "wikipedia_search",

@@ -39,6 +39,12 @@ from ..domain.research_map import (
 )
 from ..dossier import build_dossier
 from ..identity import IdentityMatcher, get_identity_matcher_from_env
+from ..knowledge import (
+    OsintSkill,
+    format_skill_markdown,
+)
+from ..knowledge import get_skill as get_osint_skill
+from ..knowledge import list_skills as list_osint_skills
 from ..mcp_config import (
     MCPConfigStore,
     mcp_templates,
@@ -102,6 +108,12 @@ def infer_playbook_name(selector: str, question: str = "") -> str:
     if any(marker in lowered for marker in company_markers):
         return "company_registry"
     return "person_username"
+
+
+def _skill_payload(skill: OsintSkill) -> dict[str, Any]:
+    payload = skill.model_dump(mode="json")
+    payload["pack"] = list_osint_skills()["pack"]
+    return payload
 
 
 class _ServiceGatewayProxy:
@@ -371,6 +383,20 @@ class ScoutService:
             "local_first": True,
             "telemetry": False,
         }
+
+    # ------------------------------------------------------------------- skills
+
+    def list_skills(self) -> dict[str, Any]:
+        return list_osint_skills()
+
+    def get_skill(self, skill_id: str, *, format: str = "json") -> dict[str, Any] | str:
+        skill = get_osint_skill(skill_id)
+        fmt = format.lower()
+        if fmt in {"markdown", "md"}:
+            return format_skill_markdown(skill)
+        if fmt != "json":
+            raise ValueError(f"unknown skill format: {format}")
+        return _skill_payload(skill)
 
     # ---------------------------------------------------------------- providers
 

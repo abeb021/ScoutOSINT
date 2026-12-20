@@ -1,8 +1,10 @@
 """Public-web OSINT stdio MCP server (newline-delimited JSON-RPC 2.0).
 
-Exposes bounded public page fetching plus keyless/keyed search providers:
-web_search, fetch_public_page, wikipedia_search, wikipedia_summary,
-wikidata_search, wikidata_entity, github_user_search, github_user_profile.
+Exposes bounded public page fetching plus keyless/keyed search providers and
+passive infrastructure helpers: web_search, fetch_public_page, wikipedia_search,
+wikipedia_summary, wikidata_search, wikidata_entity, github_user_search,
+github_user_profile, certificate_transparency, wayback_snapshots and
+ip_exposure_profile.
 """
 
 from __future__ import annotations
@@ -13,9 +15,12 @@ from typing import Any
 
 from ..web_tools import (
     WebFetcher,
+    certificate_transparency,
     github_user_profile,
     github_user_search,
+    ip_exposure_profile,
     multi_search,
+    wayback_snapshots,
     wikidata_entity,
     wikidata_search,
     wikipedia_search,
@@ -123,6 +128,50 @@ TOOLS: list[dict[str, Any]] = [
         "outputSchema": _OBJECT_OUTPUT_SCHEMA,
         "annotations": PASSIVE_NETWORK_ANNOTATIONS,
     },
+    {
+        "name": "certificate_transparency",
+        "description": (
+            "Query public Certificate Transparency logs via crt.sh for certificates "
+            "and subdomains associated with a domain (passive)."
+        ),
+        "inputSchema": _schema(
+            {
+                "domain": _STR,
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            ["domain"],
+        ),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "wayback_snapshots",
+        "description": (
+            "Query the Internet Archive Wayback CDX index for historical snapshots of "
+            "a public URL (passive)."
+        ),
+        "inputSchema": _schema(
+            {
+                "url": _STR,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                "from_date": {"type": "string", "pattern": "^[0-9]{8}$"},
+                "to_date": {"type": "string", "pattern": "^[0-9]{8}$"},
+            },
+            ["url"],
+        ),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
+    {
+        "name": "ip_exposure_profile",
+        "description": (
+            "Return passive exposure metadata for a public IP via Shodan InternetDB "
+            "(open ports, hostnames, CPEs, tags, vulns). Does not scan the host."
+        ),
+        "inputSchema": _schema({"ip": _STR}, ["ip"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
 ]
 
 
@@ -218,6 +267,28 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "github_user_profile":
             username = _required_string(arguments, "username")
             return _tool_result(github_user_profile(username))
+        if name == "certificate_transparency":
+            domain = _required_string(arguments, "domain")
+            max_results = int(arguments.get("max_results", 50))
+            return _tool_result(certificate_transparency(domain, max_results=max_results))
+        if name == "wayback_snapshots":
+            url = _required_string(arguments, "url")
+            limit = int(arguments.get("limit", 20))
+            return _tool_result(
+                wayback_snapshots(
+                    url,
+                    limit=limit,
+                    from_date=str(arguments["from_date"])
+                    if arguments.get("from_date") is not None
+                    else None,
+                    to_date=str(arguments["to_date"])
+                    if arguments.get("to_date") is not None
+                    else None,
+                )
+            )
+        if name == "ip_exposure_profile":
+            ip = _required_string(arguments, "ip")
+            return _tool_result(ip_exposure_profile(ip))
         return _error_result(f"unknown tool: {name}")
     except Exception as exc:
         provider_errors_raw: Any = getattr(exc, "provider_errors", [])

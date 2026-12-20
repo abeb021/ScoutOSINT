@@ -20,6 +20,19 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         assert "scout_create_case" in tools
         assert "scout_start_run" in tools
         assert "scout_get_report" in tools
+        assert "scout_list_skills" in tools
+        assert "scout_get_skill" in tools
+
+        skills = gateway.call_tool("scout.scout_list_skills", {})
+        assert isinstance(skills.parsed_json, dict)
+        assert skills.parsed_json["pack"]["license"] == "MIT"
+        assert any(item["id"] == "domain-infrastructure" for item in skills.parsed_json["skills"])
+        skill_md = gateway.call_tool(
+            "scout.scout_get_skill",
+            {"skill_id": "evidence-integrity", "format": "markdown"},
+        )
+        assert isinstance(skill_md.parsed_json, dict)
+        assert "# Evidence integrity" in skill_md.parsed_json["content"]
 
         empty = gateway.call_tool("scout.scout_list_cases", {})
         assert isinstance(empty.parsed_json, dict)

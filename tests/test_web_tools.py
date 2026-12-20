@@ -713,6 +713,9 @@ def test_mcp_server_initialize_list_and_tool_dispatch(
         "wikidata_entity",
         "github_user_search",
         "github_user_profile",
+        "certificate_transparency",
+        "wayback_snapshots",
+        "ip_exposure_profile",
     }
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"

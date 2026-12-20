@@ -111,6 +111,18 @@ class ScoutClient:
     def me(self) -> dict[str, Any]:
         return cast(dict[str, Any], self._request("GET", "/api/me"))
 
+    # ------------------------------------------------------------------ skills
+
+    def list_skills(self) -> dict[str, Any]:
+        return cast(dict[str, Any], self._request("GET", "/api/skills"))
+
+    def get_skill(self, skill_id: str, *, format: str = "json") -> Any:
+        return self._request(
+            "GET",
+            f"/api/skills/{skill_id}",
+            params={"format": format},
+        )
+
     # --------------------------------------------------------------------- MCP
 
     def mcp_config(self) -> dict[str, Any]:

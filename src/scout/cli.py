@@ -225,6 +225,24 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _cmd_skills(args: argparse.Namespace) -> int:
+    from .knowledge import format_skill_markdown, get_skill, list_skills
+
+    if args.skill_id:
+        try:
+            skill = get_skill(args.skill_id)
+        except KeyError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if args.format in {"markdown", "md"}:
+            print(format_skill_markdown(skill))
+        else:
+            _print_json(skill.model_dump(mode="json"))
+        return 0
+    _print_json(list_skills())
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     with _client(args) as client:
         config = client.config()
@@ -521,6 +539,16 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_args(diagnostics)
     diagnostics.add_argument("case_id", nargs="?")
     diagnostics.set_defaults(func=_cmd_diagnostics)
+
+    skills = sub.add_parser("skills", help="List or show built-in OSINT skills")
+    skills.add_argument("skill_id", nargs="?", default=None)
+    skills.add_argument(
+        "--format",
+        choices=["json", "markdown", "md"],
+        default="markdown",
+        help="Output format when showing a skill (default: markdown)",
+    )
+    skills.set_defaults(func=_cmd_skills)
 
     team = sub.add_parser("team", help="List local team members")
     _add_client_args(team)

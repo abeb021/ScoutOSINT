@@ -107,6 +107,29 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": READ_ANNOTATIONS,
     },
     {
+        "name": "scout_list_skills",
+        "description": (
+            "List built-in Scout OSINT methodology and playbook skills "
+            "(source verification, triangulation, analytic tradecraft, playbooks)."
+        ),
+        "inputSchema": _schema({}, []),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
+        "name": "scout_get_skill",
+        "description": (
+            "Get a built-in OSINT skill by id as structured JSON or analyst-readable Markdown."
+        ),
+        "inputSchema": _schema(
+            {
+                "skill_id": _STR,
+                "format": {"type": "string", "enum": ["json", "markdown"]},
+            },
+            ["skill_id"],
+        ),
+        "annotations": READ_ANNOTATIONS,
+    },
+    {
         "name": "scout_start_run",
         "description": "Start and run an investigation loop for a case.",
         "inputSchema": _schema(
@@ -288,6 +311,18 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             }
         elif name == "scout_list_playbooks":
             payload = {"playbooks": [pb.model_dump(mode="json") for pb in list_playbooks()]}
+        elif name == "scout_list_skills":
+            payload = service.list_skills()
+        elif name == "scout_get_skill":
+            skill_id = str(arguments["skill_id"])
+            fmt = str(arguments.get("format", "json")).lower()
+            if fmt in {"markdown", "md"}:
+                payload = {
+                    "format": "markdown",
+                    "content": service.get_skill(skill_id, format="markdown"),
+                }
+            else:
+                payload = {"skill": service.get_skill(skill_id, format="json")}
         elif name == "scout_start_run":
             case_id = str(arguments["case_id"])
             mode = AutonomyMode(str(arguments.get("mode", "restricted")))

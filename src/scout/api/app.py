@@ -237,6 +237,23 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return current_service(request).reload_gateway()
 
+    # ------------------------------------------------------------------ skills
+
+    @app.get("/api/skills", dependencies=[Depends(require_token)])
+    def list_skills(request: Request) -> dict[str, Any]:
+        return current_service(request).list_skills()
+
+    @app.get("/api/skills/{skill_id}", dependencies=[Depends(require_token)])
+    def get_skill(
+        skill_id: str,
+        request: Request,
+        format: str = "json",
+    ) -> Response:
+        payload = current_service(request).get_skill(skill_id, format=format)
+        if isinstance(payload, str):
+            return PlainTextResponse(payload, media_type="text/markdown; charset=utf-8")
+        return JSONResponse(content=payload)
+
     # --------------------------------------------------------------- providers
 
     @app.get("/api/providers", dependencies=[Depends(require_token)])

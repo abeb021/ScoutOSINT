@@ -43,14 +43,15 @@ def mcp_templates() -> list[MCPTemplate]:
     return [
         MCPTemplate(
             id="web-public-sources",
-            name="Public web sources (search, fetch, Wikipedia, Wikidata, GitHub)",
+            name="Public web + passive infrastructure sources",
             description=(
                 "Built-in public-web OSINT source server: web search across public "
                 "providers (DuckDuckGo/Wikipedia/Wikidata by default; optional "
                 "Tavily/Brave/Serper API keys), safe public page fetcher with SSRF "
-                "guards, Wikipedia/Wikidata lookups and GitHub public account/profile "
-                "search. No source data is bundled; queries happen live when a run "
-                "executes."
+                "guards, Wikipedia/Wikidata lookups, GitHub account/profile search, "
+                "certificate transparency (crt.sh), Wayback CDX history and passive "
+                "Shodan InternetDB IP exposure. No source data is bundled; queries "
+                "happen live when a run executes."
             ),
             category="web",
             config=MCPServerConfig(
@@ -82,6 +83,21 @@ def mcp_templates() -> list[MCPTemplate]:
                         rate_limit=RateLimit(max_calls=10, per_seconds=60),
                     ),
                     "github_user_profile": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "certificate_transparency": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "wayback_snapshots": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "ip_exposure_profile": ToolOverride(
                         tool_class="passive",
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
