@@ -98,3 +98,49 @@ def test_openai_compatible_retries_without_json_mode_and_normalizes_errors() -> 
     )
     with pytest.raises(ProviderError, match="HTTP 500"):
         error_provider.complete([{"role": "user", "content": "{}"}])
+
+
+def test_openai_compatible_opencode_go_headers_and_stable_session_header() -> None:
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append({"headers": dict(request.headers), "body": json.loads(request.content)})
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_go",
+                "model": "deepseek-v4.1-flash",
+                "choices": [
+                    {
+                        "message": {"content": '{"action":"finish","summary":"ok"}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        model="deepseek-v4.1-flash",
+        api_key="oc_sk_test",
+        client=client,
+    )
+    first = provider.complete([{"role": "user", "content": "{}"}], metadata={"case_id": "case_abc"})
+    second = provider.complete(
+        [{"role": "user", "content": "{}"}], metadata={"case_id": "case_abc"}
+    )
+    third = provider.complete(
+        [{"role": "user", "content": "{}"}], metadata={"case_id": "case_other"}
+    )
+    client.close()
+    assert first.content == second.content == third.content
+    assert len(captured) == 3
+    for entry in captured:
+        assert entry["headers"]["authorization"] == "Bearer oc_sk_test"
+        assert entry["headers"]["user-agent"] == "ScoutOSINT/0.2 (+local-research-harness)"
+    assert captured[0]["headers"]["x-opencode-session"] == "ses_case_abc"
+    assert captured[1]["headers"]["x-opencode-session"] == "ses_case_abc"
+    assert captured[2]["headers"]["x-opencode-session"] == "ses_case_other"
+    assert captured[0]["body"]["model"] == "deepseek-v4.1-flash"

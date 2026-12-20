@@ -237,9 +237,9 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return current_service(request).reload_gateway()
 
-    @app.get("/api/opencode/models", dependencies=[Depends(require_token)])
-    def list_opencode_models(request: Request) -> dict[str, Any]:
-        return current_service(request).list_opencode_models()
+    @app.get("/api/opencode/go/models", dependencies=[Depends(require_token)])
+    def list_opencode_go_models(request: Request) -> dict[str, Any]:
+        return current_service(request).list_opencode_go_models()
 
     # ------------------------------------------------------------------ skills
 

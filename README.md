@@ -45,7 +45,7 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
 - **LLM providers:** capability-aware adapter interface with:
   - OpenAI-compatible adapter (DeepSeek API, OpenRouter, Ollama, vLLM, etc. via env), including JSON Schema structured outputs with automatic fallback
   - Native Anthropic Messages API adapter with forced tool calling (`emit_planner_action`) for structured planner actions
-  - OpenCode / generic command provider bridge (configurable argv, `{prompt}` and `{model}` placeholders or stdin); OpenCode preset uses `opencode run --model {model} --format json {prompt}`, discovers models from `opencode models`, parses JSON events, and uses the locally signed-in OpenCode account (no extra API key stored in Scout)
+  - **OpenCode Go** OpenAI-compatible API preset (`https://opencode.ai/inference/go/openai/v1`, Console `oc_sk_...` API key, live Go model catalog), with automatic stable `x-opencode-session` per Scout case and explicit Scout `User-Agent` — the correct way to use OpenCode Go from non-OpenCode harnesses; see [`docs/opencode-go.md`](docs/opencode-go.md). A legacy OpenCode CLI command bridge remains supported in the backend for compatibility/tests but is hidden from the provider menu because invoking `opencode run` per turn creates a new OpenCode session each time.
   - Deterministic `web-local` fallback planner for no-key runs and `ScriptedProvider` for tests
   - **Connect Your AI** UI + `/api/providers` + SDK: add/edit/test/delete provider profiles (OpenAI-compatible, Anthropic, OpenCode, presets for DeepSeek/Ollama), write-only API keys stored locally in `provider_secrets.json` (0600) never returned by API/logs, env-var references, choose and persist default provider profile.
 
@@ -143,7 +143,8 @@ with ScoutClient() as client:
 | `SCOUT_LLM_PROVIDER` | `openai` (default/OpenAI-compatible), `anthropic`, or `opencode`. Unset with no base URL/model uses the deterministic local fallback planner (or `web-local` when public-web tools are configured). |
 | `SCOUT_LLM_BASE_URL` / `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` | OpenAI-compatible provider configuration (e.g. `https://api.deepseek.com/v1`, `deepseek-chat`). Keys can also come from `DEEPSEEK_API_KEY`/`OPENAI_API_KEY`. |
 | `SCOUT_ANTHROPIC_BASE_URL` / `SCOUT_ANTHROPIC_MAX_TOKENS` | Anthropic adapter overrides (uses `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` or `ANTHROPIC_API_KEY`). |
-| `SCOUT_OPENCODE_COMMAND` | Command argv for OpenCode bridge (default `opencode run --model {model} --format json {prompt}`; `{prompt}`/`{model}` substituted as argv elements, else prompt passed on stdin). |
+| `OPENCODE_API_KEY` | OpenCode Console API key (`oc_sk_...`) used as env fallback by the **OpenCode Go** provider profile. |
+| `SCOUT_OPENCODE_COMMAND` | Legacy OpenCode CLI bridge command (default `opencode run --model {model} --format json {prompt}`; `{prompt}`/`{model}` substituted as argv elements, else prompt passed on stdin). Prefer OpenCode Go API preset. |
 | `SCOUT_LLM_TIMEOUT` | Provider request timeout seconds. |
 | `SCOUT_LLM_INPUT_COST_PER_1M` / `SCOUT_LLM_OUTPUT_COST_PER_1M` | Optional rates for usage cost accounting. |
 | `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in local MCP server configuration; add public-web/DNS servers via the MCP manager or `scout connect`. |
@@ -201,7 +202,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 273 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 275 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 

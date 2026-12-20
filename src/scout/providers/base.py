@@ -10,6 +10,8 @@ from pydantic import Field, JsonValue
 
 from ..domain.base import NonEmptyStr, ScoutModel
 
+SCOUT_PROVIDER_USER_AGENT = "ScoutOSINT/0.2 (+local-research-harness)"
+
 
 class ProviderError(RuntimeError):
     """Normalized provider failure."""

@@ -254,3 +254,46 @@ def test_list_opencode_cli_models_and_legacy_command_upgrade(
         "json",
         "{prompt}",
     ]
+
+
+def test_opencode_go_model_listing_uses_go_models_endpoint() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1214"},
+                    {"id": "glm-5.3", "name": "GLM-5.3"},
+                ],
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    result = fetch_provider_models(
+        profile_id="opencode-go",
+        provider_label="OpenCode Go",
+        kind="openai",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        api_key="oc_sk_test",
+        client=client,
+    )
+    client.close()
+    assert seen == ["https://opencode.ai/inference/go/v1/models"]
+    assert result["models"] == [
+        {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1214"},
+        {"id": "glm-5.3", "name": "GLM-5.3"},
+    ]
+    profile = ProviderProfile(
+        id="opencode-go",
+        label="OpenCode Go",
+        kind="openai",
+        model="deepseek-v4.1-flash",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+    )
+    from scout.providers.profiles import provider_label_for_profile
+
+    assert provider_label_for_profile(profile) == "OpenCode Go"

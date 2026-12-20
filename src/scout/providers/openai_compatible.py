@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from typing import Any
 
 import httpx
 
 from .base import (
+    SCOUT_PROVIDER_USER_AGENT,
     LLMProvider,
     LLMResponse,
     ProviderCapabilities,
@@ -76,6 +78,23 @@ class OpenAICompatibleProvider(LLMProvider):
             output_cost_per_million=float(os.environ.get("SCOUT_LLM_OUTPUT_COST_PER_1M", "0")),
         )
 
+    @staticmethod
+    def _opencode_session_id(metadata: dict[str, Any] | None) -> str:
+        if not isinstance(metadata, dict):
+            return ""
+        raw = str(
+            metadata.get("opencode_session")
+            or metadata.get("case_id")
+            or metadata.get("run_id")
+            or ""
+        ).strip()
+        if not raw:
+            return ""
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")[:120]
+        if not safe:
+            return ""
+        return safe if safe.startswith("ses_") else f"ses_{safe}"
+
     def complete(
         self,
         messages: list[dict[str, str]],
@@ -84,9 +103,16 @@ class OpenAICompatibleProvider(LLMProvider):
         response_schema: dict[str, Any] | None = None,
     ) -> LLMResponse:
         endpoint = f"{self.base_url}/chat/completions"
-        headers: dict[str, str] = {"Content-Type": "application/json"}
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "User-Agent": SCOUT_PROVIDER_USER_AGENT,
+        }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if "opencode.ai/inference/" in self.base_url.lower():
+            session_id = self._opencode_session_id(metadata)
+            if session_id:
+                headers["x-opencode-session"] = session_id
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,

@@ -89,6 +89,27 @@ const PROVIDER_PRESETS = [
     },
   },
   {
+    key: "opencode-go",
+    name: "OpenCode Go",
+    tag: "api",
+    description: "OpenCode Go subscription API key",
+    needsKey: true,
+    showBaseUrlMain: false,
+    models: ["deepseek-v4.1-flash", "glm-5.3", "gpt-5.6-luna", "kimi-k3"],
+    profile: {
+      id: "opencode-go",
+      label: "OpenCode Go",
+      kind: "openai",
+      model: "deepseek-v4.1-flash",
+      base_url: "https://opencode.ai/inference/go/openai/v1",
+      api_key_env: "OPENCODE_API_KEY",
+      timeout: 120,
+      json_mode: true,
+      input_cost_per_million: 0,
+      output_cost_per_million: 0,
+    },
+  },
+  {
     key: "ollama",
     name: "Ollama (local)",
     tag: "local",
@@ -111,10 +132,11 @@ const PROVIDER_PRESETS = [
   },
   {
     key: "opencode",
-    name: "OpenCode",
+    name: "OpenCode CLI (legacy)",
     tag: "cli",
-    description: "Local OpenCode CLI using your OpenCode account",
+    description: "Deprecated local CLI bridge — creates an OpenCode session per call",
     needsKey: false,
+    menuHidden: true,
     showBaseUrlMain: false,
     models: ["opencode/deepseek-v4.1-flash-free"],
     profile: {
@@ -209,7 +231,7 @@ let _openCodeCatalog = null;
 async function loadOpenCodeCatalog() {
   if (Array.isArray(_openCodeCatalog)) return _openCodeCatalog;
   try {
-    const payload = await api("/api/opencode/models");
+    const payload = await api("/api/opencode/go/models");
     _openCodeCatalog = Array.isArray(payload?.models) ? payload.models : [];
   } catch (_) {
     _openCodeCatalog = [];
@@ -221,28 +243,37 @@ function applyOpenCodeCatalogOptions(models) {
   const select = document.getElementById("provider-model");
   if (!select) return;
   const custom = document.getElementById("provider-model-custom");
-  const unique = [];
+  const entries = [];
+  const seen = new Set();
   for (const item of Array.isArray(models) ? models : []) {
-    const raw = typeof item === "string" ? item : (item && (item.id || item.model)) || "";
-    const id = String(raw || "").trim();
-    if (id && !unique.includes(id)) unique.push(id);
+    const id = String(typeof item === "string" ? item : (item && (item.id || item.model)) || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = String((item && typeof item === "object" && item.name) || id).trim();
+    entries.push({ id, name });
   }
-  if (!unique.length) return;
+  if (!entries.length) return;
+  const ids = entries.map((entry) => entry.id);
   const customValue = custom ? String(custom.value || "").trim() : "";
   const current = select.value === CUSTOM_MODEL_VALUE
     ? customValue
     : String(select.value || "").trim();
   select.innerHTML = [
-    ...unique.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`),
+    ...entries.map((entry) => {
+      const label = entry.name && entry.name.toLowerCase() !== entry.id.toLowerCase()
+        ? `${entry.name} (${entry.id})`
+        : entry.id;
+      return `<option value="${esc(entry.id)}">${esc(label)}</option>`;
+    }),
     `<option value="${CUSTOM_MODEL_VALUE}">Custom model…</option>`,
   ].join("");
-  if (current && unique.includes(current)) {
+  if (current && ids.includes(current)) {
     select.value = current;
     if (custom) custom.value = "";
   } else if (customValue) {
     select.value = CUSTOM_MODEL_VALUE;
   } else {
-    select.value = unique[0];
+    select.value = entries[0].id;
     if (custom) custom.value = "";
   }
   syncProviderFormState();
@@ -258,6 +289,7 @@ function presetKeyForProfile(profile) {
   if (kind === "anthropic") return "anthropic";
   if (kind === "openai" || kind === "env") {
     const base = String(profile.base_url || "").toLowerCase();
+    if (base.includes("opencode.ai/inference/go")) return "opencode-go";
     if (base.includes("openrouter.ai")) return "openrouter";
     if (base.includes("api.deepseek.com")) return "deepseek";
     if (base.includes("11434") || base.includes("localhost") || base.includes("127.0.0.1")) return "ollama";
@@ -359,6 +391,8 @@ function humanizeProviderName(name) {
 function providerLabelFromBaseUrl(baseUrl) {
   const raw = String(baseUrl || "").trim().toLowerCase();
   if (!raw) return "";
+  if (raw.includes("opencode.ai/inference/go")) return "OpenCode Go";
+  if (raw.includes("opencode.ai")) return "OpenCode";
   if (raw.includes("deepseek.com")) return "DeepSeek";
   if (raw.includes("openrouter.ai")) return "OpenRouter";
   if (raw.includes("api.openai.com")) return "OpenAI";
@@ -852,9 +886,10 @@ function syncProviderFormState() {
   const apiKeyInput = document.getElementById("provider-api-key");
   const apiKeyHint = document.getElementById("provider-api-key-hint");
   if (apiKeyInput) {
+    const keyPlaceholder = preset.key === "opencode-go" ? "oc_sk_…" : "sk-…";
     apiKeyInput.placeholder = editing && editing.api_key_set
       ? "Stored locally — leave blank to keep"
-      : "sk-…";
+      : keyPlaceholder;
   }
   if (apiKeyHint) {
     apiKeyHint.textContent = editing && editing.api_key_set
@@ -1137,8 +1172,9 @@ function providerPresetChipLabel(preset) {
     anthropic: "Anthropic",
     deepseek: "DeepSeek",
     openrouter: "OpenRouter",
+    "opencode-go": "OpenCode Go",
     ollama: "Ollama",
-    opencode: "OpenCode",
+    opencode: "OpenCode CLI",
     custom: "Custom endpoint",
   };
   return labels[preset?.key] || preset?.name || "";
@@ -1188,7 +1224,7 @@ function renderProvidersModal() {
       </div>
     `
     : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
-      ? "Uses local OpenCode CLI — sign in with opencode auth login; no API key needed in Scout."
+      ? "Legacy local CLI bridge — for OpenCode Go, use the OpenCode Go API-key preset instead."
       : selectedKind === "env"
         ? "Uses environment variables."
         : "Local endpoint — no key needed."}</p>`;
@@ -1273,11 +1309,10 @@ function renderProvidersModal() {
   `;
   fillProviderForm(editing || selectedPreset.profile);
   renderProviderTestResult();
-  if (selectedKind === "opencode") {
+  if (selectedPreset.key === "opencode-go") {
     void loadOpenCodeCatalog().then((models) => {
       if (state.modalMode !== "providers") return;
-      const kindInput = document.getElementById("provider-kind");
-      if (!kindInput || kindInput.value !== "opencode") return;
+      if (providerSelectedPreset().key !== "opencode-go") return;
       applyOpenCodeCatalogOptions(models);
     });
   }

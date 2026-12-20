@@ -90,9 +90,10 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert "provider-preset-pills" in providers_js
         assert "provider-simple-list" in providers_js
         assert "visiblePresets" in providers_js
-        assert 'name: "OpenCode"' in providers_js
         assert "loadOpenCodeCatalog" in providers_js
-        assert "/api/opencode/models" in providers_js
+        assert "/api/opencode/go/models" in providers_js
+        assert 'name: "OpenCode Go"' in providers_js
+        assert "https://opencode.ai/inference/go/openai/v1" in providers_js
         assert "opencode run --model {model} --format json {prompt}" in providers_js
         chat_js = client.get("/static/js/chat.js").text
         assert "selectedRunModelOptions" in chat_js

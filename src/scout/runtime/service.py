@@ -59,7 +59,7 @@ from ..providers.factory import provider_from_env
 from ..providers.profiles import (
     ProviderConfigStore,
     ProviderProfile,
-    list_opencode_cli_models,
+    fetch_provider_models,
     provider_label_from_provider,
 )
 from ..store.case_store import SCHEMA_VERSION, StoreManager
@@ -401,16 +401,23 @@ class ScoutService:
 
     # ---------------------------------------------------------------- providers
 
-    def list_opencode_models(self) -> dict[str, Any]:
-        models = list_opencode_cli_models()
-        error = None if models else "OpenCode CLI unavailable or returned no models"
+    def list_opencode_go_models(self) -> dict[str, Any]:
+        result = fetch_provider_models(
+            profile_id="opencode-go",
+            provider_label="OpenCode Go",
+            kind="openai",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            api_key="",
+        )
+        raw_models = result.get("models")
+        models: list[Any] = raw_models if isinstance(raw_models, list) else []
         self.diagnostics.log(
             "info" if models else "warning",
-            "opencode_models_listed",
+            "opencode_go_models_listed",
             count=len(models),
-            error=error,
+            error=result.get("error"),
         )
-        return {"source": "opencode-cli", "models": models, "error": error}
+        return result
 
     def list_provider_profiles(self) -> dict[str, Any]:
         return {

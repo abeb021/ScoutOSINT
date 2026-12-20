@@ -17,7 +17,7 @@ from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from .anthropic import AnthropicProvider
-from .base import LLMProvider, ProviderError
+from .base import SCOUT_PROVIDER_USER_AGENT, LLMProvider, ProviderError
 from .command import OpenCodeProvider
 from .demo import DemoProvider
 from .factory import provider_from_env
@@ -101,6 +101,8 @@ def _env_api_key(api_key_env: str | None) -> str:
 
 
 _HOST_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("opencode.ai/inference/go", "OpenCode Go"),
+    ("opencode.ai", "OpenCode"),
     ("api.deepseek.com", "DeepSeek"),
     ("deepseek.com", "DeepSeek"),
     ("api.openai.com", "OpenAI"),
@@ -185,6 +187,11 @@ def provider_label_for_profile(
 
 def _models_endpoint(kind: str, base_url: str) -> str:
     base = base_url.strip().rstrip("/")
+    lowered = base.lower()
+    if "opencode.ai/inference/go" in lowered:
+        return "https://opencode.ai/inference/go/v1/models"
+    if "opencode.ai/inference" in lowered:
+        return "https://opencode.ai/inference/v1/models"
     if kind == "anthropic":
         if base.endswith("/v1"):
             return f"{base}/models"
@@ -254,7 +261,10 @@ def fetch_provider_models(
         raw_base = f"https://{raw_base}"
     url = _models_endpoint(kind, raw_base)
     key = (api_key or "").strip()
-    headers: dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": SCOUT_PROVIDER_USER_AGENT,
+    }
     if kind == "anthropic":
         headers["anthropic-version"] = "2023-06-01"
         if key:

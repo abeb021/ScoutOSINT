@@ -343,33 +343,48 @@ def test_provider_api_run_uses_selected_profile_and_model_override(tmp_path: Pat
         assert config_profiles["local-finish"]["provider_label"] == "OpenCode"
 
 
-def test_opencode_models_api_uses_cli_catalog(
+def test_opencode_go_models_api_fetches_public_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with make_client(tmp_path) as (client, _service):
-        monkeypatch.setattr(
-            "scout.runtime.service.list_opencode_cli_models",
-            lambda: [
-                {"id": "opencode/deepseek-v4.1-flash-free", "name": "DeepSeek Flash Free"},
-                {"id": "opencode-go/deepseek-v4-pro", "name": "DeepSeek V4 Pro"},
-            ],
-        )
-        response = client.get("/api/opencode/models", headers=HEADERS)
+        captured: dict[str, Any] = {}
+
+        def fake_fetch(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {
+                "profile_id": "opencode-go",
+                "provider_label": "OpenCode Go",
+                "models": [
+                    {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1214"},
+                    {"id": "glm-5.3", "name": "GLM-5.3"},
+                ],
+                "source": "remote",
+                "error": None,
+            }
+
+        monkeypatch.setattr("scout.runtime.service.fetch_provider_models", fake_fetch)
+        response = client.get("/api/opencode/go/models", headers=HEADERS)
         assert response.status_code == 200
         body = response.json()
-        assert body["source"] == "opencode-cli"
-        assert body["error"] is None
-        assert [item["id"] for item in body["models"]] == [
-            "opencode/deepseek-v4.1-flash-free",
-            "opencode-go/deepseek-v4-pro",
-        ]
-        assert client.get("/api/opencode/models").status_code == 401
+        assert body["provider_label"] == "OpenCode Go"
+        assert [item["id"] for item in body["models"]] == ["deepseek-v4.1-flash", "glm-5.3"]
+        assert captured["base_url"] == "https://opencode.ai/inference/go/openai/v1"
+        assert client.get("/api/opencode/go/models").status_code == 401
 
-        monkeypatch.setattr("scout.runtime.service.list_opencode_cli_models", lambda: [])
-        missing = client.get("/api/opencode/models", headers=HEADERS)
-        assert missing.status_code == 200
-        assert missing.json()["models"] == []
-        assert missing.json()["error"]
+        monkeypatch.setattr(
+            "scout.runtime.service.fetch_provider_models",
+            lambda **kwargs: {
+                "profile_id": "opencode-go",
+                "provider_label": "OpenCode Go",
+                "models": [],
+                "source": "remote",
+                "error": "HTTP 503",
+            },
+        )
+        failed = client.get("/api/opencode/go/models", headers=HEADERS)
+        assert failed.status_code == 200
+        assert failed.json()["models"] == []
+        assert failed.json()["error"] == "HTTP 503"
 
 
 def test_provider_api_role_enforcement(tmp_path: Path) -> None:

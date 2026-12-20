@@ -197,12 +197,13 @@ class RunEngine:
                     if schema is not None:
                         response = self.provider.complete(
                             request_messages,
-                            metadata={"run_id": run.id},
+                            metadata={"run_id": run.id, "case_id": self.case.id},
                             response_schema=schema,
                         )
                     else:
                         response = self.provider.complete(
-                            request_messages, metadata={"run_id": run.id}
+                            request_messages,
+                            metadata={"run_id": run.id, "case_id": self.case.id},
                         )
                     turn_elapsed = (time.monotonic() - turn_started) * 1000.0
                     steps += 1
@@ -1525,10 +1526,14 @@ class RunEngine:
             )
             if schema is not None:
                 response = self.provider.complete(
-                    messages, metadata={"run_id": run.id}, response_schema=schema
+                    messages,
+                    metadata={"run_id": run.id, "case_id": self.case.id},
+                    response_schema=schema,
                 )
             else:
-                response = self.provider.complete(messages, metadata={"run_id": run.id})
+                response = self.provider.complete(
+                    messages, metadata={"run_id": run.id, "case_id": self.case.id}
+                )
             action = parse_action(response.content)
             validate_action(action)
             self.store.append_event(
