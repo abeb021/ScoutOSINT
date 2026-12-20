@@ -21,6 +21,7 @@ from ..domain.research_map import (
     EntityNode,
     EntityType,
     EvidenceNode,
+    FindingConfidence,
     FindingNode,
     FindingStatus,
     GapNode,
@@ -690,6 +691,27 @@ class RunEngine:
         raw_ids = action.get("evidence_ids")
         evidence_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
         rationale = str(action.get("rationale") or "")
+        confidence: FindingConfidence | None = None
+        raw_confidence = action.get("confidence")
+        if raw_confidence is not None and str(raw_confidence).strip():
+            normalized_confidence = str(raw_confidence).strip().lower()
+            try:
+                confidence = FindingConfidence(normalized_confidence)
+            except ValueError:
+                observations.append(
+                    {
+                        "tool_id": "internal.propose_finding",
+                        "tool_name": "propose_finding",
+                        "evidence_id": None,
+                        "result_text": (
+                            f"Unsupported finding confidence: {normalized_confidence}. "
+                            "Expected one of: confirmed, probable, unverified, "
+                            "inferred, speculative."
+                        ),
+                        "status": "error",
+                    }
+                )
+                return
         verification_error = self._verify_finding_evidence(evidence_ids, run)
         semantic: ClaimVerification | None = None
         if not claim:
@@ -751,6 +773,7 @@ class RunEngine:
             claim=claim,
             evidence_ids=evidence_ids,
             status=status,
+            confidence=confidence,
         )
         self.store.append_event(
             EventType.NODE_ADDED,
@@ -766,6 +789,7 @@ class RunEngine:
                 "claim": claim,
                 "evidence_ids": cast(JsonValue, evidence_ids),
                 "status": status.value,
+                "confidence": confidence.value if confidence is not None else None,
                 "rationale": rationale,
                 "semantic_supported": semantic.supported if semantic is not None else None,
                 "semantic_score": semantic.score if semantic is not None else None,
@@ -802,7 +826,10 @@ class RunEngine:
                 "tool_id": "internal.propose_finding",
                 "tool_name": "propose_finding",
                 "evidence_id": None,
-                "result_text": f"Finding {finding.id} recorded with status {status.value}",
+                "result_text": (
+                    f"Finding {finding.id} recorded with status {status.value}"
+                    + (f" and confidence {confidence.value}" if confidence is not None else "")
+                ),
                 "status": "ok",
             }
         )

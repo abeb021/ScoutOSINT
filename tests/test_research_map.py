@@ -9,6 +9,7 @@ from scout.domain.research_map import (
     EntityNode,
     EntityType,
     EvidenceNode,
+    FindingConfidence,
     FindingNode,
     HypothesisNode,
     QuestionNode,
@@ -126,6 +127,37 @@ def test_valid_research_map_round_trips_through_json() -> None:
         "evidence",
         "finding",
     }
+
+
+def test_finding_confidence_optional_vocabulary_and_round_trip() -> None:
+    default_finding = finding_node()
+    assert default_finding.confidence is None
+
+    legacy_payload = finding_node().model_dump(mode="json")
+    legacy_payload.pop("confidence", None)
+    legacy = FindingNode.model_validate(legacy_payload)
+    assert legacy.confidence is None
+
+    assert [item.value for item in FindingConfidence] == [
+        "confirmed",
+        "probable",
+        "unverified",
+        "inferred",
+        "speculative",
+    ]
+    finding = FindingNode(
+        id="fnd_conf",
+        case_id="case_1",
+        created_by=Actor.AGENT,
+        kind="finding",
+        claim="Handle @demo maps to account A",
+        evidence_ids=["evi_1"],
+        confidence=FindingConfidence.PROBABLE,
+    )
+    restored = FindingNode.model_validate_json(finding.model_dump_json())
+    assert restored.confidence is FindingConfidence.PROBABLE
+    with pytest.raises(ValidationError):
+        FindingNode.model_validate({**legacy_payload, "confidence": "certain"})
 
 
 def test_finding_requires_at_least_one_evidence_id() -> None:

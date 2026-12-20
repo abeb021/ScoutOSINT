@@ -6,6 +6,7 @@ import html
 from typing import Any
 
 from ..domain.base import new_id, utc_now
+from ..domain.events import EventEnvelope, EventType
 from ..domain.evidence import EvidenceRecord
 from ..domain.research_map import (
     ContradictionNode,
@@ -14,9 +15,13 @@ from ..domain.research_map import (
     FindingNode,
     FindingStatus,
     GapNode,
+    GapStatus,
     HypothesisNode,
+    HypothesisStatus,
     LeadNode,
     QuestionNode,
+    ResearchMap,
+    SameAsStatus,
 )
 from ..store.case_store import CaseStore
 from .pdf import render_text_pdf
@@ -59,6 +64,7 @@ class ReportBuilder:
                 "id": node.id,
                 "claim": node.claim,
                 "status": node.status.value,
+                "confidence": node.confidence.value if node.confidence is not None else None,
                 "analyst_note": node.analyst_note,
                 "evidence": evidence_items,
             }
@@ -138,6 +144,7 @@ class ReportBuilder:
             if self.store.blobs.exists(record.blob_ref)
         ]
         runs = [run.model_dump(mode="json") for run in self.store.list_runs()]
+        events = self.store.list_events()
         event_log = [
             {
                 "seq": event.seq,
@@ -146,9 +153,18 @@ class ReportBuilder:
                 "timestamp": event.timestamp.isoformat(),
                 "run_id": event.run_id,
             }
-            for event in self.store.list_events()
+            for event in events
         ]
-        self.store.verify_event_chain()
+        methodology = self._build_methodology(
+            runs=runs,
+            events=events,
+            evidence_count=len(source_appendix),
+        )
+        limitations = self._build_limitations(
+            research_map=research_map,
+            events=events,
+        )
+        event_chain_valid = self.store.verify_event_chain()
         return {
             "id": report_id or new_id("report"),
             "case": case.model_dump(mode="json"),
@@ -180,7 +196,102 @@ class ReportBuilder:
             "runs": runs,
             "event_log": event_log,
             "excluded_findings": excluded,
-            "event_chain_valid": self.store.verify_event_chain(),
+            "methodology": methodology,
+            "limitations": limitations,
+            "event_chain_valid": event_chain_valid,
+        }
+
+    @staticmethod
+    def _build_methodology(
+        *,
+        runs: list[dict[str, Any]],
+        events: list[EventEnvelope],
+        evidence_count: int,
+    ) -> dict[str, Any]:
+        playbooks = sorted({str(run.get("playbook")) for run in runs if run.get("playbook")})
+        autonomy_modes = sorted({str(run.get("mode")) for run in runs if run.get("mode")})
+        executed = 0
+        succeeded = 0
+        failed = 0
+        denied = 0
+        tools_used: set[str] = set()
+        for event in events:
+            if event.type is EventType.TOOL_CALL_EXECUTED:
+                executed += 1
+                status = str(event.payload.get("status") or "").strip().lower()
+                tool_name = str(
+                    event.payload.get("tool_name") or event.payload.get("tool_id") or ""
+                ).strip()
+                if status == "ok":
+                    succeeded += 1
+                    if tool_name:
+                        tools_used.add(tool_name)
+                elif status == "error":
+                    failed += 1
+            elif event.type is EventType.TOOL_CALL_DENIED:
+                denied += 1
+        return {
+            "runs": len(runs),
+            "playbooks": playbooks,
+            "autonomy_modes": autonomy_modes,
+            "tools_used": sorted(tools_used),
+            "tool_calls": {
+                "executed": executed,
+                "succeeded": succeeded,
+                "failed": failed,
+                "denied": denied,
+            },
+            "evidence_items": evidence_count,
+        }
+
+    @staticmethod
+    def _build_limitations(
+        *,
+        research_map: ResearchMap,
+        events: list[EventEnvelope],
+    ) -> dict[str, Any]:
+        open_gaps = [
+            {"id": node.id, "question": node.question, "reason": node.reason}
+            for node in research_map.nodes
+            if isinstance(node, GapNode) and node.status is GapStatus.OPEN
+        ]
+        open_hypotheses = [
+            {"id": node.id, "statement": node.statement}
+            for node in research_map.nodes
+            if isinstance(node, HypothesisNode) and node.status is HypothesisStatus.OPEN
+        ]
+        failed_tool_calls: list[dict[str, str]] = []
+        for event in events:
+            if event.type is not EventType.TOOL_CALL_EXECUTED:
+                continue
+            if str(event.payload.get("status") or "").strip().lower() != "error":
+                continue
+            tool_id = str(event.payload.get("tool_id") or "").strip()
+            failed_tool_calls.append(
+                {
+                    "tool_call_id": str(event.payload.get("tool_call_id") or "").strip(),
+                    "tool_id": tool_id,
+                    "tool_name": str(event.payload.get("tool_name") or tool_id).strip(),
+                    "error": str(event.payload.get("error") or "").strip(),
+                }
+            )
+        pending_identity_candidates = [
+            {
+                "id": edge.id,
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "status": edge.same_as_status.value if edge.same_as_status else None,
+                "note": edge.note,
+            }
+            for edge in research_map.edges
+            if edge.kind is EdgeKind.SAME_AS
+            and edge.same_as_status in {None, SameAsStatus.CANDIDATE}
+        ]
+        return {
+            "open_gaps": open_gaps,
+            "open_hypotheses": open_hypotheses,
+            "failed_tool_calls": failed_tool_calls,
+            "pending_identity_candidates": pending_identity_candidates,
         }
 
     @staticmethod
@@ -215,14 +326,46 @@ class ReportBuilder:
             f"- **Generated:** {report['generated_at']}",
             f"- **Event chain valid:** {report['event_chain_valid']}",
             "",
-            "## Confirmed findings",
-            "",
         ]
+        methodology = report.get("methodology") or {}
+        if methodology:
+            lines += ["## Methodology", ""]
+            run_summary = f"- Runs: {methodology.get('runs', 0)}"
+            playbooks = methodology.get("playbooks") or []
+            if playbooks:
+                run_summary += " — playbooks: " + ", ".join(str(item) for item in playbooks)
+            autonomy_modes = methodology.get("autonomy_modes") or []
+            if autonomy_modes:
+                run_summary += " — autonomy modes: " + ", ".join(
+                    str(item) for item in autonomy_modes
+                )
+            lines.append(run_summary)
+            tools_used = methodology.get("tools_used") or []
+            lines.append(
+                "- Tools used: "
+                + (
+                    ", ".join(f"`{tool}`" for tool in tools_used)
+                    if tools_used
+                    else "_none recorded_"
+                )
+            )
+            tool_calls = methodology.get("tool_calls") or {}
+            lines.append(
+                f"- Tool calls: {tool_calls.get('executed', 0)} executed "
+                f"({tool_calls.get('succeeded', 0)} succeeded, "
+                f"{tool_calls.get('failed', 0)} failed), "
+                f"{tool_calls.get('denied', 0)} denied"
+            )
+            lines.append(f"- Retained evidence items: {methodology.get('evidence_items', 0)}")
+            lines.append("")
+        lines += ["## Confirmed findings", ""]
         if not report["confirmed_findings"]:
             lines.append("_No confirmed findings._")
         for finding in report["confirmed_findings"]:
             lines.append(f"### {finding['claim']}")
             lines.append(f"- Finding ID: `{finding['id']}`")
+            if finding.get("confidence"):
+                lines.append(f"- Confidence: {finding['confidence']}")
             for ev in finding["evidence"]:
                 lines.append(
                     f"- Evidence `{ev['id']}`: {ev['source_url']} "
@@ -235,7 +378,10 @@ class ReportBuilder:
         if not report["findings_needing_review"]:
             lines.append("_None._")
         for finding in report["findings_needing_review"]:
-            lines.append(f"- **{finding['claim']}** (`{finding['id']}`) — {finding['status']}")
+            line = f"- **{finding['claim']}** (`{finding['id']}`) — {finding['status']}"
+            if finding.get("confidence"):
+                line += f" — confidence: {finding['confidence']}"
+            lines.append(line)
         lines.append("")
 
         if report["gaps"]:
@@ -279,6 +425,54 @@ class ReportBuilder:
                     f"({edge['status']}) — {edge.get('note') or 'no note'}"
                 )
             lines.append("")
+
+        limitations = report.get("limitations") or {}
+        lines += ["## Limitations and open questions", ""]
+        limitation_lines: list[str] = []
+        open_gaps = limitations.get("open_gaps") or []
+        for gap in open_gaps[:10]:
+            limitation_lines.append(
+                f"- Open gap: {gap.get('question', '')} — {gap.get('reason', '')}"
+            )
+        if len(open_gaps) > 10:
+            limitation_lines.append(f"- _{len(open_gaps) - 10} more open gap(s) in JSON._")
+        open_hypotheses = limitations.get("open_hypotheses") or []
+        for hypothesis in open_hypotheses[:10]:
+            limitation_lines.append(f"- Open hypothesis: {hypothesis.get('statement', '')}")
+        if len(open_hypotheses) > 10:
+            limitation_lines.append(
+                f"- _{len(open_hypotheses) - 10} more open hypothesis(es) in JSON._"
+            )
+        failed_calls = limitations.get("failed_tool_calls") or []
+        for failed in failed_calls[:10]:
+            tool = failed.get("tool_name") or failed.get("tool_id") or "tool"
+            call_id = failed.get("tool_call_id") or ""
+            error = failed.get("error") or "unknown error"
+            suffix = f" (`{call_id}`)" if call_id else ""
+            limitation_lines.append(
+                f"- Tool call failed (not an empty result): `{tool}`{suffix} — {error}"
+            )
+        if len(failed_calls) > 10:
+            limitation_lines.append(
+                f"- _{len(failed_calls) - 10} more failed tool call(s) in JSON._"
+            )
+        pending_identities = limitations.get("pending_identity_candidates") or []
+        for candidate in pending_identities[:10]:
+            limitation_lines.append(
+                f"- Pending identity match: `{candidate.get('source_id', '')}` ↔ "
+                f"`{candidate.get('target_id', '')}` "
+                f"({candidate.get('status') or 'candidate'})"
+                + (f" — {candidate['note']}" if candidate.get("note") else "")
+            )
+        if len(pending_identities) > 10:
+            limitation_lines.append(
+                f"- _{len(pending_identities) - 10} more pending identity match(es) in JSON._"
+            )
+        if limitation_lines:
+            lines += limitation_lines
+        else:
+            lines.append("_No open limitations recorded._")
+        lines.append("")
 
         lines += ["## Source appendix", ""]
         if not report["source_appendix"]:

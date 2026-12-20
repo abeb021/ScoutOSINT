@@ -127,6 +127,7 @@ function dossierFindingCard(finding) {
     <article class="dossier-finding">
       <div class="row wrap gap-sm">
         <span class="pill ${statusClass}">${esc(status)}</span>
+        ${finding?.confidence ? `<span class="pill">${esc(finding.confidence)}</span>` : ""}
         ${finding?.id ? `<span class="mono muted small">${esc(finding.id)}</span>` : ""}
       </div>
       <div class="finding-claim">${esc(finding?.claim || "Untitled finding")}</div>

@@ -124,7 +124,8 @@ function chatStepHtml(event) {
     case "finding_rejected": {
       const status = String(p.status || type.replace("finding_", ""));
       const cls = status === "confirmed" ? "tag-green" : (status === "rejected" ? "tag-red" : "tag-amber");
-      return wrap("finding", `${tag("finding", cls)}<span class="chat-step-label">${esc(shortText(p.claim || p.finding_id || "finding", 240))}</span>`);
+      const confidenceDetail = p.confidence ? `<div class="chat-step-detail">confidence: ${esc(p.confidence)}</div>` : "";
+      return wrap("finding", `${tag("finding", cls)}<span class="chat-step-label">${esc(shortText(p.claim || p.finding_id || "finding", 240))}</span>`, confidenceDetail);
     }
     case "contradiction_recorded":
       return wrap("contradiction", `${tag("contradiction", "tag-red")}<span class="chat-step-label">${esc(shortText(p.description || p.claim || "contradiction", 240))}</span>`);

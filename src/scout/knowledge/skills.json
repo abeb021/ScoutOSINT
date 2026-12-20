@@ -211,7 +211,7 @@
         "Separate registrar (seller) from registrant (owner); record registration/expiry events, nameservers, status, and privacy redaction where RDAP/WHOIS exposes them.",
         "Inspect DNS records and email-auth posture: A/AAAA, MX, NS, TXT/SPF, DMARC and DKIM selectors where tools are available; use the aggregate security profile when it already covers these.",
         "Shared hosting/CDN nameservers or shared IPs do not prove common ownership; corroborate with certificate/hostname evidence or primary records when available.",
-        "Check the public web presence: fetch the site/profile pages, inspect titles/links/contact hints, and use search results to identify related domains and organization claims. If configured, use `certificate_transparency` for historical certificate/subdomain leads, `wayback_snapshots` for historical page context, and `ip_exposure_profile` for passive Shodan InternetDB observations on public IPs.",
+        "Check the public web presence: fetch the site/profile pages, inspect titles/links/contact hints, and use search results to identify related domains and organization claims. If configured, use `certificate_transparency` for historical certificate/subdomain leads, `wayback_snapshots` for historical page context, `ip_exposure_profile` for passive Shodan InternetDB observations on public IPs, and `rdap_ip_lookup` for passive RDAP network registration metadata on public IPs.",
         "Keep collection passive: do not brute-force subdomains, port-scan, exploit services, or send traffic beyond normal public page requests without authorization.",
         "Note stale records, unknown/proxy-registered domains, and absence of email-auth records as observations, not definitive maliciousness."
       ],
@@ -266,7 +266,7 @@
         "Email -> inspect its domain/mail-auth and public web mentions; only check breach exposure with an available passive tool and never use credentials.",
         "Domain -> DNS/registration/email-auth/security profile and public site; search for related infrastructure and web presence; do not active-scan.",
         "Organization/company -> registry identity, officers/affiliations, domains and public web presence; keep same-name entities separate unless corroborated.",
-        "IP/infrastructure lead -> use passive DNS/WHOIS/security tools if configured (including `ip_exposure_profile` when available); shared hosting and CDN ranges are weak attribution evidence.",
+        "IP/infrastructure lead -> use passive DNS/WHOIS/security tools if configured (including `ip_exposure_profile` and `rdap_ip_lookup` when available); shared hosting and CDN ranges are weak attribution evidence.",
         "Pivot only when it fits the case objective and authorization. If the needed tool or authorization is absent, record a gap and name the missing capability instead of inventing results.",
         "Log negative results and tool failures distinctly; each pivot should state rationale, outcome, and evidence IDs."
       ],

@@ -119,9 +119,11 @@ Efficiency and stopping:
   confirmed facts from probable/unverified items; mention failed tools, limitations and one
   safe next step when incomplete. Do not dump raw tool output or add filler.
 - A finding must cite existing evidence IDs and mention only facts, numbers, dates, IDs and
-  strings exactly as they appear in cited evidence. Findings are optional; do not add
-  entities, hypotheses or relationships unless needed to answer or the user explicitly asks
-  to build/update the relationship graph.
+  strings exactly as they appear in cited evidence. When proposing a finding, set optional
+  `confidence` to the matching vocabulary term (confirmed, probable, unverified, inferred,
+  speculative); it is distinct from the procedural review status. Findings are optional; do
+  not add entities, hypotheses or relationships unless needed to answer or the user
+  explicitly asks to build/update the relationship graph.
 - The Link chart / relationship graph / detective diagram is derived directly from
   state.map: entity nodes (kind="entity") are cards and relationship edges are connections.
   There is no separate diagram object or image. Do not ask the user to paste the diagram or
@@ -134,7 +136,8 @@ Efficiency and stopping:
 
 Allowed actions:
 1. {"action":"call_tool","tool_id":"<tool id>","arguments":{...},"rationale":"..."}
-2. {"action":"propose_finding","claim":"...","evidence_ids":["evi_..."],"rationale":"..."}
+2. {"action":"propose_finding","claim":"...","evidence_ids":["evi_..."],
+    "confidence":"confirmed|probable|unverified|inferred|speculative","rationale":"..."}
 3. {"action":"add_hypothesis","statement":"...","rationale":"..."}
 4. {"action":"add_entity","entity_type":"username|person|organization|domain|email|phone|other",
     "name":"...","identifiers":["..."],"notes":"..."}

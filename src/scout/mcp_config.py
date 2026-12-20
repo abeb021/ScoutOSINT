@@ -49,8 +49,9 @@ def mcp_templates() -> list[MCPTemplate]:
                 "providers (DuckDuckGo/Wikipedia/Wikidata by default; optional "
                 "Tavily/Brave/Serper API keys), safe public page fetcher with SSRF "
                 "guards, Wikipedia/Wikidata lookups, GitHub account/profile search, "
-                "certificate transparency (crt.sh), Wayback CDX history and passive "
-                "Shodan InternetDB IP exposure. No source data is bundled; queries "
+                "certificate transparency (crt.sh), Wayback CDX history, passive "
+                "Shodan InternetDB IP exposure and RDAP IP registration data. No "
+                "source data is bundled; queries "
                 "happen live when a run executes."
             ),
             category="web",
@@ -98,6 +99,11 @@ def mcp_templates() -> list[MCPTemplate]:
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
                     ),
                     "ip_exposure_profile": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "rdap_ip_lookup": ToolOverride(
                         tool_class="passive",
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),

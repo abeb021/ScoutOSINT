@@ -13,7 +13,7 @@ function renderReport() {
     ? report.confirmed_findings.map((finding) => `
         <div class="finding-box">
           <div class="finding-claim">${esc(finding.claim)}</div>
-          <div class="item-card-meta">${esc(finding.id)} · ${esc(finding.status)}</div>
+          <div class="item-card-meta">${esc(finding.id)} · ${esc(finding.status)}${finding.confidence ? ` · confidence ${esc(finding.confidence)}` : ""}</div>
           ${finding.evidence.map((ev) => `
             <span class="citation">↳ <a href="#" data-open-evidence="${esc(ev.id)}">${esc(ev.id)}</a> — ${esc(ev.source_url)} — sha256 ${esc(ev.sha256)} — tool call ${esc(ev.tool_call_id)} — ${esc(fmtTime(ev.retrieved_at))}</span>
           `).join("")}
@@ -23,7 +23,7 @@ function renderReport() {
   const review = report.findings_needing_review.length
     ? report.findings_needing_review.map((finding) => `
         <div class="item-card">
-          <div class="row wrap"><span class="pill status-awaiting_approval">${esc(finding.status)}</span><span class="item-card-title">${esc(finding.claim)}</span></div>
+          <div class="row wrap"><span class="pill status-awaiting_approval">${esc(finding.status)}</span>${finding.confidence ? `<span class="pill">${esc(finding.confidence)}</span>` : ""}<span class="item-card-title">${esc(finding.claim)}</span></div>
           <div class="item-card-meta">${esc(finding.id)} · evidence ${(finding.evidence || []).map((ev) => esc(ev.id)).join(", ")}</div>
         </div>
       `).join("")

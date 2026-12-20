@@ -3,8 +3,8 @@
 Exposes bounded public page fetching plus keyless/keyed search providers and
 passive infrastructure helpers: web_search, fetch_public_page, wikipedia_search,
 wikipedia_summary, wikidata_search, wikidata_entity, github_user_search,
-github_user_profile, certificate_transparency, wayback_snapshots and
-ip_exposure_profile.
+github_user_profile, certificate_transparency, wayback_snapshots,
+ip_exposure_profile and rdap_ip_lookup.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from ..web_tools import (
     github_user_search,
     ip_exposure_profile,
     multi_search,
+    rdap_ip_lookup,
     wayback_snapshots,
     wikidata_entity,
     wikidata_search,
@@ -172,6 +173,16 @@ TOOLS: list[dict[str, Any]] = [
         "outputSchema": _OBJECT_OUTPUT_SCHEMA,
         "annotations": PASSIVE_NETWORK_ANNOTATIONS,
     },
+    {
+        "name": "rdap_ip_lookup",
+        "description": (
+            "Look up public IP registration metadata via RDAP (rdap.org): network "
+            "handle/name, country, address range, entities and status (passive)."
+        ),
+        "inputSchema": _schema({"ip": _STR}, ["ip"]),
+        "outputSchema": _OBJECT_OUTPUT_SCHEMA,
+        "annotations": PASSIVE_NETWORK_ANNOTATIONS,
+    },
 ]
 
 
@@ -289,6 +300,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "ip_exposure_profile":
             ip = _required_string(arguments, "ip")
             return _tool_result(ip_exposure_profile(ip))
+        if name == "rdap_ip_lookup":
+            ip = _required_string(arguments, "ip")
+            return _tool_result(rdap_ip_lookup(ip))
         return _error_result(f"unknown tool: {name}")
     except Exception as exc:
         provider_errors_raw: Any = getattr(exc, "provider_errors", [])

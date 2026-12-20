@@ -53,13 +53,26 @@
    - CLI: `scout skills [skill_id] [--format json|markdown]`.
 
 4. **Selected passive tools from upstream's catalog**
-   - Added to the built-in `web` MCP server: `certificate_transparency` (crt.sh), `wayback_snapshots` (Wayback CDX) and `ip_exposure_profile` (Shodan InternetDB, public IP only).
+   - Added to the built-in `web` MCP server: `certificate_transparency` (crt.sh), `wayback_snapshots` (Wayback CDX), `ip_exposure_profile` (Shodan InternetDB, public IP only) and `rdap_ip_lookup` (rdap.org RDAP IP network metadata, public IP only).
    - Bounded timeouts, input validation, deduped/normalized output, passive-only; no active scanning or target contact.
    - Template policy overrides mark them passive/low-noise with per-minute limits; skills reference them as available only when configured.
 
+5. **Persisted finding confidence**
+   - `FindingNode` now carries optional `confidence` (`confirmed`, `probable`, `unverified`, `inferred`, `speculative`) with default `None` so existing cases load unchanged. This is deliberately separate from the procedural `FindingStatus` review lifecycle (`candidate`/`needs_review`/`confirmed`/`rejected`).
+   - Planner action `propose_finding` accepts optional `confidence`, validated and normalized by the engine (invalid values are rejected as an observation error without creating a node), persisted on the node and in the `finding_proposed` event, and documented in the planner prompt/schema field.
+   - Confidence is surfaced in report/dossier JSON and Markdown and shown as a small label in dossier/review/report/chat UI views only when present.
+
+6. **Methodology and limitations in artifacts**
+   - `ReportBuilder` now emits structured `methodology` (runs, playbooks, autonomy modes, tools used successfully, tool-call counts, retained evidence) and `limitations` (open gaps, open hypotheses, failed/error tool calls with error text distinct from successful empty results, pending `same_as` identity candidates) in JSON, with concise `## Methodology` and `## Limitations and open questions` sections in Markdown/HTML/PDF exports.
+   - `build_dossier` emits concise `methodology` and `limitations` from available events/map/evidence/sources, preserving existing keys and summary counts, and renders them in Markdown.
+
+## Deterministic `web-local` fallback note
+
+The deterministic `web-local` fallback planner is a rule-based planner that does **not** consume the LLM system prompt (or the appended OSINT skill guidance). It runs real configured public-web tool calls and records an evidence-backed finding/gap without emitting confidence metadata or following prompt-only analyst tradecraft. To exercise the OSINT analyst system-prompt behavior, connect a real LLM provider (OpenAI-compatible, Anthropic, or OpenCode/command); the skills pack and prompt hardening apply to those planner calls.
+
 ## Follow-up opportunities (not done in this pass)
 
-- Add per-finding confidence metadata to the map/report schema and render confidence labels in reports/dossiers (currently confidence guidance is in prompts/summaries; relationship edges already have optional confidence).
-- Add optional ACH/assumption-check artifacts or report fields derived from hypotheses/contradictions/gaps.
-- Add more upstream passive APIs only behind keys/explicit approval: RDAP IP/ASN enrichment, HIBP breach exposure (never credentials), urlscan, Gravatar.
-- Add a sources/limitations section builder directly from gaps/hypotheses/failed tool calls in `ReportBuilder`/dossier exports.
+- Add optional ACH/assumption-check artifacts or report fields derived from hypotheses/contradictions/gaps and let analysts edit methodology/limitations notes.
+- Add more upstream passive APIs only behind keys/explicit approval: HIBP breach exposure (never credentials), urlscan, Gravatar, and ASN/network-name enrichments beyond basic RDAP IP data.
+- Add optional explicit confidence controls in analyst review/API flows (currently review decisions update `FindingStatus` only) and surface confidence filtering/benchmarking.
+- Consider lightweight UI rendering of dossier/report methodology and limitations sections if analysts need them in-app rather than only in exports.

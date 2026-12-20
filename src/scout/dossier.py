@@ -24,9 +24,12 @@ from .domain.research_map import (
     FindingNode,
     FindingStatus,
     GapNode,
+    GapStatus,
     HypothesisNode,
+    HypothesisStatus,
     QuestionNode,
     ResearchMap,
+    SameAsStatus,
 )
 
 _SEARCH_TOOL_NAMES = {
@@ -499,11 +502,111 @@ def _build_findings(
                 "id": node.id,
                 "claim": node.claim,
                 "status": node.status.value,
+                "confidence": node.confidence.value if node.confidence is not None else None,
                 "analyst_note": node.analyst_note,
                 "evidence": citations,
             }
         )
     return grouped
+
+
+def _build_methodology(
+    evidence: list[EvidenceRecord],
+    sources: list[dict[str, Any]],
+    queries: list[dict[str, Any]],
+    events: list[EventEnvelope],
+) -> dict[str, Any]:
+    playbooks: set[str] = set()
+    autonomy_modes: set[str] = set()
+    tools_used = {str(source.get("tool_name")) for source in sources if source.get("tool_name")}
+    requested = executed = succeeded = failed = denied = model_turns = 0
+    for event in events:
+        if event.type is EventType.RUN_STARTED:
+            playbook = str(event.payload.get("playbook") or "").strip()
+            if playbook:
+                playbooks.add(playbook)
+            mode = str(event.payload.get("mode") or "").strip()
+            if mode:
+                autonomy_modes.add(mode)
+        elif event.type is EventType.TOOL_CALL_REQUESTED:
+            requested += 1
+        elif event.type is EventType.TOOL_CALL_EXECUTED:
+            executed += 1
+            status = str(event.payload.get("status") or "").strip().lower()
+            tool_name = str(event.payload.get("tool_name") or "").strip()
+            if status == "ok":
+                succeeded += 1
+                if tool_name:
+                    tools_used.add(tool_name)
+            elif status == "error":
+                failed += 1
+        elif event.type is EventType.TOOL_CALL_DENIED:
+            denied += 1
+        elif event.type is EventType.MODEL_TURN:
+            model_turns += 1
+    return {
+        "playbooks": sorted(playbooks),
+        "autonomy_modes": sorted(autonomy_modes),
+        "tools_used": sorted(tools_used),
+        "search_queries": len(queries),
+        "evidence_items": len(evidence),
+        "model_turns": model_turns,
+        "tool_calls": {
+            "requested": requested,
+            "executed": executed,
+            "succeeded": succeeded,
+            "failed": failed,
+            "denied": denied,
+        },
+    }
+
+
+def _build_limitations(
+    research_map: ResearchMap,
+    events: list[EventEnvelope],
+) -> dict[str, Any]:
+    open_gaps = [
+        {"id": node.id, "question": node.question, "reason": node.reason}
+        for node in research_map.nodes
+        if isinstance(node, GapNode) and node.status is GapStatus.OPEN
+    ]
+    open_hypotheses = [
+        {"id": node.id, "statement": node.statement}
+        for node in research_map.nodes
+        if isinstance(node, HypothesisNode) and node.status is HypothesisStatus.OPEN
+    ]
+    failed_tool_calls: list[dict[str, str]] = []
+    for event in events:
+        if event.type is not EventType.TOOL_CALL_EXECUTED:
+            continue
+        if str(event.payload.get("status") or "").strip().lower() != "error":
+            continue
+        tool_id = str(event.payload.get("tool_id") or "").strip()
+        failed_tool_calls.append(
+            {
+                "tool_call_id": str(event.payload.get("tool_call_id") or "").strip(),
+                "tool_id": tool_id,
+                "tool_name": str(event.payload.get("tool_name") or tool_id).strip(),
+                "error": str(event.payload.get("error") or "").strip(),
+            }
+        )
+    pending_identity_candidates = [
+        {
+            "id": edge.id,
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "status": edge.same_as_status.value if edge.same_as_status else None,
+            "note": edge.note,
+        }
+        for edge in research_map.edges
+        if edge.kind is EdgeKind.SAME_AS and edge.same_as_status in {None, SameAsStatus.CANDIDATE}
+    ]
+    return {
+        "open_gaps": open_gaps,
+        "open_hypotheses": open_hypotheses,
+        "failed_tool_calls": failed_tool_calls,
+        "pending_identity_candidates": pending_identity_candidates,
+    }
 
 
 def _build_timeline(
@@ -724,12 +827,16 @@ def build_dossier(
         "gaps": len(gaps),
         "identities": len(identities),
     }
+    methodology = _build_methodology(evidence, sources, queries, events)
+    limitations = _build_limitations(research_map, events)
     return {
         "case_id": case.id,
         "case": case.model_dump(mode="json"),
         "generated_at": utc_now().isoformat(),
         "target": target,
         "summary": summary,
+        "methodology": methodology,
+        "limitations": limitations,
         "entities": entities,
         "profiles": profiles,
         "queries": queries,
@@ -774,6 +881,31 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
         lines += ["## Summary", ""]
         for key, value in summary.items():
             lines.append(f"- **{str(key).replace('_', ' ')}:** {value}")
+        lines.append("")
+
+    methodology = _as_dict(dossier.get("methodology"))
+    if methodology:
+        lines += ["## Methodology", ""]
+        playbooks = [str(item) for item in (methodology.get("playbooks") or []) if str(item)]
+        modes = [str(item) for item in (methodology.get("autonomy_modes") or []) if str(item)]
+        if playbooks:
+            lines.append("- Playbooks: " + ", ".join(playbooks))
+        if modes:
+            lines.append("- Autonomy modes: " + ", ".join(modes))
+        tools_used = [str(item) for item in (methodology.get("tools_used") or []) if str(item)]
+        lines.append(
+            "- Tools used: "
+            + (", ".join(f"`{tool}`" for tool in tools_used) if tools_used else "_none recorded_")
+        )
+        tool_calls = _as_dict(methodology.get("tool_calls"))
+        lines.append(
+            f"- Tool calls: {tool_calls.get('executed', 0)} executed "
+            f"({tool_calls.get('succeeded', 0)} succeeded, "
+            f"{tool_calls.get('failed', 0)} failed, "
+            f"{tool_calls.get('denied', 0)} denied), "
+            f"{methodology.get('search_queries', 0)} search quer(ies)"
+        )
+        lines.append(f"- Retained evidence items: {methodology.get('evidence_items', 0)}")
         lines.append("")
 
     relationships = [
@@ -828,7 +960,10 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
         for finding in items:
             if not isinstance(finding, dict):
                 continue
-            lines.append(f"- **{finding.get('claim', '')}** (`{finding.get('id', '')}`)")
+            claim_line = f"- **{finding.get('claim', '')}** (`{finding.get('id', '')}`)"
+            if finding.get("confidence"):
+                claim_line += f" — confidence: {finding.get('confidence')}"
+            lines.append(claim_line)
             if finding.get("analyst_note"):
                 lines.append(f"  - Analyst note: {finding.get('analyst_note')}")
             for citation in finding.get("evidence") or []:
@@ -875,6 +1010,44 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
                     f"({query.get('tool_name', '')}) at {query.get('at', '')}"
                 )
         lines.append("")
+
+    limitations = _as_dict(dossier.get("limitations"))
+    lines += ["## Limitations and open questions", ""]
+    limitation_lines: list[str] = []
+    open_gaps_limitations = limitations.get("open_gaps") or []
+    for gap in open_gaps_limitations[:10]:
+        if isinstance(gap, dict):
+            limitation_lines.append(
+                f"- Open gap: {gap.get('question', '')} — {gap.get('reason', '')}"
+            )
+    open_hypotheses = limitations.get("open_hypotheses") or []
+    for hypothesis in open_hypotheses[:10]:
+        if isinstance(hypothesis, dict):
+            limitation_lines.append(f"- Open hypothesis: {hypothesis.get('statement', '')}")
+    failed_calls = limitations.get("failed_tool_calls") or []
+    for failed in failed_calls[:10]:
+        if isinstance(failed, dict):
+            tool = failed.get("tool_name") or failed.get("tool_id") or "tool"
+            call_id = failed.get("tool_call_id") or ""
+            error = failed.get("error") or "unknown error"
+            suffix = f" (`{call_id}`)" if call_id else ""
+            limitation_lines.append(
+                f"- Tool call failed (not an empty result): `{tool}`{suffix} — {error}"
+            )
+    pending_identities = limitations.get("pending_identity_candidates") or []
+    for candidate in pending_identities[:10]:
+        if isinstance(candidate, dict):
+            limitation_lines.append(
+                f"- Pending identity match: `{candidate.get('source_id', '')}` ↔ "
+                f"`{candidate.get('target_id', '')}` "
+                f"({candidate.get('status') or 'candidate'})"
+                + (f" — {candidate['note']}" if candidate.get("note") else "")
+            )
+    if limitation_lines:
+        lines += limitation_lines
+    else:
+        lines.append("_No open limitations recorded._")
+    lines.append("")
 
     sources = dossier.get("sources") or []
     lines += ["## Sources", ""]

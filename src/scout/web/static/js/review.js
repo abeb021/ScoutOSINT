@@ -181,6 +181,7 @@ function findingCard(node, withActions) {
     <div class="item-card">
       <div class="row wrap">
         <span class="pill ${statusClass}">${esc(node.status)}</span>
+        ${node.confidence ? `<span class="pill">${esc(node.confidence)}</span>` : ""}
         <span class="item-card-title">${esc(node.claim)}</span>
       </div>
       <div class="item-card-meta">${esc(node.id)} · evidence: ${(node.evidence_ids || []).map(esc).join(", ")}</div>

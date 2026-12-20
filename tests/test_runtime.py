@@ -16,6 +16,7 @@ from scout.domain.research_map import (
     EntityNode,
     EntityType,
     EvidenceNode,
+    FindingConfidence,
     FindingNode,
     FindingStatus,
     GapNode,
@@ -23,6 +24,7 @@ from scout.domain.research_map import (
 from scout.providers.base import LLMProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
+from scout.runtime.report import ReportBuilder
 from scout.runtime.service import ScoutService
 from scout.store.models import ApprovalStatus, RunBudget, RunStatus
 
@@ -669,3 +671,186 @@ def test_max_steps_stops_run_and_generates_report(tmp_path: Path) -> None:
         # stopping with a bare "reached step limit" message.
         assert completed.payload["summary"] == "Never reached."
         assert len(store.list_evidence()) == 1
+
+
+def test_propose_finding_persists_optional_confidence_and_report_surfaces_it(
+    tmp_path: Path,
+) -> None:
+    class ConfidenceDemoProvider(DemoProvider):
+        def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
+            action = super()._decide(state)
+            if action.get("action") == "propose_finding":
+                action["confidence"] = " Probable "
+            return action
+
+    with make_service(tmp_path, provider=ConfidenceDemoProvider()) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            playbook="person_username",
+            max_steps=8,
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        findings = [
+            node for node in service.get_map(case_id).nodes if isinstance(node, FindingNode)
+        ]
+        assert len(findings) == 1
+        assert findings[0].confidence is FindingConfidence.PROBABLE
+        assert findings[0].status is FindingStatus.NEEDS_REVIEW
+        store = service.manager.get_store(case_id)
+        proposed = next(
+            event
+            for event in store.list_events(run_id=run.id)
+            if event.type is EventType.FINDING_PROPOSED
+        )
+        assert proposed.payload["confidence"] == "probable"
+        report = service.build_report(case_id)
+        assert report["findings_needing_review"][0]["confidence"] == "probable"
+        markdown = ReportBuilder.to_markdown(report)
+        assert "confidence: probable" in markdown
+
+
+def test_propose_finding_rejects_invalid_confidence_without_creating_node(
+    tmp_path: Path,
+) -> None:
+    class InvalidConfidenceProvider(DemoProvider):
+        def __init__(self) -> None:
+            self.proposals = 0
+
+        def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
+            action = super()._decide(state)
+            if action.get("action") == "propose_finding":
+                self.proposals += 1
+                if self.proposals == 1:
+                    action["confidence"] = "certain"
+                    return action
+                return {"action": "finish", "summary": "Stopped after invalid confidence."}
+            return action
+
+    provider = InvalidConfidenceProvider()
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            max_steps=8,
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        assert provider.proposals == 2
+        findings = [
+            node for node in service.get_map(case_id).nodes if isinstance(node, FindingNode)
+        ]
+        assert findings == []
+        store = service.manager.get_store(case_id)
+        events = store.list_events(run_id=run.id)
+        assert not any(event.type is EventType.FINDING_PROPOSED for event in events)
+        stored_run = store.get_run(run.id)
+        assert stored_run is not None
+        raw_observations = stored_run.checkpoint.get("observations", [])
+        assert isinstance(raw_observations, list)
+        observations = raw_observations
+        assert any(
+            isinstance(item, dict)
+            and item.get("tool_name") == "propose_finding"
+            and item.get("status") == "error"
+            and "Unsupported finding confidence" in str(item.get("result_text", ""))
+            for item in observations
+        )
+
+
+def test_report_methodology_and_limitations_derive_from_runs_events_and_map(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.fetch_profile",
+                "arguments": {"profile_id": "missing-profile"},
+            },
+            {
+                "action": "propose_same_as",
+                "source_id": "ent_a",
+                "target_id": "ent_b",
+                "rationale": "Matching handle",
+            },
+            {
+                "action": "add_hypothesis",
+                "statement": "The missing profile may belong to the same person.",
+            },
+            {
+                "action": "record_gap",
+                "question": "Can the missing profile be fetched?",
+                "reason": "Fixture fetch_profile failed with an unknown id.",
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        store = service.manager.get_store(case_id)
+        for entity_id, name in [("ent_a", "@demo"), ("ent_b", "Demo Person")]:
+            entity = EntityNode(
+                id=entity_id,
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="entity",
+                entity_type=EntityType.USERNAME,
+                name=name,
+            )
+            store.append_event(
+                EventType.NODE_ADDED,
+                Actor.ANALYST,
+                {"node": entity.model_dump(mode="json")},
+            )
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            playbook="person_username",
+            max_steps=8,
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        report = service.build_report(case_id)
+        methodology = report["methodology"]
+        assert methodology["runs"] == 1
+        assert methodology["playbooks"] == ["person_username"]
+        assert methodology["autonomy_modes"] == ["restricted"]
+        assert methodology["tools_used"] == []
+        assert methodology["tool_calls"] == {
+            "executed": 1,
+            "succeeded": 0,
+            "failed": 1,
+            "denied": 0,
+        }
+        assert methodology["evidence_items"] == 0
+        limitations = report["limitations"]
+        assert [item["question"] for item in limitations["open_gaps"]] == [
+            "Can the missing profile be fetched?"
+        ]
+        assert limitations["open_hypotheses"][0]["statement"].startswith("The missing profile")
+        failed = limitations["failed_tool_calls"]
+        assert len(failed) == 1
+        assert failed[0]["tool_name"] == "fetch_profile"
+        assert failed[0]["tool_id"] == "fixture.fetch_profile"
+        assert failed[0]["tool_call_id"]
+        assert "unknown synthetic profile_id" in failed[0]["error"]
+        pending = limitations["pending_identity_candidates"]
+        assert len(pending) == 1
+        assert pending[0]["source_id"] == "ent_a"
+        assert pending[0]["target_id"] == "ent_b"
+        assert pending[0]["status"] == "candidate"
+
+        markdown = ReportBuilder.to_markdown(report)
+        assert "## Methodology" in markdown
+        assert "## Limitations and open questions" in markdown
+        assert "Tool call failed (not an empty result)" in markdown
+        assert "Open hypothesis: The missing profile" in markdown
+        assert "Pending identity match" in markdown
+        html_output = ReportBuilder.to_html(report)
+        assert "## Methodology" in html_output
+        assert "## Limitations and open questions" in html_output
+        assert ReportBuilder.to_pdf(report).startswith(b"%PDF")
