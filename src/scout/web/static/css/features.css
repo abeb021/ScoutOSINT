@@ -59,6 +59,8 @@
 .search-input-wrap:focus-within {
   border-color: var(--focus);
   box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 .search-input-wrap .icon { width: 15px; height: 15px; color: var(--muted); }
 .search-input-wrap input {
@@ -156,6 +158,14 @@
   color: var(--faint);
   white-space: nowrap;
 }
+.search-highlight {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 1px;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.search-empty .btn { margin-top: 8px; }
 .search-result-snippet {
   font-size: 12px;
   color: var(--muted);
@@ -210,6 +220,7 @@
 }
 .evidence-compare-toggle:hover { border-color: var(--border-strong); color: var(--text); }
 .evidence-compare-toggle:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.evidence-compare-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .evidence-compare-toggle input {
   width: 15px;
   height: 15px;
@@ -286,7 +297,20 @@
 .evidence-compare-row .val { overflow-wrap: anywhere; min-width: 0; }
 .evidence-compare-row.is-different {
   background: var(--amber-soft);
-  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--border));
+}
+.evidence-compare-row.is-different .lbl { color: var(--text); }
+.diff-flag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+  color: var(--amber);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
 }
 .evidence-compare-col pre.raw { max-height: 260px; }
 
@@ -303,6 +327,7 @@
   border-radius: 9px;
 }
 .bulk-review-bar .bulk-review-status { flex: 1; min-width: 150px; }
+.bulk-review-bar[aria-busy="true"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .bulk-review-result {
   margin-bottom: 10px;
   padding: 8px 10px;
@@ -426,6 +451,12 @@
   border-color: color-mix(in srgb, var(--amber) 42%, var(--border));
   background: var(--amber-soft);
 }
+.branch-diff-item:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.branch-diff-item input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.branch-actions .btn[disabled] { opacity: 0.5; }
 .branch-diff-item input[type="checkbox"] {
   width: 15px;
   height: 15px;
@@ -505,6 +536,11 @@
 .timeline-filter-bar .timeline-search-field { flex: 1 1 170px; }
 .timeline-filter-bar input:focus-visible,
 .timeline-filter-bar select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.timeline-filter-status {
+  margin: 0 0 8px;
+  line-height: 1.45;
+}
+.timeline-filter-bar .btn:disabled { opacity: 0.45; }
 
 /* ------------------------------------------------------------- Shortcuts help */
 .shortcut-table {
@@ -539,10 +575,38 @@ kbd {
 @media (max-width: 760px) {
   .search-overlay { padding: 10px 8px; }
   .search-panel { max-height: calc(100vh - 20px); padding: 14px; }
+  .search-panel-head { align-items: flex-start; }
+  .search-controls { align-items: stretch; }
+  .search-input-wrap { flex-basis: 100%; }
+  .search-controls select { flex: 1 1 auto; }
   .branch-diff-columns { grid-template-columns: minmax(0, 1fr); }
   .evidence-layout { grid-template-columns: minmax(0, 1fr); }
+  .evidence-row { gap: 4px; }
+  .evidence-compare-toggle { width: 42px; }
+  .evidence-compare-bar .btn,
+  .bulk-review-bar .btn { white-space: normal; flex: 1 1 auto; justify-content: center; }
+  .timeline-filter-bar { align-items: stretch; }
+  .timeline-filter-bar .filter-field { flex: 1 1 132px; }
+  .timeline-filter-bar input,
+  .timeline-filter-bar select { width: 100%; }
+  .timeline-filter-bar .timeline-search-field { flex-basis: 100%; }
+}
+@media (pointer: coarse) {
+  .search-input-wrap { min-height: 44px; }
+  .search-controls select { min-height: 44px; }
+  .search-result { min-height: 44px; }
+  .evidence-compare-toggle { min-height: 44px; }
+  .branch-policy-row select { min-height: 38px; }
+  .timeline-filter-bar input,
+  .timeline-filter-bar select { min-height: 40px; }
+  .timeline-filter-bar .btn { min-height: 40px; }
+  .branch-diff-item { padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .search-overlay:not(.hidden),
   .search-panel { animation: none !important; }
+  .search-result,
+  .evidence-compare-toggle,
+  .branch-diff-item,
+  .bulk-review-bar { transition: none !important; }
 }

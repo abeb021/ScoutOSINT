@@ -140,6 +140,7 @@
   outline-offset: -2px;
   border-radius: 9px 9px 0 0;
 }
+.watchlist-card-select:active { background: var(--surface-3); }
 .watchlist-card-top {
   display: flex;
   align-items: flex-start;
@@ -196,6 +197,7 @@
   color: var(--faint);
   overflow-wrap: anywhere;
 }
+.watchlist-toggle:focus-within { color: var(--text); }
 .watchlist-toggle,
 .watchlist-check {
   display: flex;
@@ -231,7 +233,8 @@
 .watchlist-detail-actions {
   align-items: center;
 }
-.watchlist-detail-actions .btn { white-space: nowrap; }
+.watchlist-detail-actions .btn { white-space: normal; }
+.watchlist-detail-actions .btn:disabled { cursor: not-allowed; }
 
 .watchlist-question {
   background: var(--surface-2);
@@ -453,10 +456,20 @@
 .watchlist-form .form-error { margin: 0; }
 
 @media (max-width: 1050px) {
-  .watchlists-layout { grid-template-columns: minmax(0, 1fr); }
-  .watchlists-view { overflow: visible; }
-  .watchlist-list-pane { max-height: 360px; }
-  .watchlist-detail { overflow-y: visible; }
+  .watchlists-layout {
+    grid-template-columns: minmax(0, 1fr);
+    flex: 0 0 auto;
+    align-items: start;
+  }
+  .watchlists-view {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-bottom: 14px;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+  }
+  .watchlist-list-pane { max-height: 340px; }
+  .watchlist-detail { overflow-y: visible; max-height: none; }
 }
 @media (max-width: 640px) {
   .watchlists-header-actions { width: 100%; }
@@ -466,6 +479,19 @@
   .watchlist-detail-actions .btn { flex: 1 1 auto; justify-content: center; }
   .watchlist-change-time { margin-left: 0; }
   .watchlist-facts { grid-template-columns: minmax(0, 1fr); }
+  .watchlist-card-foot { align-items: flex-start; }
+  .watchlist-change-card summary { align-items: flex-start; }
+}
+@media (pointer: coarse) {
+  .watchlist-card-select { min-height: 44px; }
+  .watchlist-toggle { min-height: 36px; }
+  .watchlist-change-card summary { min-height: 44px; }
+  .watchlist-change-card summary:focus-visible { outline-offset: 2px; border-radius: 6px; }
+  .watchlist-run-actions .btn,
+  .watchlist-detail-actions .btn { min-height: 40px; }
+  .watchlist-form .field select,
+  .watchlist-form .field input,
+  .watchlist-form .field textarea { min-height: 42px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .watchlist-card { transition: none !important; }

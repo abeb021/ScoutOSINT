@@ -1089,6 +1089,7 @@ function resetToNewChat(options = {}) {
   if (state.watchlistsOpen && typeof leaveWatchlistsView === "function") {
     leaveWatchlistsView({ skipRouteSync: true });
   }
+  if (typeof updateWatchlistsNavState === "function") updateWatchlistsNavState(false);
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);
@@ -1134,6 +1135,7 @@ function resetToNewChat(options = {}) {
   }
   const statusPill = document.getElementById("active-run-status");
   if (statusPill) statusPill.className = "run-status-pill hidden";
+  if (typeof renderEvidenceDetail === "function") renderEvidenceDetail();
   renderCaseList();
   const empty = document.getElementById("empty-state");
   const caseView = document.getElementById("case-view");

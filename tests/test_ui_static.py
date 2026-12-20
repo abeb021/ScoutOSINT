@@ -486,3 +486,143 @@ def test_static_js_files_pass_node_syntax_check() -> None:
             check=False,
         )
         assert result.returncode == 0, f"{path.name}: {result.stderr}"
+
+
+def test_final_ui_ux_polish_markers_states_and_a11y(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        index = client.get("/").text
+        for marker in (
+            'aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-menu-pop"',
+            'id="map-views" role="group" aria-label="Research map view"',
+            'data-map-view="board" aria-pressed="true"',
+            'data-map-view="timeline" aria-pressed="false"',
+            'id="branch-merge-panel" class="branch-panel hidden" role="region"',
+            'class="menu-sep" role="separator"',
+            '<script nonce="',
+        ):
+            assert marker in index, marker
+        raw_index = (WEB_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        assert 'nonce="__SCOUT_NONCE__"' in raw_index
+
+        styles = client.get("/static/styles.css").text
+        imported = set(re.findall(r'url\("(css/[^"]+)"\)', styles))
+        served_css = {f"css/{path.name}" for path in (WEB_STATIC_DIR / "css").glob("*.css")}
+        assert served_css == imported, served_css ^ imported
+        for css_path in sorted(imported):
+            response = client.get(f"/static/{css_path}")
+            assert response.status_code == 200, css_path
+
+        tokens_css = client.get("/static/css/tokens.css").text
+        assert "--shadow-hover:" in tokens_css
+        assert "--diagram-shadow:" in tokens_css
+        theme_css = client.get("/static/css/theme.css").text
+        assert "--accent: #a84806;" in theme_css
+        assert "--border-strong: #768090;" in theme_css
+        assert "--faint: #5c6675;" in theme_css
+        assert ':root[data-theme="light"] .workspace' in theme_css
+
+        features_css = client.get("/static/css/features.css").text
+        for marker in (
+            ".search-highlight",
+            ".diff-flag",
+            ".timeline-filter-status",
+            '.bulk-review-bar[aria-busy="true"]',
+            ".branch-diff-item:focus-within",
+        ):
+            assert marker in features_css, marker
+        identity_css = client.get("/static/css/identity.css").text
+        for marker in (
+            "var(--diagram-card-hover",
+            ".lc-edge:focus-visible .lc-edge-path",
+            ".graph-svg .g-node-entity:focus-visible",
+            ".diagram-relationship-card:focus-visible",
+        ):
+            assert marker in identity_css, marker
+        map_css = client.get("/static/css/map.css").text
+        for marker in (
+            ".node-card:focus-visible",
+            ".graph-svg .g-node:focus-visible",
+            ".map-evidence-table",
+        ):
+            assert marker in map_css, marker
+        watchlists_css = client.get("/static/css/watchlists.css").text
+        for marker in (
+            "overflow-y: auto",
+            "@media (pointer: coarse)",
+            ".watchlist-card-select { min-height: 44px; }",
+        ):
+            assert marker in watchlists_css, marker
+        minimal_css = client.get("/static/css/minimal.css").text
+        for marker in (".menu-sep", '.menu-item[aria-current="page"]'):
+            assert marker in minimal_css, marker
+        assert ".btn-sidebar.is-active" in client.get("/static/css/shell.css").text
+        refine_css = client.get("/static/css/refine.css").text
+        assert ".search-input-wrap:focus-within" in refine_css
+        assert ".icon-btn { width: 44px; height: 44px; }" in refine_css
+
+        core_js = client.get("/static/js/core.js").text
+        for marker in ("function dropFailedPhoto", 'closest(".identity-inspector-hero")'):
+            assert marker in core_js, marker
+        search_js = client.get("/static/js/search.js").text
+        for marker in (
+            "function highlightSearchText",
+            "function focusSearchResult",
+            "search-clear-query-btn",
+            'setAttribute("aria-busy"',
+            'event.key === "ArrowDown"',
+        ):
+            assert marker in search_js, marker
+        watchlists_js = client.get("/static/js/watchlists.js").text
+        for marker in (
+            "function updateWatchlistsNavState",
+            "function updateWatchlistsTopbarTitle",
+            "watchlists-retry-btn",
+            'setAttribute("aria-invalid", "true")',
+            'setAttribute("aria-busy"',
+            "Watchlist not found:",
+        ):
+            assert marker in watchlists_js, marker
+        evidence_js = client.get("/static/js/evidence.js").text
+        for marker in (
+            "retry-evidence-detail-btn",
+            "evidence-compare-retry-btn",
+            "diff-flag",
+            'aria-pressed="${item.id === state.selectedEvidenceId',
+            "Loading evidence ${esc(evidenceId)}",
+        ):
+            assert marker in evidence_js, marker
+        review_js = client.get("/static/js/review.js").text
+        assert "Applying bulk decisions" in review_js
+        assert 'setAttribute("aria-busy"' in review_js
+        runs_js = client.get("/static/js/runs.js").text
+        for marker in (
+            "function restoreBranchFocusToken",
+            "function closeBranchMergePanel",
+            "Select at least one change to merge",
+        ):
+            assert marker in runs_js, marker
+        map_js = client.get("/static/js/map.js").text
+        for marker in (
+            "function bindMapNodeActivation",
+            "timeline-filter-status",
+            'setAttribute("aria-pressed"',
+            "map-evidence-table",
+            'role="group" aria-label="Research map identity graph',
+        ):
+            assert marker in map_js, marker
+        diagram_js = client.get("/static/js/diagram.js").text
+        for marker in (
+            "function setDiagramFormError",
+            "function bindDiagramFormErrorReset",
+            'setAttribute("aria-invalid", "true")',
+            "zoomIn.disabled",
+            'role="group" aria-label="Interactive identity link chart',
+            "Escape to clear selection",
+        ):
+            assert marker in diagram_js, marker
+        app_js = client.get("/static/js/app.js").text
+        for marker in ("syncMenuExpanded", "closedRunId", 'event.key === "Tab"'):
+            assert marker in app_js, marker
+        assert "#watchlists-nav-btn" in client.get("/static/js/resize.js").text
+        assert "Loading session" in client.get("/static/js/shell.js").text
+        assert "Move through menus" in client.get("/static/js/shortcuts.js").text

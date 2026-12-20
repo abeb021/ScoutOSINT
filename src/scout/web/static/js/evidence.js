@@ -19,7 +19,7 @@ function renderEvidenceList() {
     const selectedForCompare = state.evidenceCompareIds.includes(item.id);
     return `
       <div class="evidence-row">
-        <button class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}">
+        <button type="button" class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}" aria-pressed="${item.id === state.selectedEvidenceId ? "true" : "false"}">
           <div class="evidence-id">${esc(item.id)}</div>
           <div class="evidence-url">${esc(item.source_url)}</div>
           <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}… · ${item.size_bytes} bytes</div>
@@ -112,7 +112,7 @@ async function loadEvidenceComparison() {
   state.evidenceCompareError = "";
   renderEvidenceCompare();
   try {
-    const missing = ids.filter((id) => !state.evidenceCompareData[id]);
+    const missing = ids.filter((id) => !state.evidenceCompareData[id] || state.evidenceCompareData[id].__error);
     if (missing.length) {
       const loaded = await Promise.all(missing.map(async (id) => {
         try {
@@ -200,7 +200,7 @@ function renderEvidenceCompare() {
   const status = state.evidenceCompareLoading
     ? `<div class="empty-note" role="status">Loading evidence details…</div>`
     : state.evidenceCompareError
-      ? `<div class="empty-note" role="alert">${esc(state.evidenceCompareError)}</div>`
+      ? `<div class="empty-note" role="alert">${esc(state.evidenceCompareError)}<br><button type="button" class="btn btn-ghost btn-sm" id="evidence-compare-retry-btn">Retry comparison</button></div>`
       : "";
   const columns = details.map(({ id, detail }) => {
     if (!detail) {
@@ -221,10 +221,10 @@ function renderEvidenceCompare() {
     }
     const rows = EVIDENCE_COMPARE_FIELDS.map(([key, label]) => {
       const value = evidenceCompareFieldValue(detail, key);
-      const cls = differing.has(key) ? " is-different" : "";
+      const differs = differing.has(key);
       return `
-        <div class="evidence-compare-row${cls}">
-          <span class="lbl">${esc(label)}</span>
+        <div class="evidence-compare-row${differs ? " is-different" : ""}">
+          <span class="lbl">${esc(label)}${differs ? `<span class="diff-flag" aria-hidden="true">≠</span><span class="sr-only"> differs between snapshots</span>` : ""}</span>
           <span class="val${["sha256", "source_url", "run_id", "branch_id", "tool_call_id"].includes(key) ? " mono" : ""}">${esc(value)}</span>
         </div>
       `;
@@ -244,8 +244,13 @@ function renderEvidenceCompare() {
     closeBtn.addEventListener("click", () => {
       state.evidenceCompareOpen = false;
       renderEvidenceCompare();
+      const openBtn = document.getElementById("evidence-compare-open-btn");
+      if (openBtn && !openBtn.disabled) openBtn.focus({ preventScroll: true });
+      else document.getElementById("evidence-list")?.querySelector(".evidence-item")?.focus({ preventScroll: true });
     });
   }
+  const retryBtn = document.getElementById("evidence-compare-retry-btn");
+  if (retryBtn) retryBtn.addEventListener("click", () => loadEvidenceComparison());
 }
 
 function initEvidenceCompare() {
@@ -258,16 +263,26 @@ function initEvidenceCompare() {
 
 async function selectEvidence(evidenceId, options = {}) {
   state.selectedEvidenceId = evidenceId;
+  state.selectedEvidenceDetail = null;
   if (!options.skipRouteSync) syncRoute();
   renderEvidenceList();
   const detailBox = document.getElementById("evidence-detail");
+  swapEvidenceDetail(detailBox, `<div class="empty-note" role="status">Loading evidence ${esc(evidenceId)}…</div>`, `loading:${evidenceId}`);
   try {
     const detail = await api(`/api/cases/${state.activeCaseId}/evidence/${evidenceId}`);
     if (state.activeCaseId && state.selectedEvidenceId !== evidenceId) return;
     state.selectedEvidenceDetail = detail;
     renderEvidenceDetail();
   } catch (error) {
-    swapEvidenceDetail(detailBox, `<div class="muted">${esc(error.message)}</div>`);
+    if (state.activeCaseId && state.selectedEvidenceId !== evidenceId) return;
+    swapEvidenceDetail(detailBox, `
+      <div class="empty-note" role="alert">
+        Could not load evidence ${esc(evidenceId)}: ${esc(error.message)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="retry-evidence-detail-btn">Retry</button>
+      </div>
+    `, `error:${evidenceId}:${error.message}`);
+    const retry = document.getElementById("retry-evidence-detail-btn");
+    if (retry) retry.addEventListener("click", () => selectEvidence(evidenceId, { skipRouteSync: true }));
     toast(error.message, true);
   }
 }

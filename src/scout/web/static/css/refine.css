@@ -95,7 +95,16 @@ a:focus-visible {
 .queued-remove-btn:focus-visible,
 .provider-pill:focus-visible,
 .view-btn:focus-visible,
-.artifact-more-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.artifact-more-btn:focus-visible,
+.node-card:focus-visible,
+.identity-rel-item:focus-visible,
+.identity-endpoint-btn:focus-visible,
+.identity-mini-item:focus-visible,
+.diagram-relationship-card:focus-visible,
+.search-result:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.watchlist-card-select:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.search-input-wrap:focus-within,
+.identity-search-wrap:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 .btn:focus-visible,
 .icon-btn:focus-visible,
 .chat-send-btn:focus-visible,
@@ -180,6 +189,7 @@ a:focus-visible {
 .btn { max-width: 100%; }
 .btn:disabled,
 .icon-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.icon-btn:disabled:hover { background: transparent; color: var(--muted); }
 .btn:disabled:hover {
   background: var(--surface);
   border-color: var(--border);
@@ -477,6 +487,9 @@ a:focus-visible {
 
 @media (max-width: 640px) {
   body .modal-overlay { padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .shortcut-table td { padding: 7px 4px; }
+  .shortcut-table td:first-child { width: 92px; white-space: normal; }
+  .topbar-menu-pop { max-height: calc(100vh - 64px); }
   body .modal {
     --modal-pad: 14px;
     resize: none;
@@ -508,9 +521,10 @@ a:focus-visible {
    Touch targets and reduced motion
    -------------------------------------------------------------------------- */
 @media (pointer: coarse) {
-  .icon-btn { width: 40px; height: 40px; }
+  .icon-btn { width: 44px; height: 44px; }
+  .sidebar-close-btn { width: 40px; height: 40px; }
   .topbar { height: 46px; min-height: 46px; }
-  body .topbar-menu-pop { top: 52px; }
+  body .topbar-menu-pop { top: calc(52px + env(safe-area-inset-top)); }
   .menu-item { min-height: 44px; }
   .case-item { min-height: 44px; }
   .case-search-wrap input { min-height: 42px; }
@@ -530,6 +544,14 @@ a:focus-visible {
   .chat-activity > summary { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
   .queued-remove-btn { min-height: 32px; padding: 4px 9px; }
   .provider-pill { min-height: 38px; padding: 6px 12px; }
+  .search-controls select,
+  .branch-policy-row select { min-height: 40px; }
+  .search-result,
+  .watchlist-change-card summary,
+  .evidence-compare-toggle,
+  .identity-rel-item,
+  .identity-endpoint-btn,
+  .identity-mini-item { min-height: 44px; }
   .chat-jump-latest { min-height: 40px; }
   .provider-advanced > summary,
   .composer-details > summary,

@@ -166,14 +166,18 @@ function updateBulkReviewBar() {
   const approvalCount = state.reviewSelectedApprovals.length;
   const findingCount = state.reviewSelectedFindings.length;
   const running = Boolean(state.bulkReviewRunning);
+  const bar = document.getElementById("bulk-review-bar");
+  if (bar) bar.setAttribute("aria-busy", running ? "true" : "false");
   const status = document.getElementById("bulk-review-status");
   if (status) {
     const bits = [];
     if (approvalCount) bits.push(`${approvalCount} approval${approvalCount === 1 ? "" : "s"}`);
     if (findingCount) bits.push(`${findingCount} finding${findingCount === 1 ? "" : "s"}`);
-    status.textContent = bits.length
-      ? `Selected ${bits.join(" and ")} for bulk review.`
-      : "Select pending approvals or findings for bulk review.";
+    status.textContent = running
+      ? "Applying bulk decisions…"
+      : bits.length
+        ? `Selected ${bits.join(" and ")} for bulk review.`
+        : "Select pending approvals or findings for bulk review.";
   }
   const setDisabled = (id, disabled) => {
     const button = document.getElementById(id);
@@ -234,6 +238,7 @@ async function bulkResolveApprovals(approved) {
     }
   }
   state.bulkReviewRunning = false;
+  updateBulkReviewBar();
   const succeededSet = new Set(succeeded);
   state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => !succeededSet.has(id));
   const past = approved ? "Approved" : "Denied";
@@ -283,6 +288,7 @@ async function bulkDecideFindings(decision) {
     }
   }
   state.bulkReviewRunning = false;
+  updateBulkReviewBar();
   const succeededSet = new Set(succeeded);
   state.reviewSelectedFindings = state.reviewSelectedFindings.filter((id) => !succeededSet.has(id));
   const past = decision === "confirm" ? "Confirmed" : "Rejected";

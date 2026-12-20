@@ -114,6 +114,12 @@
   border-color: var(--border-strong);
   color: var(--sidebar-text);
 }
+.btn-sidebar.is-active {
+  background: var(--sidebar-3);
+  border-color: var(--border-strong);
+  color: var(--sidebar-text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 
 .sidebar-section-head {
   display: flex;

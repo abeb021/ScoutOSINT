@@ -301,7 +301,7 @@ function renderCaseData() {
   if (typeof renderDiagram === "function") renderDiagram();
   renderEvidenceList();
   if (typeof renderEvidenceCompare === "function") renderEvidenceCompare();
-  if (state.selectedEvidenceDetail && state.selectedEvidenceId) renderEvidenceDetail();
+  if (typeof renderEvidenceDetail === "function") renderEvidenceDetail();
   renderReview();
   renderRuns();
   renderDossier();
@@ -383,6 +383,7 @@ async function selectCase(caseId, options = {}) {
   if (state.watchlistsOpen && typeof leaveWatchlistsView === "function") {
     leaveWatchlistsView({ skipRouteSync: true });
   }
+  if (typeof updateWatchlistsNavState === "function") updateWatchlistsNavState(false);
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);
@@ -434,6 +435,13 @@ async function selectCase(caseId, options = {}) {
   renderCaseList();
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
+  const topbarLabel = document.getElementById("topbar-case-label");
+  if (topbarLabel) {
+    const known = state.cases.find((item) => item.id === caseId);
+    const label = known && known.title ? known.title : "Loading session…";
+    topbarLabel.textContent = label;
+    topbarLabel.title = label;
+  }
   switchTab("dossier");
   if (!options.skipRouteSync) syncRoute();
   if (typeof updateComposerState === "function") updateComposerState();

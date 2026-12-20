@@ -195,16 +195,47 @@ async function openBranchMergePanel(runId) {
 function branchChangeItemMarkup(change, group, selectedSet) {
   const checked = selectedSet.has(change.id);
   const conflict = change.action === "update";
-  const fields = Array.isArray(change.changedFields) ? change.changedFields : [];
   return `
     <label class="branch-diff-item ${conflict ? "is-conflict" : ""}">
       <input type="checkbox" data-branch-${group}-select="${esc(change.id)}" ${checked ? "checked" : ""} aria-label="Select ${group === "node" ? "node" : "edge"} ${esc(change.id)} for merge">
       <span class="branch-diff-item-main">
         <span class="branch-diff-item-id">${esc(change.id)}</span>
-        <span class="branch-diff-item-meta">${esc(branchConflictSummary(change))}${fields.length && !conflict ? "" : ""}</span>
+        <span class="branch-diff-item-meta">${esc(branchConflictSummary(change))}</span>
       </span>
     </label>
   `;
+}
+
+function captureBranchFocusToken(panel) {
+  const active = document.activeElement;
+  if (!panel || !active || !panel.contains(active)) return null;
+  if (active.id) return { id: active.id };
+  for (const attr of ["data-branch-node-select", "data-branch-edge-select", "data-branch-select-all"]) {
+    if (active.hasAttribute(attr)) return { attr, value: active.getAttribute(attr) };
+  }
+  return null;
+}
+
+function restoreBranchFocusToken(panel, token) {
+  if (!panel || !token) return;
+  let target = null;
+  if (token.id) {
+    target = document.getElementById(token.id);
+  } else if (token.attr) {
+    const nodes = panel.querySelectorAll(`[${token.attr}]`);
+    target = [...nodes].find((node) => node.getAttribute(token.attr) === token.value) || null;
+  }
+  if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+}
+
+function closeBranchMergePanel() {
+  const runId = state.branchDiff && state.branchDiff.runId;
+  state.branchDiff = null;
+  renderBranchMergePanel();
+  if (!runId) return;
+  const trigger = [...document.querySelectorAll("[data-merge]")]
+    .find((button) => button.dataset.merge === runId);
+  if (trigger && typeof trigger.focus === "function") trigger.focus({ preventScroll: true });
 }
 
 function renderBranchMergePanel() {
@@ -217,6 +248,7 @@ function renderBranchMergePanel() {
     return;
   }
   panel.classList.remove("hidden");
+  const focusToken = captureBranchFocusToken(panel);
   const head = `
     <div class="branch-panel-head">
       <div>
@@ -229,7 +261,8 @@ function renderBranchMergePanel() {
   if (bd.loading) {
     panel.innerHTML = `${head}<div class="empty-note" role="status">Comparing branch map with main…</div>`;
     const closeBtn = document.getElementById("branch-panel-close-btn");
-    if (closeBtn) closeBtn.addEventListener("click", () => { state.branchDiff = null; renderBranchMergePanel(); });
+    if (closeBtn) closeBtn.addEventListener("click", closeBranchMergePanel);
+    restoreBranchFocusToken(panel, focusToken);
     return;
   }
   const policyOptions = [
@@ -255,7 +288,7 @@ function renderBranchMergePanel() {
       <div id="branch-merge-result">${branchMergeResultMarkup(bd)}</div>
     `;
     const closeBtn = document.getElementById("branch-panel-close-btn");
-    if (closeBtn) closeBtn.addEventListener("click", () => { state.branchDiff = null; renderBranchMergePanel(); });
+    if (closeBtn) closeBtn.addEventListener("click", closeBranchMergePanel);
     const policy = document.getElementById("branch-conflict-policy");
     if (policy) policy.addEventListener("change", () => { state.branchConflictPolicy = policy.value; });
     const simpleBtn = document.getElementById("branch-simple-merge-btn");
@@ -266,6 +299,7 @@ function renderBranchMergePanel() {
         await submitBranchMerge(bd, { conflict_policy: state.branchConflictPolicy || "prefer_branch" });
       });
     }
+    restoreBranchFocusToken(panel, focusToken);
     return;
   }
   const conflictCount = Number(bd.mapDiff.conflict_count ?? (Array.isArray(bd.mapDiff.conflicts) ? bd.mapDiff.conflicts.length : 0)) || [...bd.nodeChanges, ...bd.edgeChanges].filter((change) => change.action === "update").length;
@@ -312,13 +346,13 @@ function renderBranchMergePanel() {
       </div>
     </div>
     <div class="branch-actions">
-      <button type="button" class="btn btn-primary btn-sm" id="branch-merge-apply-btn" ${bd.merging ? "disabled" : ""}>${bd.merging ? "Merging…" : "Merge selected changes"}</button>
-      <span class="muted small">${esc(selectedNodes + selectedEdges)} change(s) selected</span>
+      <button type="button" class="btn btn-primary btn-sm" id="branch-merge-apply-btn" ${bd.merging || selectedNodes + selectedEdges === 0 ? "disabled" : ""}>${bd.merging ? "Merging…" : "Merge selected changes"}</button>
+      <span class="muted small">${selectedNodes + selectedEdges === 0 ? "Select at least one change to merge." : `${esc(selectedNodes + selectedEdges)} change(s) selected`}</span>
     </div>
     <div id="branch-merge-result">${branchMergeResultMarkup(bd)}</div>
   `;
   const closeBtn = document.getElementById("branch-panel-close-btn");
-  if (closeBtn) closeBtn.addEventListener("click", () => { state.branchDiff = null; renderBranchMergePanel(); });
+  if (closeBtn) closeBtn.addEventListener("click", closeBranchMergePanel);
   const policy = document.getElementById("branch-conflict-policy");
   if (policy) policy.addEventListener("change", () => { state.branchConflictPolicy = policy.value; });
   panel.querySelectorAll("[data-branch-node-select]").forEach((checkbox) => {
@@ -354,6 +388,7 @@ function renderBranchMergePanel() {
   const applyBtn = document.getElementById("branch-merge-apply-btn");
   if (applyBtn) applyBtn.addEventListener("click", mergeBranchSelection);
   void allEdgesSelected;
+  restoreBranchFocusToken(panel, focusToken);
 }
 
 function branchMergeResultMarkup(bd) {
@@ -428,6 +463,10 @@ async function mergeBranchSelection() {
   const allEdges = bd.edgeChanges.map((item) => item.id);
   const selectedNodes = allNodes.filter((id) => bd.selectedNodeIds.has(id));
   const selectedEdges = allEdges.filter((id) => bd.selectedEdgeIds.has(id));
+  if (selectedNodes.length + selectedEdges.length === 0) {
+    toast("Select at least one change to merge", true);
+    return;
+  }
   const selective = selectedNodes.length !== allNodes.length || selectedEdges.length !== allEdges.length;
   const body = { conflict_policy: state.branchConflictPolicy || "prefer_branch" };
   if (selective) {
