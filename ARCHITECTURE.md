@@ -39,8 +39,10 @@ Core invariants:
 | `src/scout/attachment_sandbox.py` | Safe attachment filename/type checks, static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF flags, archive entries, extracted indicators), and isolated Docker/bubblewrap command execution. |
 | `src/scout/identity.py` | Heuristic (and optional embedding) identity candidate matcher with scores/reasons/confidence. |
 | `src/scout/benchmarks/` | Hermetic `runner.py`, live-web-style `live.py`, provenance-tagged task loading `tasks.py`. |
-| `src/scout/api/` | FastAPI app, auth/RBAC dependencies, request models, static UI serving, health/config/case/run/evidence/dossier/diagram/attachment/provider/MCP/team/benchmark endpoints, mutation audit middleware. |
-| `src/scout/web/static/` | Self-contained HTML/CSS/JS UI (no build step): chat workspace, artifacts tabs (Dossier, Map, Link chart, Evidence, Approvals, Runs, Report, Benchmark, Team), modals, providers/MCP managers. |
+| `src/scout/media.py`, `search.py`, `streaming.py`, `branch_ops.py`, `pagination.py` | Authenticated SSRF-safe raster media proxy/cache; cross-case/case-scoped search; SSE event streaming; branch diff/merge conflict operations; opaque cursor pagination helpers. |
+| `src/scout/runtime/watchlists.py` + `store/watchlist_store.py` | Local watchlist records, deterministic change detection/history, and opt-in scheduler runner. |
+| `src/scout/api/` | FastAPI app, auth/RBAC dependencies, security middleware (Host allowlist/CSP/body caps), request models, static UI serving + SPA deep-link fallback, health/search/media/case/run/evidence/dossier/diagram/attachment/provider/MCP/team/benchmark/watchlist endpoints, mutation audit middleware. |
+| `src/scout/web/static/` | Self-contained HTML/CSS/JS UI (no build step): routed chat workspace + watchlists view, dark/light themes, SSE live updates, global search, artifacts tabs (Dossier, Map, Link chart, Evidence, Approvals, Runs, Report, Benchmark, Team), identity edit/merge/media, modals, providers/MCP managers. |
 | `src/scout/knowledge/` | Built-in MIT-attributed OSINT methodology skills pack (`skills.json`). |
 | `src/scout/team.py` | Local member roles (`admin`/`analyst`/`viewer`) with hashed tokens in `<data_dir>/team.json` (mode 0600); owner implicit via local API token. |
 | `src/scout/sdk.py`, `cli.py`, `doctor.py`, `observability.py`, `backup.py` | Local Python client SDK, `scout` CLI (serve/benchmark/mcp-server/connect/cases/runs/exports/team/diagnostics/backup/prune), preflight doctor, JSONL diagnostics, backup/restore/verify. |

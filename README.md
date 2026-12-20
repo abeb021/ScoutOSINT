@@ -4,7 +4,7 @@
 
 **A local-first, MCP-native OSINT harness for analysts who already have an AI.**
 
-Bring your own model, provider, or agent. Scout supplies the shovel: registered OSINT tools, an evidence-linked research map, an identity-centric relationship graph, policy and approval gates, dossiers, replay, and evaluation.
+Bring your own model, provider, or agent. Scout supplies the shovel: registered OSINT tools, an evidence-linked research map, an identity-centric relationship graph, policy and approval gates, watchlists, dossiers, replay, and evaluation.
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#quickstart)
 [![Local-first](https://img.shields.io/badge/local--first-no%20telemetry-2ea44f?style=flat-square)](#security-and-opsec)
@@ -20,13 +20,13 @@ Bring your own model, provider, or agent. Scout supplies the shovel: registered 
 
 Scout is **not** another packaged OSINT app, tool directory, data broker, or chat UI around web search. It is an OSINT-specific harness for people who already have an AI: the agent plans the investigation, but it cannot invent tools. Only manifests from configured MCP servers exist, every call is schema- and policy-checked, retrieved content is treated as untrusted evidence, and every finding must resolve to retained evidence.
 
-**Run it yourself:** clone the repo, `uv sync`, `uv run scout serve`. No hosted account or telemetry.
+**Run it yourself:** clone the repo, `uv sync`, `uv run scout serve`. No hosted account or telemetry, and no LLM key is required to start.
 
 ---
 
 ## Quickstart
 
-**Requirements:** [Python 3.12+](https://www.python.org/) and [`uv`](https://docs.astral.sh/uv/). No LLM key is required to start.
+**Requirements:** [Python 3.12+](https://www.python.org/) and [`uv`](https://docs.astral.sh/uv/). No LLM key or API keys are required to start.
 
 ```bash
 git clone https://github.com/abeb021/ScoutOSINT.git
@@ -45,15 +45,17 @@ Local API token file: /home/you/.local/share/scout/api_token
 
 Open <http://127.0.0.1:8765>. The local token is injected into the served page; direct API/SDK/CLI calls read it from `<data_dir>/api_token` (default data dir `~/.local/share/scout`, override with `SCOUT_DATA_DIR`).
 
+On a fresh real server start, Scout **auto-seeds** the keyless `web` MCP server template into `<data_dir>/mcp_servers.json` and uses the deterministic `web-local` planner when no LLM is configured. You can also run `uv run scout init` explicitly to initialize a data directory.
+
 ### Your first investigation
 
 1. Open the web UI.
-2. **Bring your own AI:** top-right **⋯** menu → **Connect AI** → pick a preset, add your key or endpoint, test it, and set it as default. If you skip this, Scout can use the deterministic local planner with public-web tools.
-3. **Add tools:** top-right **⋯** menu → **MCP tools** → apply a built-in template and save. Start with **Public web + passive infrastructure sources** (`web`), then optionally add **Passive DNS, email auth & WHOIS** (`dns`) and **Open-source OSINT ecosystem tools** (`osint`).
-4. Start a **New chat** and enter a selector or question. Follow-up messages stream into the same session; approvals appear inline when a tool needs your sign-off.
-5. Open **Artifacts** from the top-right menu to inspect the Dossier, Research map, **Link chart**, Evidence, Approvals, Runs & replay, Report, Benchmark, and Team views.
+2. **Bring your own AI (optional):** top-right **⋯** menu → **Connect AI** → pick a preset, add your key or endpoint, test it, and set it as default. If you skip this, Scout can still run the local deterministic planner with public-web tools.
+3. **Add more tools (optional):** top-right **⋯** menu → **MCP tools** → apply **Passive DNS, email auth & WHOIS** (`dns`) and/or **Open-source OSINT ecosystem tools** (`osint`) and save. The `web` template is already seeded on a fresh start.
+4. Start a **New chat** and enter a selector or question. Follow-up messages join the same session; approvals appear inline when a tool needs sign-off.
+5. Open **Artifacts** from the top-right menu to inspect the Dossier, Research map, **Link chart**, Evidence, Approvals, Runs & replay, Report, Benchmark, and Team views. Open **Watchlists** from the sidebar/topbar to monitor selectors over time.
 
-> If you start without any LLM configuration, apply the `web` template and restart `uv run scout serve` once. Scout then activates its deterministic `web-local` planner against the configured public sources and keeps every raw response as evidence.
+Routes are deep-linkable and reload-safe: `/`, `/cases/{id}`, `/cases/{id}/artifacts/{tab}`, `/cases/{id}/evidence/{evidenceId}`, `/cases/{id}/runs/{runId}`, `/search?q=...`, `/watchlists`, `/watchlists/{id}`.
 
 ### Docker
 
@@ -65,31 +67,48 @@ Open <http://127.0.0.1:8765>. The container runs as a non-root user, binds only 
 
 ---
 
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — component map, runtime topology, data flow, storage layout, security boundaries.
+- [SECURITY.md](SECURITY.md) — local-first threat model, secret handling, supported scope, private vulnerability reporting, residual risks.
+- [BENCHMARK.md](BENCHMARK.md) — hermetic and live-web benchmark methodology, metrics, baselines, task contribution rules.
+- [VALIDATION.md](VALIDATION.md) — local pilot results, hands-on OpenOSINT comparison, and what still requires user credentials/interviews.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — setup, checks, worktree conventions, MCP/provider/UI/benchmark contribution rules.
+- [CHANGELOG.md](CHANGELOG.md) — release history and notable changes.
+- [RELEASING.md](RELEASING.md) — versioning, artifact verification, container and release checklist.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — contributor expectations.
+
+---
+
 ## Why Scout
 
 Most AI-assisted OSINT workflows are either a packaged app with its own opinions or a general agent improvising with ad-hoc browsing. Scout fills the gap for analysts who want to **keep their own AI** while adding the engineering discipline investigations need:
 
 | | Packaged OSINT app | Raw agent + browser | **ScoutOSINT** |
 |---|---|---|---|
-| Tool surface | App-defined modules | Ad-hoc, can hallucinate capabilities | Registered MCP manifests only; schema/policy checked |
+| Tool surface | App-defined modules | Ad-hoc, can hallucinate capabilities | Registered MCP manifests only; input/output schema and policy checked |
 | Evidence | Varies | Citations scattered in chat | Every finding links to a retained evidence record + hash |
-| Identity analysis | Separate tool/workflow | Rebuilt by hand in prompts | Typed identity graph, relationship edges, `same_as` review |
-| Permissions | App settings | Prompt-only | Restricted-by-default policy, approvals, budgets, URL risk checks |
-| Replay & evaluation | Limited | None | Append-only event log, replay/diff, branches, benchmarks |
+| Identity analysis | Separate tool/workflow | Rebuilt by hand in prompts | Typed identity graph, relationship edges, `same_as` review, edit/merge |
+| Permissions | App settings | Prompt-only | Restricted-by-default policy, approvals, budgets, URL risk checks, sandbox modes |
+| Monitoring | Separate product/tier | Manual reruns | Local watchlists with deterministic change detection and opt-in scheduler |
+| Replay & evaluation | Limited | None | Append-only event log, SSE live updates, replay/diff, branches, benchmarks |
 | Model choice | Locked to vendor | Any | OpenAI-compatible, Anthropic, OpenCode Go, local models, deterministic fallback |
 
-Scout is **local-first**: case state, evidence blobs, provider keys, and logs stay on your machine. It is **MCP-first**: built-in tools are stdio MCP servers, and Scout can expose itself to other MCP clients. It is **independent**: other OSINT agents such as OpenOSINT and Aether are prior art/competitors, not dependencies or forks.
+Scout is **local-first**: case state, evidence blobs, provider keys, watchlists, and logs stay on your machine. It is **MCP-first**: built-in tools are stdio MCP servers, and Scout can expose itself to other MCP clients. It is **independent**: other OSINT agents such as OpenOSINT and Aether are prior art/competitors, not dependencies or forks.
 
 ---
 
 ## What's inside
 
 ### Chat-first investigation workspace
-- Dark graphite **harness-style chat UI**: sidebar sessions, conversation thread with concise collapsible activity steps, inline approval cards, and a per-session Artifacts pane hidden behind the topbar until outputs exist.
+- Dark graphite **harness-style chat UI** with a first-class **light theme**: sidebar sessions, conversation thread with concise collapsible activity steps, inline approval cards, and a per-session Artifacts pane hidden behind the topbar until outputs exist.
 - **Composer:** arrow sends; while an agent is active, an empty input turns into a square **Stop** button, while typed text sends via **Steer** (injects a live analyst note) or **Queue** (auto-sends after the current run, chosen by right-clicking the arrow or via the delivery control).
 - Resizable sidebar, chat/artifacts split, textareas, and modals; responsive drawer and touch-friendly layout on narrow screens.
 - Live provider/model selector populated from each configured profile's `/models` endpoint; assistant replies show the provider/model used.
-- Accessibility and motion polish: keyboard/focus handling, ARIA tabs/menus/dialogs, focus trapping, reduced-motion support, and sliding/fading transitions for panes, tabs, modals, menus, toasts, and new chat items.
+- **Routing & shortcuts:** reload-safe SPA routes for cases, artifact tabs, evidence items, run replay, global search, and watchlists; keyboard shortcuts (`/` search, `n` new chat, `?` help, `Escape` close).
+- **SSE live updates:** authenticated event streaming with heartbeats/reconnect and automatic fallback to polling if streaming is unavailable.
+- **Global search:** cross-case/current-case search across cases, nodes, edges, evidence, events, and reports with grouped results and match highlighting.
+- **Accessibility/motion:** keyboard/focus handling, ARIA tabs/menus/dialogs, focus trapping, reduced-motion support, and sliding/fading transitions for panes, tabs, modals, menus, toasts, and new chat items.
 
 ### Evidence-first research map and verification
 - **Research map nodes:** questions, hypotheses, leads, entities, evidence, findings, contradictions, gaps, and reports with typed edges.
@@ -99,17 +118,21 @@ Scout is **local-first**: case state, evidence blobs, provider keys, and logs st
 
 ### Identity-centric graph (Aether-style parity)
 - **Typed identities:** `person`, `username`, `profile`, `email`, `phone`, `organization`, `domain`, `url`, `ip`, `photo`, `location`, and `other`, with identity fields `username`, `email`, `phone`, `organization`, `location`, `profile_url`, validated `photo_url`/`avatar_url`, `platforms`, `status`, `confidence`, and linked `evidence_ids`.
-- **Selector-family encoding:** identity → circle, infrastructure → square, artifact/photo → diamond, contact → triangle, unknown → hollow.
+- **Selector-family encoding:** identity → circle, infrastructure → square, artifact/photo → diamond, contact → triangle, unknown → hollow — applied in the Link chart, Research map graph/cards, legend, inspector, and exports.
 - **Status-ring semantics:** confirmed/probable → solid ring, candidate → dashed ring + italic label, open → broken ring at 12 o'clock, excluded → hatched fill + strikethrough.
 - **Graph workspace:** photo/avatar cards with initials fallback, connectivity-sized plates, live new-node pulse, force-directed or grouped-column layouts, pan/zoom/scroll-zoom/auto-fit, drag-to-arrange, search/type/status filters, corner-bracket + crosshair selection with neighborhood dimming, and an inspector panel with citations and evidence links.
+- **Identity editing:** edit entities, delete entities with safe edge cascade, and merge duplicate identities through API, SDK, MCP tools, and UI (including field/identifier/evidence combining and relationship rewiring).
+- **Local media privacy:** remote identity photos/avatars load through the authenticated `/api/media` proxy/cache (SSRF-safe, raster-only, bounded, LRU eviction) instead of direct browser requests to third-party hosts; failed loads fall back to initials.
 - **Evidence-linked relationships:** typed edges (`same_as`, `alias_of`, `owns`, `operates`, `uses`, `works_at`, `member_of`, `located_in`, `contacted_via`, `has_account`, `has_profile`, `has_username`, `has_email`, `has_phone`, `has_photo`, `resides_at`, `registered_with`, etc.) with confidence/evidence metadata.
 - **Exports:** `scout.link_chart.v1` JSON, Markdown briefs, Mermaid, and standalone SVG (including a Python SVG export path); dossier and report exports carry the same identity fields.
 
-### Runs, branches, replay, and evaluation
+### Runs, branches, replay, evaluation, and watchlists
 - **Planner → Executor → Verifier → Reporter** loop with checkpoint/resume, automatic planner JSON repair/retry, transient provider retries, context compaction summaries, pause/cancel/steer, and per-run budgets (`max_tool_calls`, `max_tokens`, `max_cost_usd`, `max_seconds`, `max_steps`).
-- **Parallel branches:** fork a run into an isolated branch snapshot, inspect its map/report, and merge new/updated nodes and edges back.
-- **Replay and audit:** hash-chained append-only event log, event cursor pagination, run replay/diff, local diagnostics (`/api/diagnostics`, per-case diagnostics, JSONL logs).
-- **Benchmarks:** hermetic multi-playbook tasks plus explicit policy/prompt-injection checks; live-web suite with caching and snapshot bundles measuring citation accuracy, false positives, completeness, identity P/R/F1, policy adherence, injection resistance, tool error rate, cached-call ratio, reproducibility, time, cost, and tool calls.
+- **Tool result semantics:** tool outputs are classified as `ok` / `partial` / `error` (error-only provider payloads are not silently recorded as successful), while raw evidence is retained for provenance.
+- **Parallel branches:** fork a run into an isolated branch snapshot, inspect its map/report and diff, selectively merge nodes/edges with conflict policies (`prefer_branch`, `prefer_main`, `fail`), and audit merge conflicts/results.
+- **Replay and audit:** hash-chained append-only event log with cursor pagination, replay/diff, local diagnostics (`/api/diagnostics`, per-case diagnostics, JSONL logs), and schema migration tracking (SQLite schema v2).
+- **Benchmarks:** hermetic multi-playbook tasks plus explicit policy/prompt-injection/adversarial identity checks; live-web suite with caching and snapshot bundles measuring citation accuracy, false positives, completeness, identity P/R/F1, policy adherence, injection resistance, tool error rate, cached-call ratio, reproducibility, time, cost, and tool calls. External task files require provenance metadata (`source`, `license`, optional collector/date notes) and run via `scout benchmark --tasks FILE`.
+- **Local watchlists/monitoring:** persistent per-watchlist cases, deterministic change detection across evidence/findings/entities, change and run history, API/CLI/UI management, and an opt-in scheduler (`SCOUT_WATCHLIST_INTERVAL_SECONDS`). No external notification service or hosted account is required.
 - **Local team roles:** admin/analyst/viewer with hashed local tokens (`<data_dir>/team.json`, mode 0600); owner is implicit via the local API token.
 
 ---
@@ -120,9 +143,9 @@ Scout ships three installable built-in stdio MCP servers plus a Scout-as-MCP-ser
 
 ### OSINT ecosystem server (`osint`)
 
-Coverage and passive-by-default behavior were checked against the upstream [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) repository (v2.42.0, commit `2d35a8db`) as prior art; Scout keeps its own structured JSON schemas, policy engine, and evidence flow.
+Coverage and passive-by-default behavior were checked against the upstream [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) repository (v2.42.0, commit `2d35a8db`) as prior art; Scout keeps its own structured JSON schemas, policy engine, and evidence flow. It exposes **20 tools: 16 passive by default + 4 active enumeration tools hidden until opted in**.
 
-**Passive tools are listed by default. Active enumeration tools are hidden from `tools/list` and refused with a structured `disabled_in_passive_mode` error until you opt in with `--allow-active` or `SCOUT_OSINT_ALLOW_ACTIVE=1`.** Even after opt-in, Scout's restricted mode still requires analyst approval for active/high-noise tools.
+**Active tools are hidden from `tools/list` and refused with a structured `disabled_in_passive_mode` error until you opt in with `--allow-active` or `SCOUT_OSINT_ALLOW_ACTIVE=1`.** Even after opt-in, Scout's restricted mode still requires analyst approval for active/high-noise tools.
 
 | Tool | What it finds | Default | Needs |
 |---|---|---|---|
@@ -137,15 +160,19 @@ Coverage and passive-by-default behavior were checked against the upstream [Open
 | `github_lookup` | GitHub profile, recent repos, commit-discovered emails, or user search | passive / low | optional `GITHUB_TOKEN` |
 | `breach_lookup` | Have I Been Pwned v3 breach metadata/data classes for an email | passive / low | `HIBP_API_KEY` |
 | `abuseipdb_lookup` | AbuseIPDB v2 confidence score, reports, country/ISP, last report | passive / low | `ABUSEIPDB_API_KEY` |
-| `censys_lookup` | Censys host ports/services (IP) or certificate history/SANs (domain) | passive / low | `CENSYS_API_ID` + `CENSYS_SECRET` |
+| `censys_lookup` | Censys Platform v3 host ports/services (IP) or certificate history/SANs (domain), with legacy Search v2 fallback | passive / low | `CENSYS_API_TOKEN` (+ optional `CENSYS_ORG_ID`), or legacy `CENSYS_API_ID` + `CENSYS_SECRET` |
+| `urlscan_lookup` | URLScan page/task/verdict/lists/stats for an indicator (no scans submitted) | passive / low | optional `URLSCAN_API_KEY` |
+| `gdelt_search` | Keyless GDELT DOC 2.0 news article search with normalized metadata | passive / low | none |
+| `reverse_image_links` | Local Google Lens/Yandex/TinEye/Bing URL builder for a public `http(s)` image URL (no network) | passive / none | none |
+| `photo_metadata` | Bounded, SSRF-safe image fetch + format/dimensions/SHA-256 + pure-Python EXIF/GPS/camera/date/software/lens extraction | passive / low | none |
 | `holehe_check` | Sites with an account registered for an email (Holehe CLI) | active / high — off by default | local `holehe` |
 | `sherlock_search` | Username presence across public sites (Sherlock CLI) | active / high — off by default | local `sherlock` / `sherlock-project` |
 | `sublist3r_search` | Subdomain enumeration (Sublist3r CLI) | active / high — off by default | local `sublist3r` |
 | `phoneinfoga_search` | Phone carrier/country/line-type scan (PhoneInfoga CLI; output marked unverified) | active / high — off by default | local `phoneinfoga` |
 
-**Tool behavior:** every tool returns bounded JSON; errors are structured `{"error": "..."}` (`isError: true`). HTTP lookups use a hard 10s request timeout and a 2 MB response cap. VirusTotal URL lookups only read existing reports (`GET /urls/{id}`) and never submit a URL for analysis. Keys go in headers where the provider supports it (Shodan's official REST API requires a query key, which is redacted from errors). CLI wrappers validate input, use argv lists with `shell=False`, scrub API keys from the subprocess environment, enforce hard timeouts, and bound output/results.
+**Tool behavior:** every tool returns bounded JSON; errors are structured `{"error": "..."}` (`isError: true`). HTTP lookups use a hard 10s request timeout and a 2 MB response cap. VirusTotal URL lookups only read existing reports (`GET /urls/{id}`) and never submit a URL for analysis. Keys go in headers where the provider supports it (Shodan's official REST API requires a query key, which is redacted from errors). CLI wrappers validate input, use argv lists with `shell=False`, scrub API keys from the subprocess environment, enforce hard timeouts, bound output/results, and stream-kill over-limit output.
 
-Install optional active CLIs on the host running Scout (never auto-installed):
+Install optional active CLIs on the host running Scout (never auto-installed; `scout doctor` reports availability/version and install hints):
 
 ```bash
 uv tool install holehe             # or: pipx install holehe / pip install holehe
@@ -154,12 +181,12 @@ uv tool install sublist3r          # or: pipx install sublist3r / pip install su
 # PhoneInfoga: download a release binary from https://github.com/sundowndev/phoneinfoga/releases
 ```
 
-If a binary is missing, the tool returns an install hint and a `SCOUT_*_BIN` override suggestion. Active CLI wrappers honor `SCOUT_HOLEHE_BIN`, `SCOUT_SHERLOCK_BIN`, `SCOUT_SUBLIST3R_BIN`, and `SCOUT_PHONEINFOGA_BIN`.
+Active CLI wrappers honor `SCOUT_HOLEHE_BIN`, `SCOUT_SHERLOCK_BIN`, `SCOUT_SUBLIST3R_BIN`, and `SCOUT_PHONEINFOGA_BIN`.
 
 ### Public web + passive infrastructure server (`web`)
 
 - `web_search` — normalized, deduplicated results with per-provider errors. Default providers are the free keyless **Exa** remote MCP endpoint, **Wikipedia**, and **Wikidata**; optional keyed providers are Tavily, Brave, and Serper. DuckDuckGo HTML is legacy/explicit-only because automated scraping is blocked. Search providers run concurrently so one slow provider does not hide fast results.
-- `web_fetch` — bounded public `http(s)` fetcher with SSRF protections: blocks private/loopback/link-local/reserved addresses and redirect targets, validates every hop, uses hard DNS/connect/fetch timeouts, caps bytes/text/links, and extracts title/description/text/links. JavaScript-rendered pages fall back to metadata plus bounded same-origin bundle strings/links; scripts are never executed.
+- `web_fetch` — bounded public `http(s)` fetcher with SSRF protections: blocks private/loopback/link-local/reserved addresses and redirect targets, validates every hop with connect-time DNS pinning, uses hard timeouts, caps bytes/text/links, and extracts title/description/text/links. JavaScript-rendered pages fall back to metadata plus bounded same-origin bundle strings/links; scripts are never executed.
 - `wikipedia_search`, `wikipedia_summary`, `wikidata_search`, `wikidata_entity`, `github_user_search`, `github_user_profile`.
 - `certificate_transparency` (crt.sh), `wayback_snapshots` (Internet Archive CDX), `ip_exposure_profile` (Shodan InternetDB), `rdap_ip_lookup` (RDAP IP registration metadata).
 
@@ -171,13 +198,13 @@ Optional search keys: `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `SERPER_API_KEY`
 
 ### Scout as an MCP server
 
-Run `uv run scout mcp-server` (or `python -m scout.mcp_server.server`) to expose Scout to other MCP clients: cases, maps, runs, approvals, dossiers (`JSON`/`Markdown`), link charts/diagrams (`JSON`/`Markdown`/`Mermaid`/`SVG` with identity fields and evidence), skills, entity/relationship creation (`scout_add_entity` with identity fields and `scout_add_relationship`), and benchmark runs.
+Run `uv run scout mcp-server` (or `python -m scout.mcp_server.server`) to expose Scout to other MCP clients: cases, maps, runs, approvals, dossiers (`JSON`/`Markdown`), link charts/diagrams (`JSON`/`Markdown`/`Mermaid`/`SVG` with identity fields and evidence), skills, entity/relationship creation/update/delete/merge, and benchmark runs.
 
 ---
 
 ## Bring your own AI
 
-Scout is model-agnostic and capability-aware. Configure providers in the **Connect AI** UI, via `/api/providers`, the SDK, or environment variables. Write-only API keys are stored locally in `<data_dir>/provider_secrets.json` (mode 0600) and are never returned by the API or written to logs; environment-variable references are preferred on shared machines.
+Scout is model-agnostic and capability-aware. Configure providers in the **Connect AI** UI, via `/api/providers`, the SDK, or environment variables. Write-only API keys are stored locally in `<data_dir>/provider_secrets.json` (mode 0600, atomic replacement) and are never returned by the API or written to logs; environment-variable references are preferred on shared machines.
 
 | Provider | Notes |
 |---|---|
@@ -187,19 +214,20 @@ Scout is model-agnostic and capability-aware. Configure providers in the **Conne
 | **Local / Ollama** | Use the OpenAI-compatible preset with a local base URL; no external key required. |
 | **Deterministic fallback** | With no external model configured and the `web` server present, Scout uses the `web-local` planner against real public sources. Search tests use `ScriptedProvider`. |
 
-Provider profile/model selection is per run and shown on assistant replies. Where a provider exposes `/models`, the composer picker is populated live and displays provider + model names/IDs. Provider test/smoke endpoints are available from the UI/API.
+Provider profile/model selection is per run and shown on assistant replies. Where a provider exposes `/models`, the composer picker is populated live and displays provider + model names/IDs. Provider test/smoke endpoints and write-only secrets handling are available from the UI/API.
 
 ---
 
 ## Security and OPSEC
 
+- **Local-only service:** default loopback bind, per-install local API token (`X-Scout-Token` or Bearer), local RBAC roles, Host-header allowlist (`localhost`, `127.0.0.1`, `[::1]`; override `SCOUT_ALLOWED_HOSTS`, `*` disables checks), nonce-based CSP on the UI, security headers, and request-body size caps (5 MB general, 64 MB bundle import/restore).
 - **Passive-by-default policy:** restricted mode (default) asks for approval on active tools and policy-gated actions; unrestricted mode is an explicit per-run choice. Per-tool rules support `allow`/`ask`/`deny`, budgets, rate limits, and failure circuit breakers.
-- **Tool boundary:** only registered MCP manifests can be called; arguments are validated against schemas and scanned for URL risk (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal/unsupported hosts). Suspicious URLs require explicit approval in restricted mode even for passive tools.
-- **MCP servers are untrusted code:** env placeholders resolve only from allowlisted/configured variables; optional `bubblewrap`/Docker sandbox launch modes isolate processes; output JSON Schema validation and output caps apply.
-- **Evidence and prompt-injection isolation:** retrieved pages/snippets/metadata/tool output are untrusted evidence, never instructions. Findings must resolve to retained evidence.
-- **Attachments:** stored content-addressed; static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF active-content flags, archive entries, extracted URLs/domains). Explicit commands run only inside an isolated Docker or bubblewrap sandbox (`--network none`, read-only root, dropped caps), never on the host in static mode.
-- **Key handling:** never commit literal API keys. MCP config env values accept `${ENV_VAR}` references only; the web/API config path masks literal values. Shodan's official API requires its key in the request query string; Scout redacts it from errors and never returns it.
-- **Local data controls:** redaction presets (`secret`, `pii_email`, `pii_phone`, `credit_card`) and custom regex patterns, retention TTL metadata plus `scout prune` audit tombstones, redacted exports, local backup/restore/verify, and a per-install local API token.
+- **Tool boundary:** only registered MCP manifests can be called; arguments and JSON outputs are schema-validated with bounded sizes. URL risk scanning covers shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, and internal/unsupported hosts; suspicious URLs require approval in restricted mode even for passive tools.
+- **Untrusted MCP servers:** env placeholders resolve only from allowlisted/configured variables; servers can run `direct`, under `bubblewrap` (minimal read-only system mounts, private namespaces, dropped capabilities, scrubbed env), or non-root read-only Docker with network/resource limits.
+- **SSRF-safe fetches:** `web_fetch`, `/api/media`, and `photo_metadata` only allow public `http(s)` URLs, block private/loopback/link-local/reserved/multicast/special addresses, revalidate redirects, enforce timeouts/size caps, and use connect-time DNS-pinned HTTP transports by default. Media is restricted to standard ports, raster magic bytes, non-compressed responses, and bounded LRU cache.
+- **Evidence and prompt-injection isolation:** retrieved pages/snippets/metadata/tool output are untrusted evidence, never instructions. Findings must resolve to retained evidence; raw evidence downloads are always attachment downloads with `nosniff` and restrictive CSP.
+- **Attachments:** stored content-addressed; static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF active-content flags, archive entries, extracted URLs/domains). Explicit commands run only inside isolated Docker or bubblewrap sandboxes (network disabled, non-root/unprivileged, minimal mounts, scrubbed env, dropped caps), never on the host in static mode.
+- **Secrets and data:** atomic `0600` secret/config writers, `0700` data/case dirs, redaction presets (`secret`, `pii_email`, `pii_phone`, `credit_card`) + custom patterns, key redaction in provider errors/logs, backup/restore and case-import integrity/size/path/symlink checks, retention pruning with audit tombstones. OS keychain integration is not present—see [SECURITY.md](SECURITY.md) for that and other residual risks.
 - **No anonymity promise:** every third-party image/search/API provider sees the queries and your IP/key. Scout is an investigation harness, not an anonymity system.
 - **Authorized use:** use Scout only for lawful, authorized investigations. Respect target privacy, provider terms, and applicable law.
 
@@ -207,13 +235,13 @@ Provider profile/model selection is per run and shown on assistant replies. Wher
 
 ## Configuration
 
-Most settings can be configured in the web UI or per run; environment variables are useful for scripted/Docker setups and shared machines.
+Most settings can be configured in the web UI or per run; environment variables are useful for scripted/Docker setups and shared machines. Frontend routing, theme, search/SSE, watchlists, identity/media, and branch conflict UI are available in the local web app without extra configuration.
 
 ### Core and providers
 
 | Env var | Purpose |
 |---|---|
-| `SCOUT_DATA_DIR` | Local data directory (default `~/.local/share/scout`). Cases live under `cases/<case_id>/`; logs under `logs/`. |
+| `SCOUT_DATA_DIR` | Local data directory (default `~/.local/share/scout`). Cases live under `cases/<case_id>/`; watchlists in `watchlists.json`; logs under `logs/`. |
 | `SCOUT_API_TOKEN` | Optional token override for SDK/CLI clients. |
 | `SCOUT_LLM_PROVIDER` | `openai` (default/OpenAI-compatible), `anthropic`, or `opencode`. Unset with no base URL/model uses the deterministic local fallback planner (or `web-local` when public-web tools are configured). |
 | `SCOUT_LLM_BASE_URL` / `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` | OpenAI-compatible provider configuration (e.g. `https://api.deepseek.com/v1`, `deepseek-chat`). Keys can also come from `DEEPSEEK_API_KEY`/`OPENAI_API_KEY`. |
@@ -230,17 +258,20 @@ Most settings can be configured in the web UI or per run; environment variables 
 
 | Env var | Purpose |
 |---|---|
-| `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in local config; add public-web/DNS/OSINT servers via the MCP manager or `scout connect`. |
+| `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in local config; fresh real startup seeds the keyless `web` template; add DNS/OSINT servers via the MCP manager or `scout connect`. |
+| `SCOUT_ALLOWED_HOSTS` | Comma-separated extra Host allowlist entries for the local API (default `localhost,127.0.0.1,[::1]` plus test client). `*` disables Host validation—use only behind access control. |
 | `SCOUT_WEB_SEARCH_PROVIDERS` | Comma-separated search provider order (default `exa,wikipedia,wikidata`; optional `tavily,brave,serper,duckduckgo`). |
 | `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY` / `SERPER_API_KEY` | Optional keyed search providers for `web_search`. |
 | `SHODAN_API_KEY` / `VIRUSTOTAL_API_KEY` / `IP2LOCATION_API_KEY` | Keys for OSINT server Shodan, VirusTotal v3, and IP2Location.io tools. |
 | `HIBP_API_KEY` / `ABUSEIPDB_API_KEY` | Keys for Have I Been Pwned breach lookup and AbuseIPDB v2. |
-| `CENSYS_API_ID` / `CENSYS_SECRET` | Censys Search v2 credentials (HTTP Basic auth). |
-| `IPINFO_TOKEN` / `GITHUB_TOKEN` | Optional tokens for ipinfo.io and higher-limit GitHub API lookups. |
+| `CENSYS_API_TOKEN` / `CENSYS_ORG_ID` | Censys Platform v3 personal access token + optional organization ID. |
+| `CENSYS_API_ID` / `CENSYS_SECRET` | Legacy Censys Search v2 Basic-auth credentials fallback. |
+| `URLSCAN_API_KEY` / `IPINFO_TOKEN` / `GITHUB_TOKEN` | Optional/keys for URLScan, ipinfo.io, and higher-limit GitHub API lookups. |
 | `SCOUT_OSINT_ALLOW_ACTIVE` | `1`/`true`/`yes`/`on` exposes active OSINT tools (`holehe_check`, `sherlock_search`, `sublist3r_search`, `phoneinfoga_search`); same as `--allow-active`. |
 | `SCOUT_HOLEHE_BIN` / `SCOUT_SHERLOCK_BIN` / `SCOUT_SUBLIST3R_BIN` / `SCOUT_PHONEINFOGA_BIN` | Optional executable path overrides for active CLI wrappers. |
+| `SCOUT_RUN_REAL_OSINT_SMOKE` | Set to `1` (plus provider keys/CLIs) to run opt-in real OSINT smoke tests. |
 
-### Safety, policy, and retention
+### Safety, retention, scheduling, and watchlists
 
 | Env var | Purpose |
 |---|---|
@@ -253,6 +284,8 @@ Most settings can be configured in the web UI or per run; environment variables 
 | `SCOUT_REDACTION_PRESETS` | Comma-separated redaction presets (`secret` default, `pii_email`, `pii_phone`, `credit_card`). |
 | `SCOUT_REDACTION_PATTERNS` | Optional JSON list `[{"name": "...", "pattern": "regex"}]` merged with preset rules. |
 | `SCOUT_RETENTION_POLICY` / `SCOUT_RETENTION_DAYS` | Retention label recorded on evidence / default TTL days for new evidence (also per-case `retention_ttl_days`). |
+| `SCOUT_AUTO_PRUNE_EXPIRED` / `SCOUT_AUTO_PRUNE_INTERVAL_SECONDS` | Opt-in periodic automatic retention pruning (`1` enables; default off; interval default 3600s). Skips cases with active runs and records `evidence_pruned` tombstones with operator `auto`. |
+| `SCOUT_WATCHLIST_INTERVAL_SECONDS` | Opt-in background watchlist scheduler interval in seconds; unset/0 disables scheduling (watchlists can still be run manually via UI/API/CLI). |
 
 ---
 
@@ -262,12 +295,15 @@ Most settings can be configured in the web UI or per run; environment variables 
 
 ```bash
 uv run scout serve --host 127.0.0.1 --port 8765
+uv run scout init                       # explicit data-dir init; fresh serve also auto-seeds web template
 uv run scout doctor
 uv run scout connect --list
 uv run scout connect --templates
-uv run scout benchmark                 # hermetic suite
-uv run scout benchmark --suite live    # live-web suite
-uv run scout mcp-server                # expose Scout to other MCP clients
+uv run scout benchmark                  # hermetic suite (9 built-in tasks + adversarial checks)
+uv run scout benchmark --suite live     # live-web-style suite
+uv run scout benchmark --tasks FILE     # provenance-tagged external tasks
+uv run scout mcp-server                 # expose Scout to other MCP clients
+uv run scout search "query" --limit 10  # cross-case search API
 uv run scout skills
 uv run scout skills domain-infrastructure --format markdown
 uv run scout attachment-upload CASE_ID ./file.pdf
@@ -287,6 +323,11 @@ uv run scout dossier CASE_ID --output dossier.md
 uv run scout export-case CASE_ID --output case.zip --redact
 uv run scout diagnostics CASE_ID
 uv run scout team-add "Viewer" --role viewer
+uv run scout watchlist add --name "Example watch" --selector "example.com" \
+  --question "What public sources mention example.com?" --interval 3600
+uv run scout watchlist list
+uv run scout watchlist run WATCHLIST_ID
+uv run scout watchlist changes WATCHLIST_ID
 ```
 
 Local maintenance: `scout backup backup.zip`, `scout restore backup.zip`, `scout verify`, `scout prune --dry-run` / `scout prune --yes`.
@@ -297,6 +338,8 @@ Local maintenance: `scout backup backup.zip`, `scout restore backup.zip`, `scout
 from scout.sdk import ScoutClient
 
 with ScoutClient() as client:
+    # Cross-case search and paginated helpers are also available.
+    hits = client.search("example.com", limit=10)
     case = client.create_case(
         title="SDK case",
         question="What public sources mention example.com?",
@@ -315,17 +358,19 @@ with ScoutClient() as client:
     pdf = client.export_report(case["id"], "pdf")
 ```
 
+The SDK also covers identity entity update/delete/merge, media fetch helpers, run merge conflict policies, watchlist CRUD/run/changes, event streaming/pagination helpers, providers/team/skills/benchmarks/diagnostics, and export/import.
+
 ### Local API and web UI
 
-`scout serve` exposes FastAPI + OpenAPI at `http://127.0.0.1:8765` with a per-install local token and local RBAC. Key endpoints include cases (chat sessions), maps, entities/relationships (identity fields + evidence links), link-chart diagrams (`/diagram?format=json|markdown|mermaid|svg`), evidence, attachments, runs (including `message` follow-ups), approvals, decisions, identity edges, dossiers (`?format=json|markdown`), skills, reports, export/import, team, providers, benchmarks, and diagnostics.
+`scout serve` exposes FastAPI + OpenAPI at `http://127.0.0.1:8765` with a per-install local token and local RBAC. Key endpoints include cases (chat sessions), maps, entities/relationships (`PATCH`/`DELETE`/merge identity endpoints, identity fields + evidence links), link-chart diagrams (`/diagram?format=json|markdown|mermaid|svg`), evidence, attachments, runs (including `message` follow-ups, diff, fork, selective/conflict-aware merge), approvals, decisions, identity edges, dossiers (`?format=json|markdown`), skills, reports, export/import, team, providers, benchmarks, diagnostics, `/api/search`, SSE event streams (`/api/cases/{id}/events/stream`), authenticated media proxy (`/api/media`), paginated list endpoints, and watchlists (`/api/watchlists`, `/api/watchlists/{id}/run|changes|runs`). Health reports readiness/schema info.
 
-The web UI is fully self-contained static HTML/CSS/JS served by Scout — no frontend build step is required to run it. The top-right menu provides Artifacts, **Connect AI**, **MCP tools**, Refresh, Export, Import, Advanced setup, Reset layout, and Settings.
+The web UI is fully self-contained static HTML/CSS/JS served by Scout — no frontend build step is required to run it. The top-right menu provides Artifacts, **Connect AI**, **MCP tools**, Search, Theme (dark/light), Watchlists, Refresh, Export, Import, Advanced setup, Reset layout, and Settings. The sidebar includes New chat, session search, and Watchlists; all primary routes are deep-linkable and reload-safe.
 
 ---
 
 ## Development
 
-Expectations for contributors and coding agents:
+Expectations for contributors and coding agents are in [CONTRIBUTING.md](CONTRIBUTING.md). Quick local checks:
 
 ```bash
 uv run pytest
@@ -333,57 +378,68 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
 for f in src/scout/web/static/js/*.js; do node --check "$f"; done
+scripts/check.sh            # combined local checks
+scripts/check.sh --release  # additionally builds/verifies wheel + sdist
 ```
 
-Current checks: **334 passed, 1 skipped** (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax checks are clean. `scout doctor` validates data dir, SQLite, provider, redaction, MCP servers/sandbox availability, and case integrity.
+Current checks: **430 passed, 15 skipped** (14 opt-in real-OSINT smokes + 1 opt-in real-provider smoke); `mypy src tests`, `ruff check`, `ruff format --check`, and JS syntax checks are clean. CI is defined in `.github/workflows/ci.yml` (lint/format/mypy/pytest/static+forbidden-substring scan/JS syntax, Compose config/Docker build/health smoke) and `release-check.yml` (manual artifact build/verify). Docker build + container health smoke and wheel/sdist verification passed locally.
 
 ### Project layout
 
 ```text
 src/scout/
   domain/        # Pydantic contracts: research map, identity entities, evidence, events, tools, policy, case
-  store/         # SQLite event/case store, content-addressed blobs, export/import, run/approval models
+  store/         # SQLite event/case store (schema v2 migrations), content-addressed blobs, watchlist store, export/import
   policy/        # deterministic policy engine
   providers/     # provider adapters (OpenAI-compatible, Anthropic, command/OpenCode, web-local, Scripted) + profiles
-  tools/         # MCP stdio gateway + tool registry/manifests + output validation
+  tools/         # MCP stdio gateway + tool registry/manifests + schema/output validation + sandbox launch
   mcp_fixture/   # internal hermetic test MCP server
-  web_tools/     # public web search/fetch/Wikipedia/Wikidata/GitHub tools + SSRF-safe fetcher
+  web_tools/     # public web search/fetch/Wikipedia/Wikidata/GitHub tools + SSRF-safe bounded fetcher
   web_mcp/       # public web tools MCP server
   dns_tools/     # passive DoH DNS, SPF/DKIM/DMARC, RDAP WHOIS, bank-domain allowlist
   dns_mcp/       # passive DNS/email-auth/WHOIS MCP server
-  osint_tools/   # OSINT ecosystem clients/CLI wrappers/APIs + dorks
-  osint_mcp/     # passive-by-default OSINT ecosystem MCP server
-  security/      # URL risk assessment helpers
-  attachment_sandbox.py  # attachment static analysis + Docker/bubblewrap sandbox runner
+  osint_tools/   # OSINT ecosystem clients/CLI wrappers/APIs, dorks, photo metadata/reverse links
+  osint_mcp/     # passive-by-default OSINT ecosystem MCP server (20 tools: 16 passive + 4 active opt-in)
+  security/      # URL risk assessment, pinned DNS-pinned HTTP transport, bounded HTTP helpers, atomic files, sandbox helpers
+  media.py       # authenticated SSRF-safe image proxy/cache
+  attachment_sandbox.py  # attachment static analysis + isolated Docker/bubblewrap sandbox runner
   mcp_server/    # Scout-as-MCP-server for other MCP clients
-  runtime/       # playbooks, prompts, planner loop, verifier, reporter, diagram exports, redaction, service layer
-  api/           # FastAPI local API, RBAC auth, request models
-  web/static/    # self-contained HTML/CSS/JS web UI (identity graph, motion system, accessibility polish)
-  benchmarks/    # starter benchmark runner and metrics
+  runtime/       # playbooks, prompts, planner loop, verifier, reporter, diagram exports, redaction, retention, watchlists, service layer
+  search.py      # cross-case/case-scoped search service
+  streaming.py   # SSE event stream service
+  branch_ops.py  # branch diff/merge conflict operations
+  pagination.py  # opaque cursor pagination helpers
+  api/           # FastAPI local API, RBAC auth, security middleware, request models, SPA fallback
+  web/static/    # self-contained HTML/CSS/JS UI (routing, themes, SSE, search, watchlists, identity graph, motion/a11y)
+  benchmarks/    # hermetic/live benchmark runner, tasks, metrics, provenance-tagged external task loader
   observability.py  # local JSONL diagnostics
   team.py        # local team profiles/roles/hashed tokens
   sdk.py         # Python client SDK
   cli.py         # `scout` CLI
   knowledge/     # built-in OSINT skills pack (MIT-attributed distillation)
-tests/           # domain, store, policy, providers, MCP, identity/link chart, runtime, API, SDK tests
+tests/           # domain, store, policy, providers, MCP, OSINT/photo, identity/link chart, security, runtime, API, SDK tests
+.github/         # CI/release workflows, issue forms, PR template, Dependabot
+scripts/         # local checks, release artifact verification
+validation/      # redacted local pilot results artifact
 ```
 
 ### Design references and prior art
 
 Scout is independent and does not fork, vendor, or depend on other OSINT agents. We study public prior art and adapt safe patterns where useful:
 
-- [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) — reference for passive-by-default OSINT MCP tool coverage/labeling; Scout keeps its own schemas, policy/evidence model, and does not include OpenOSINT's agent runtime.
-- [Aether](https://github.com/fknMega/Aether) — reference for identity-centric graph encoding (selector shapes, status rings, neighborhood focus, inspector UX); Scout keeps its own dark chat workspace, evidence model, and does not auto-fetch remote images/favicons.
+- [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) — reference for passive-by-default OSINT MCP tool coverage/labeling; Scout keeps its own schemas, policy/evidence model, and does not include OpenOSINT's agent runtime. See [VALIDATION.md](VALIDATION.md) for the hands-on keyless CLI comparison.
+- [Aether](https://github.com/fknMega/Aether) — reference for identity-centric graph encoding (selector shapes, status rings, neighborhood focus, inspector UX); Scout keeps its own dark/light chat workspace, evidence model, and does not auto-fetch remote images/favicons.
 - [Frangelbarrera/osint-agent-skills](https://github.com/Frangelbarrera/osint-agent-skills) — source of curated MIT-attributed OSINT tradecraft distilled into Scout's built-in skills pack.
 
 ---
 
 ## Status
 
-- **Working local MVP+:** local API, full web UI, Python SDK, MCP server exposure, CLI, local team roles, parallel run branches, playbooks/skills, benchmarks, diagnostics, Docker packaging, built-in web/DNS/OSINT MCP servers, and identity-centric graph.
+- **Working local MVP+:** local API, full web UI with routing/dark+light themes/live SSE/global search/watchlists, Python SDK, MCP server exposure, CLI, local team roles, parallel run branches with conflict-aware merge, playbooks/skills, benchmarks, diagnostics, Docker packaging, built-in web/DNS/OSINT MCP servers, identity-centric graph, media proxy cache, and local monitoring.
 - **Local-only:** no hosted backend, accounts, telemetry, or server-side user-data storage.
 - **Naming:** working names are **Scout AI** and **ScoutOSINT**; the final product name is still open.
-- **Help and contributions:** open an issue or pull request in the [ScoutOSINT repository](https://github.com/abeb021/ScoutOSINT). Contributions should keep tests, lint, type checks, and deterministic/hermetic MCP behavior green.
+- **Help and contributions:** open an issue or pull request in the [ScoutOSINT repository](https://github.com/abeb021/ScoutOSINT). See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **Validation scope:** see [VALIDATION.md](VALIDATION.md). Local hermetic/fixture validation and a keyless OpenOSINT comparison were run; real paid-provider/competitor-account benchmarks, buyer interviews, and rendered browser E2E checks still require user credentials/accounts or a browser-equipped environment.
 - **Responsible use:** use Scout only for lawful, authorized investigations. Search/API providers see your queries; Scout is not an anonymity tool.
 
 ## License

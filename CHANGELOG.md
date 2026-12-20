@@ -9,33 +9,70 @@ include breaking changes).
 
 ### Added
 
-- GitHub Actions CI workflow running Ruff lint/format, strict mypy, hermetic
-  pytest, static asset/forbidden-substring checks, JavaScript syntax checks, and
-  a Docker Compose config/build/health smoke test.
-- Manual release artifact workflow and `scripts/check_release.py` to build and
-  verify wheel/sdist contents without publishing; `scripts/check.sh` local check
-  runner.
-- Root community/operations documentation: `CONTRIBUTING.md`, `SECURITY.md`,
-  `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, `RELEASING.md`, `BENCHMARK.md`,
-  `ARCHITECTURE.md`, and `VALIDATION.md`; GitHub issue forms, PR template, and
-  Dependabot configuration.
-- External benchmark task files with required provenance metadata (`source`,
-  `license`, and optional collector/date/ground-truth notes), accepted by both
-  hermetic and live-web suites and the `scout benchmark --tasks FILE` CLI.
-- Additional hermetic benchmark tasks for company and domain negative/empty
-  cases plus an adversarial identity false-match guard check and
-  `adversarial_check_pass_rate` metric.
-- Benchmark UI metric label for adversarial check rate.
+- **UI routing, themes, live updates, and analyst UX:** History-API SPA routes
+  and server deep-link fallback (`/cases/...`, `/search`, `/watchlists`),
+  first-class light theme + persisted theme toggle, authenticated SSE live
+  event streaming with polling fallback, cross-case global search overlay with
+  grouped results/highlighting, branch diff/merge/conflict panel, timeline
+  filters, evidence comparison, bulk review actions, keyboard shortcuts, and
+  full ARIA/focus/responsive/contrast polish.
+- **Local watchlists/monitoring:** persistent `watchlists.json` store with
+  atomic writes, deterministic evidence/findings/entities change detection,
+  change/run history, opt-in scheduler (`SCOUT_WATCHLIST_INTERVAL_SECONDS`),
+  API/SDK/CLI management, `/watchlists` UI, and backup/restore allowlist.
+- **Search, streaming, branches, pagination, migrations:** full-text search
+  service/API/SDK/CLI, SSE event-stream endpoint, branch diff/merge conflict
+  detection + selective node/edge merge policies, backward-compatible cursor
+  pagination across core list endpoints, and SQLite schema v2 migration
+  runner/indexes.
+- **Identity/media workflow:** entity update/delete/merge APIs, SDK and MCP
+  tools, audit events (`NODE_UPDATED`, `NODE_REMOVED`, `EDGE_REMOVED`,
+  `ENTITY_MERGED`), UI edit/delete/merge modals, authenticated SSRF-safe
+  raster media proxy/cache with LRU eviction and frontend blob loading, and
+  selector-family shapes in the research-map entity graph.
+- **OSINT/photo extensions:** Censys Platform v3 (`CENSYS_API_TOKEN` /
+  `CENSYS_ORG_ID`) with legacy v2 fallback, URLScan lookup, keyless GDELT news
+  search, local reverse-image link builder, pure-Python bounded photo
+  EXIF/GPS metadata extraction, and `scout doctor` optional CLI availability/
+  version/install-hint checks.
+- **Runtime/onboarding:** zero-friction first-run auto-seed of the keyless
+  `web` template and `web-local` fallback, explicit `scout init`, tool result
+  status classification (`ok` / `partial` / `error`), opt-in periodic
+  retention pruning with tombstones (`SCOUT_AUTO_PRUNE_EXPIRED`), and
+  cancellation/recovery lifecycle hardening.
+- **CI, release, and docs:** GitHub Actions CI + manual release-check
+  workflows, SHA-pinned actions, `scripts/check.sh --release`,
+  `scripts/check_release.py` wheel/sdist verification, `CONTRIBUTING.md`,
+  `SECURITY.md`, `CODE_OF_CONDUCT.md`, `RELEASING.md`, `BENCHMARK.md`,
+  `ARCHITECTURE.md`, `VALIDATION.md`, root issue/PR templates, Dependabot,
+  provenance-tagged external benchmark task files (`scout benchmark --tasks`),
+  and focused local validation pilot results in `validation/`.
+- **Benchmarks/checks:** expanded hermetic suite (9 tasks) with adversarial
+  identity false-match guard and metric, plus live fixture-fallback baseline
+  documentation and 430 passing tests / 15 opt-in skips.
 
 ### Changed
 
-- Docker build now copies `LICENSE` alongside `pyproject.toml` and `README.md`
-  for consistent package metadata.
+- Docker build copies `LICENSE`; package metadata declares MIT; README rewritten
+  around current features, quickstart, docs, OSINT tools, and security posture.
+- Tests/typing fully green: `mypy src tests` zero errors, ruff/format and JS
+  syntax checks clean.
 
 ### Security
 
-- No security fixes in this unreleased docs/CI/benchmark batch; see the
-  repository security policy for private reporting.
+- Host-header allowlist middleware + `no-store` index responses to block
+  DNS-rebinding token exposure; nonce-based CSP and security headers across UI/
+  reports/SVG/raw downloads; raw evidence always served as sandboxed attachment
+  downloads.
+- Hardened bubblewrap/Docker sandboxes: minimal read-only system mounts, private
+  namespaces, capability drops, scrubbed env, non-root container execution and
+  network restrictions.
+- MCP tool argument JSON-Schema validation and input/output/protocol size caps;
+  connect-time DNS-pinned SSRF-safe HTTP transport for web/media/photo fetches;
+  bounded external OSINT HTTP/CLI streams; atomic `0600` secret/state writes and
+  `0700` data/case dirs; provider/model/error redaction hardening; case-bundle
+  import and backup restore integrity/size/path/symlink protections; API body
+  size caps; provider-model RBAC hardening; release wheel zip-slip protection.
 
 ## [0.1.0] - 2026-12-20
 
