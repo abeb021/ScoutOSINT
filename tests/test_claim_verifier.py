@@ -275,3 +275,48 @@ def test_claim_with_only_protected_number_scored_as_grounded() -> None:
     assert missing.supported is False
     assert missing.score == 0.0
     assert missing.missing_numbers == ["1"]
+
+
+def test_json_escaped_unicode_evidence_and_dmy_dates_are_grounded() -> None:
+    evidence = json.dumps(
+        {
+            "title": "Герман Янгалин",
+            "snippet": "Родился в Уфе, изобретатель; публикация 2022-05-31",
+        },
+        ensure_ascii=True,
+    )
+    assert "\\u0413" in evidence
+
+    result = verify_claim(
+        "Герман Янгалин родился в Уфе как изобретатель 31.05.2022",
+        [evidence],
+    )
+
+    assert result.supported is True
+    assert result.missing_terms == []
+    assert result.missing_numbers == []
+
+
+def test_long_missing_term_reason_is_summarized() -> None:
+    claim = " ".join(f"неизвестноеслово{index}" for index in range(40))
+    result = verify_claim(claim, ["другое свидетельство"])
+
+    assert result.supported is False
+    assert "more)" in result.reason
+    assert len(result.reason) < 512
+    assert len(result.missing_terms) == 40
+
+
+def test_schemeless_url_with_path_matches_evidence_url() -> None:
+    evidence = json.dumps(
+        {"url": "https://xn--b1aaffobumib0c5a.xn--p1ai/vdohnovitel/51"},
+        ensure_ascii=True,
+    )
+    result = verify_claim(
+        "Profile page xn--b1aaffobumib0c5a.xn--p1ai/vdohnovitel/51 discusses ideas.",
+        [evidence],
+    )
+
+    assert result.supported is True
+    assert result.missing_numbers == []
+    assert result.missing_identifiers == []

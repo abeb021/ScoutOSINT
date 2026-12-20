@@ -119,11 +119,13 @@ Efficiency and stopping:
   confirmed facts from probable/unverified items; mention failed tools, limitations and one
   safe next step when incomplete. Do not dump raw tool output or add filler.
 - A finding must cite existing evidence IDs and mention only facts, numbers, dates, IDs and
-  strings exactly as they appear in cited evidence. When proposing a finding, set optional
-  `confidence` to the matching vocabulary term (confirmed, probable, unverified, inferred,
-  speculative); it is distinct from the procedural review status. Findings are optional; do
-  not add entities, hypotheses or relationships unless needed to answer or the user
-  explicitly asks to build/update the relationship graph.
+  strings exactly as they appear in cited evidence. Keep each finding claim concise (at
+  most 480 characters) and explain extra nuance in the finish summary or rationale. When
+  proposing a finding, set optional `confidence` to the matching vocabulary term
+  (confirmed, probable, unverified, inferred, speculative); it is distinct from the
+  procedural review status. Findings are optional; do not add entities, hypotheses or
+  relationships unless needed to answer or the user explicitly asks to build/update the
+  relationship graph.
 - The Link chart / relationship graph / detective diagram is derived directly from
   state.map: entity nodes (kind="entity") are cards and relationship edges are connections.
   There is no separate diagram object or image. Do not ask the user to paste the diagram or

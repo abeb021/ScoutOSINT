@@ -13,6 +13,7 @@ fast structural guardrail, not a substitute for analyst review.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -377,6 +378,11 @@ _DASH_TRANSLATION = str.maketrans(
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
+_TLD_PATTERN = r"(?:[a-z]{2,24}|xn--[a-z0-9-]{2,59})"
+_SCHEMELESS_URL_RE = re.compile(
+    rf"(?<![\w@./-])(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.)+{_TLD_PATTERN}/[^\s<>\"'`]+",
+    re.IGNORECASE,
+)
 _EMAIL_RE = re.compile(r"(?<![\w.+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w-])", re.IGNORECASE)
 _URL_RE = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>\"'`]+", re.IGNORECASE)
 _HANDLE_RE = re.compile(r"(?<![\w@])@\w(?:[\w-]*\w)?")
@@ -392,7 +398,7 @@ _PHONE_RE = re.compile(
 _HYPHEN_ID_RE = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(?![\w-])", re.IGNORECASE)
 _HASH_ID_RE = re.compile(r"(?<![\w-])(?=[0-9a-f]*\d)[0-9a-f]{7,64}(?![\w-])", re.IGNORECASE)
 _DOMAIN_RE = re.compile(
-    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w-])",
+    rf"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.)+{_TLD_PATTERN}(?![\w-])",
     re.IGNORECASE,
 )
 
@@ -439,6 +445,41 @@ def _coerce_text(value: object) -> str:
     if value is None:
         return ""
     return str(value)
+
+
+def _expand_json_evidence(text: str) -> str:
+    """Decode JSON/escaped evidence into searchable text.
+
+    Tool evidence is often stored as JSON with non-ASCII characters escaped as
+    ``\\uXXXX`` (for example Cyrillic snippets from web search). Scanning the raw
+    serialized form would mark those terms as absent, so flatten decoded JSON
+    strings and scalar values instead.
+    """
+
+    stripped = text.strip()
+    if not stripped or stripped[0] not in '{["':
+        return text
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, ValueError):
+        return text
+    chunks: list[str] = []
+
+    def visit(value: object) -> None:
+        if isinstance(value, str):
+            chunks.append(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                chunks.append(str(key))
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+        elif value is not None:
+            chunks.append(str(value))
+
+    visit(parsed)
+    return "\n".join(chunks) if chunks else text
 
 
 def _normalize_surface(text: str) -> str:
@@ -491,6 +532,9 @@ def _identifier_key(kind: str, raw: str) -> tuple[str, str]:
     cleaned = _normalize_text(raw).strip()
     if kind == "url":
         cleaned = cleaned.rstrip(_TRAILING_PUNCTUATION).rstrip("/")
+        cleaned = re.sub(r"^[a-z][a-z0-9+.-]*://", "", cleaned)
+        if cleaned.startswith("www."):
+            cleaned = cleaned[4:]
         return cleaned, f"url:{cleaned}"
     if kind == "domain":
         cleaned = cleaned.strip(_TRAILING_PUNCTUATION).rstrip(".")
@@ -560,6 +604,11 @@ def _extract_identifiers(text: str) -> tuple[list[_Identifier], list[tuple[int, 
         add_match("email", match.start(), match.end(), match.group(0))
 
     for match in _URL_RE.finditer(text):
+        raw = match.group(0).rstrip(_TRAILING_PUNCTUATION)
+        if raw:
+            add_match("url", match.start(), match.start() + len(raw), raw)
+
+    for match in _SCHEMELESS_URL_RE.finditer(text):
         raw = match.group(0).rstrip(_TRAILING_PUNCTUATION)
         if raw:
             add_match("url", match.start(), match.start() + len(raw), raw)
@@ -659,8 +708,18 @@ def _extract_numbers_and_dates(text: str) -> list[_NumberToken]:
             and 1 <= year <= 9999
         ):
             continue
+        # Normalize both day-first (31.05.2022) and month-first (05/31/2022)
+        # forms to the same ISO date key used for YYYY-MM-DD evidence.
+        if first > 12:
+            day, month = first, second
+        elif second > 12:
+            month, day = first, second
+        else:
+            day, month = first, second
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            continue
         display = re.sub(r"\s+", " ", match.group(0).strip())
-        key = f"date:{first:02d}-{second:02d}-{year:04d}"
+        key = f"date:{year:04d}-{month:02d}-{day:02d}"
         tokens.append(_NumberToken(display=display, key=key))
         date_spans.append((match.start(), match.end()))
 
@@ -728,6 +787,25 @@ def _identifier_found(
     return False
 
 
+_REASON_ITEM_LIMIT = 12
+_REASON_ITEM_CHARS = 260
+_REASON_MAX_CHARS = 480
+
+
+def _summarize_items(items: list[str], limit: int = _REASON_ITEM_LIMIT) -> str:
+    shown: list[str] = []
+    used = 0
+    for item in items[:limit]:
+        extra = len(item) + (2 if shown else 0)
+        if shown and used + extra > _REASON_ITEM_CHARS:
+            break
+        shown.append(item)
+        used += extra
+    omitted = len(items) - len(shown)
+    suffix = f" (+{omitted} more)" if omitted > 0 else ""
+    return f"{', '.join(shown)}{suffix}"
+
+
 def _build_reason(
     *,
     has_terms: bool,
@@ -743,14 +821,19 @@ def _build_reason(
 
     failures: list[str] = []
     if missing_numbers:
-        failures.append(f"numbers not found in evidence: {', '.join(missing_numbers)}")
+        failures.append(f"numbers not found in evidence: {_summarize_items(missing_numbers)}")
     if missing_identifiers:
-        failures.append(f"identifiers not found in evidence: {', '.join(missing_identifiers)}")
+        failures.append(
+            f"identifiers not found in evidence: {_summarize_items(missing_identifiers)}"
+        )
     if has_terms and score < threshold:
-        missing_suffix = f"; missing: {', '.join(missing_terms)}" if missing_terms else ""
+        missing_suffix = f"; missing: {_summarize_items(missing_terms)}" if missing_terms else ""
         failures.append(f"insufficient term overlap: {score:.2f} < {threshold:.2f}{missing_suffix}")
     if failures:
-        return "; ".join(failures)
+        summary = "; ".join(failures)
+        if len(summary) > _REASON_MAX_CHARS:
+            return summary[: _REASON_MAX_CHARS - 1].rstrip() + "…"
+        return summary
     return f"claim grounded in evidence (score {score:.2f})"
 
 
@@ -790,7 +873,7 @@ def verify_claim(
     evidence_normalized_parts: list[str] = []
 
     for raw_text in evidence_texts:
-        surface_evidence = _normalize_surface(_coerce_text(raw_text))
+        surface_evidence = _normalize_surface(_expand_json_evidence(_coerce_text(raw_text)))
         norm_evidence = surface_evidence.lower()
         evidence_normalized_parts.append(norm_evidence)
 

@@ -7,6 +7,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from html.parser import HTMLParser
 from typing import Any
@@ -16,7 +17,7 @@ import httpx
 
 from .fetch import USER_AGENT
 
-DEFAULT_TIMEOUT = 10.0
+DEFAULT_TIMEOUT = 8.0
 DEFAULT_PROVIDERS = "exa,wikipedia,wikidata"
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 EXA_MCP_URL = "https://mcp.exa.ai/mcp"
@@ -1082,29 +1083,60 @@ def multi_search(
 
     limit = max(int(max_results), 1)
     names = _parse_provider_names(providers)
-    used: list[str] = []
-    errors: list[dict[str, str]] = []
-    raw_results: list[dict[str, Any]] = []
+    provider_funcs: dict[str, Any] = {}
     for name in names:
         func = _resolve_provider(name)
-        if func is None:
-            errors.append({"provider": name, "error": f"unknown provider: {name}"})
-            continue
-        used.append(name)
+        if func is not None:
+            provider_funcs[name] = func
+
+    results_by_provider: dict[str, list[dict[str, Any]]] = {}
+    errors_by_provider: dict[str, str] = {}
+
+    def _run_provider(name: str, func: Any) -> tuple[str, Any]:
         try:
-            provider_results: Any = func(
+            return name, func(
                 query,
                 max_results=limit,
                 client=client,
                 timeout=timeout,
             )
-        except Exception as exc:
-            errors.append({"provider": name, "error": str(exc)})
+        except Exception as exc:  # provider failures are isolated per provider
+            return name, exc
+
+    if len(provider_funcs) == 1:
+        name, func = next(iter(provider_funcs.items()))
+        outcomes = [_run_provider(name, func)]
+    elif provider_funcs:
+        # Providers are independent; run them concurrently so a slow/unreachable
+        # provider does not consume the whole MCP tool timeout and hide fast results.
+        with ThreadPoolExecutor(max_workers=min(len(provider_funcs), 8)) as pool:
+            futures = [
+                pool.submit(_run_provider, name, func) for name, func in provider_funcs.items()
+            ]
+            outcomes = [future.result() for future in futures]
+    else:
+        outcomes = []
+
+    for name, outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            errors_by_provider[name] = str(outcome)
+        elif isinstance(outcome, list):
+            results_by_provider[name] = [item for item in outcome if isinstance(item, dict)]
+        else:
+            results_by_provider[name] = []
+
+    used: list[str] = []
+    errors: list[dict[str, str]] = []
+    raw_results: list[dict[str, Any]] = []
+    for name in names:
+        if name not in provider_funcs:
+            errors.append({"provider": name, "error": f"unknown provider: {name}"})
             continue
-        if isinstance(provider_results, list):
-            for item in provider_results:
-                if isinstance(item, dict):
-                    raw_results.append(item)
+        used.append(name)
+        if name in errors_by_provider:
+            errors.append({"provider": name, "error": errors_by_provider[name]})
+            continue
+        raw_results.extend(results_by_provider.get(name, []))
 
     deduped: list[dict[str, Any]] = []
     seen: set[str] = set()

@@ -53,6 +53,18 @@ MAX_COST_USD = 5.0
 MAX_SECONDS = 300.0
 PROMPT_OBSERVATION_CHARS = 8000
 PROMPT_OBSERVATION_WINDOW = 12
+MAX_NODE_TEXT = 512
+
+
+def _clip_text(value: str, limit: int = MAX_NODE_TEXT) -> str:
+    """Bound model-supplied text to the domain node field length."""
+
+    text = value.strip()
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    return text[: limit - 1].rstrip() + "…"
 
 
 class RunEngine:
@@ -684,7 +696,12 @@ class RunEngine:
     ) -> None:
         claim = str(action.get("claim") or "").strip()
         raw_ids = action.get("evidence_ids")
-        evidence_ids = [str(item) for item in raw_ids] if isinstance(raw_ids, list) else []
+        evidence_ids: list[str] = []
+        if isinstance(raw_ids, list):
+            for item in raw_ids:
+                evidence_id = str(item).strip()
+                if evidence_id and evidence_id not in evidence_ids:
+                    evidence_ids.append(evidence_id)
         rationale = str(action.get("rationale") or "")
         confidence: FindingConfidence | None = None
         raw_confidence = action.get("confidence")
@@ -716,14 +733,14 @@ class RunEngine:
             if self.verify_claims and semantic is not None and not semantic.supported:
                 verification_error = f"claim not grounded in evidence: {semantic.reason}"
         if verification_error is not None:
-            reason = verification_error
+            reason = _clip_text(verification_error)
             gap = GapNode(
                 id=new_id("gap"),
                 case_id=self.case.id,
                 created_by=Actor.SYSTEM,
                 kind="gap",
                 question="Why was a proposed finding rejected?",
-                reason=f"Verifier rejected unsupported finding: {reason}",
+                reason=_clip_text(f"Verifier rejected unsupported finding: {reason}"),
             )
             self.store.append_event(
                 EventType.NODE_ADDED,
@@ -760,12 +777,13 @@ class RunEngine:
             if run.mode is AutonomyMode.UNRESTRICTED
             else FindingStatus.NEEDS_REVIEW
         )
+        stored_claim = _clip_text(claim)
         finding = FindingNode(
             id=new_id("fnd"),
             case_id=self.case.id,
             created_by=Actor.AGENT,
             kind="finding",
-            claim=claim,
+            claim=stored_claim,
             evidence_ids=evidence_ids,
             status=status,
             confidence=confidence,
@@ -781,7 +799,7 @@ class RunEngine:
             Actor.AGENT,
             {
                 "finding_id": finding.id,
-                "claim": claim,
+                "claim": stored_claim,
                 "evidence_ids": cast(JsonValue, evidence_ids),
                 "status": status.value,
                 "confidence": confidence.value if confidence is not None else None,
@@ -876,7 +894,7 @@ class RunEngine:
     def _handle_add_hypothesis(
         self, run: RunRecord, action: dict[str, Any], observations: list[Any]
     ) -> None:
-        statement = str(action.get("statement") or "").strip()
+        statement = _clip_text(str(action.get("statement") or "").strip())
         if not statement:
             observations.append(
                 {
@@ -915,8 +933,8 @@ class RunEngine:
     def _handle_record_gap(
         self, run: RunRecord, action: dict[str, Any], observations: list[Any]
     ) -> None:
-        question = str(action.get("question") or "").strip()
-        reason = str(action.get("reason") or "").strip()
+        question = _clip_text(str(action.get("question") or "").strip())
+        reason = _clip_text(str(action.get("reason") or "").strip())
         if not question or not reason:
             observations.append(
                 {
@@ -961,7 +979,7 @@ class RunEngine:
     def _handle_record_contradiction(
         self, run: RunRecord, action: dict[str, Any], observations: list[Any]
     ) -> None:
-        description = str(action.get("description") or "").strip()
+        description = _clip_text(str(action.get("description") or "").strip())
         if not description:
             observations.append(
                 {
@@ -1051,7 +1069,7 @@ class RunEngine:
     def _handle_add_entity(
         self, run: RunRecord, action: dict[str, Any], observations: list[Any]
     ) -> None:
-        name = str(action.get("name") or "").strip()
+        name = _clip_text(str(action.get("name") or "").strip())
         raw_type = str(action.get("entity_type") or "other").strip().lower()
         try:
             entity_type = EntityType(raw_type)
@@ -1079,7 +1097,7 @@ class RunEngine:
             return
         raw_identifiers = action.get("identifiers")
         identifiers = (
-            [str(item) for item in raw_identifiers if str(item).strip()]
+            [_clip_text(str(item).strip()) for item in raw_identifiers if str(item).strip()]
             if isinstance(raw_identifiers, list)
             else []
         )

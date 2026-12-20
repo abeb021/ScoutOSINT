@@ -898,3 +898,70 @@ def test_external_cancel_during_provider_call_is_not_overwritten(tmp_path: Path)
         assert completed.payload["status"] == "cancelled"
         assert not any(e.type is EventType.REPORT_GENERATED for e in events)
         assert store.verify_event_chain() is True
+
+
+def test_record_gap_bounds_overlong_reason_without_failing_run(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "record_gap",
+                "question": "Is the public profile reachable?",
+                "reason": "R" * 900,
+            },
+            {"action": "finish", "summary": "Done."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.UNRESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        gaps = [node for node in service.get_map(case_id).nodes if isinstance(node, GapNode)]
+        assert len(gaps) == 1
+        assert len(gaps[0].reason) == 512
+        assert gaps[0].reason.endswith("…")
+
+
+def test_verifier_rejection_with_many_missing_terms_completes_run(tmp_path: Path) -> None:
+    class LongRejectionProvider(DemoProvider):
+        def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
+            action = super()._decide(state)
+            if action.get("action") == "propose_finding":
+                action["claim"] = " ".join(f"unsupportedterm{index}" for index in range(100))
+            return action
+
+    with make_service(tmp_path, provider=LongRejectionProvider()) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.UNRESTRICTED, max_steps=8, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        gaps = [node for node in service.get_map(case_id).nodes if isinstance(node, GapNode)]
+        assert len(gaps) == 1
+        assert "Verifier rejected unsupported finding" in gaps[0].reason
+        assert len(gaps[0].reason) <= 512
+        assert gaps[0].reason.endswith("…")
+
+
+def test_overlong_finding_claim_is_bounded_instead_of_crashing(tmp_path: Path) -> None:
+    class LongClaimProvider(DemoProvider):
+        def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
+            action = super()._decide(state)
+            if action.get("action") == "propose_finding":
+                base = str(action.get("claim") or "Username @demo matches profile")
+                action["claim"] = " ".join([base] * 30)
+            return action
+
+    with make_service(tmp_path, provider=LongClaimProvider()) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=8, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        findings = [
+            node for node in service.get_map(case_id).nodes if isinstance(node, FindingNode)
+        ]
+        assert len(findings) == 1
+        assert len(findings[0].claim) == 512
+        assert findings[0].claim.endswith("…")
