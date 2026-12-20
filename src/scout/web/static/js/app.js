@@ -2,6 +2,11 @@ async function init() {
   initResizableLayout();
   initDiagramControls();
   initComposerModelSelectors();
+  if (typeof initThemeToggle === "function") initThemeToggle();
+  if (typeof initEvidenceCompare === "function") initEvidenceCompare();
+  if (typeof initBulkReview === "function") initBulkReview();
+  if (typeof initGlobalSearch === "function") initGlobalSearch();
+  if (typeof initKeyboardShortcuts === "function") initKeyboardShortcuts();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
   const artifactsToggle = document.getElementById("artifacts-toggle-btn");
@@ -182,7 +187,9 @@ async function init() {
   document.getElementById("start-run-btn").addEventListener("click", startRun);
   document.getElementById("close-replay-btn").addEventListener("click", () => {
     state.replay = null;
+    state.selectedRunId = null;
     renderReplay();
+    syncRoute();
   });
   document.getElementById("refresh-report-btn").addEventListener("click", () => loadReport(false));
   document.getElementById("generate-report-btn").addEventListener("click", generateReport);
@@ -292,13 +299,25 @@ async function init() {
   await loadMe();
   await loadCases();
   await loadBenchmark();
-  if (!state.cases.length) {
-    document.getElementById("empty-state").classList.remove("hidden");
-    document.getElementById("case-view").classList.add("hidden");
+  window.addEventListener("popstate", () => {
+    const route = parseAppRoute(window.location);
+    applyAppRoute(route, { resetOnNew: true, fallbackOnError: false }).catch((error) => {
+      toast(error.message, true);
+    });
+  });
+  window.addEventListener("pagehide", () => {
+    if (typeof stopLiveUpdates === "function") stopLiveUpdates();
+  });
+  const bootRoute = parseAppRoute(window.location);
+  if (bootRoute.kind === "search") {
+    resetToNewChat({ skipRouteSync: true, focusNew: false });
+    await applyAppRoute(bootRoute, { resetOnNew: true, fallbackOnError: false, focus: true });
+  } else if (bootRoute.kind === "case") {
+    const ok = await applyAppRoute(bootRoute, { resetOnNew: true, fallbackOnError: true });
+    if (!ok) resetToNewChat({ skipRouteSync: true });
   } else {
-    document.getElementById("empty-state").classList.add("hidden");
-    document.getElementById("case-view").classList.remove("hidden");
-    await selectCase(state.cases[0].id);
+    resetToNewChat({ skipRouteSync: true, focusNew: true });
+    if (bootRoute.malformed) syncRoute({ replace: true });
   }
 }
 

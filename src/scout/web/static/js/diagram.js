@@ -143,7 +143,11 @@ function diagramEntityLabel(type) {
 }
 
 function diagramEntityColor(type) {
-  return DIAGRAM_ENTITY_COLORS[type] || DIAGRAM_ENTITY_COLORS.other;
+  return themeColor(`--entity-${type}`, DIAGRAM_ENTITY_COLORS[type] || DIAGRAM_ENTITY_COLORS.other);
+}
+
+function diagramStatusColor(status, fallback = "") {
+  return themeColor(`--status-${status}`, fallback || DIAGRAM_STATUS_COLORS[status] || DIAGRAM_STATUS_COLORS.unrated);
 }
 
 function diagramMarkShape(type) {
@@ -675,9 +679,9 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     return `
       <g class="lc-edge" data-edge-id="${esc(edge.id)}" data-source-id="${esc(edge.source_id)}" data-target-id="${esc(edge.target_id)}" data-bend="${index}" role="button" tabindex="0">
         <title>${esc(titleBits.join(" · "))}</title>
-        <path class="lc-edge-path" d="M ${geometry.sx.toFixed(1)} ${geometry.sy.toFixed(1)} Q ${geometry.cx.toFixed(1)} ${geometry.cy.toFixed(1)} ${geometry.tx.toFixed(1)} ${geometry.ty.toFixed(1)}" fill="none" stroke="#737986" stroke-width="1.7"${dashed} marker-end="url(#lc-arrow)"></path>
-        <rect class="lc-edge-label-bg" x="${(geometry.mx - labelWidth / 2).toFixed(1)}" y="${(geometry.my - 18).toFixed(1)}" width="${labelWidth.toFixed(1)}" height="17" rx="5" fill="#0f1011" fill-opacity="0.92"></rect>
-        <text class="lc-edge-label" x="${geometry.mx.toFixed(1)}" y="${(geometry.my - 6).toFixed(1)}" text-anchor="middle" fill="#b6bbc4" font-family="monospace" font-size="9">${esc(label)}</text>
+        <path class="lc-edge-path" d="M ${geometry.sx.toFixed(1)} ${geometry.sy.toFixed(1)} Q ${geometry.cx.toFixed(1)} ${geometry.cy.toFixed(1)} ${geometry.tx.toFixed(1)} ${geometry.ty.toFixed(1)}" fill="none" stroke="${esc(themeColor("--diagram-edge", "#737986"))}" stroke-width="1.7"${dashed} marker-end="url(#lc-arrow)"></path>
+        <rect class="lc-edge-label-bg" x="${(geometry.mx - labelWidth / 2).toFixed(1)}" y="${(geometry.my - 18).toFixed(1)}" width="${labelWidth.toFixed(1)}" height="17" rx="5" fill="${esc(themeColor("--diagram-edge-label-bg", "#0f1011"))}" fill-opacity="0.92"></rect>
+        <text class="lc-edge-label" x="${geometry.mx.toFixed(1)}" y="${(geometry.my - 6).toFixed(1)}" text-anchor="middle" fill="${esc(themeColor("--diagram-edge-label", "#b6bbc4"))}" font-family="monospace" font-size="9">${esc(label)}</text>
       </g>
     `;
   }).join("");
@@ -693,7 +697,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     const family = diagramMarkFamily(type);
     const name = String(node.name || node.label || id);
     const status = diagramStatus(node);
-    const statusColor = DIAGRAM_STATUS_COLORS[status] || color;
+    const statusColor = diagramStatusColor(status, color);
     const excluded = status === "excluded";
     const photoUrl = diagramPhotoUrl(node);
     const initials = diagramInitials(name);
@@ -727,7 +731,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
       ? `<rect class="lc-hatch" x="0" y="0" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="url(#lc-hatch)"></rect>`
       : "";
     const excludedSlash = excluded
-      ? `<line class="lc-excluded-slash" x1="14" y1="20" x2="${DIAGRAM_CARD_W - 14}" y2="${DIAGRAM_CARD_H - 16}" stroke="#f08989" stroke-width="1.2" stroke-opacity="0.65"></line>`
+      ? `<line class="lc-excluded-slash" x1="14" y1="20" x2="${DIAGRAM_CARD_W - 14}" y2="${DIAGRAM_CARD_H - 16}" stroke="${esc(themeColor("--status-excluded", "#f08989"))}" stroke-width="1.2" stroke-opacity="0.65"></line>`
       : "";
     const statusRing = excluded
       ? ""
@@ -741,23 +745,23 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
         ? ' text-decoration="line-through"'
         : "";
     const fieldMarkup = fields.map((field, lineIndex) => `
-      <text class="lc-field" x="14" y="${57 + lineIndex * 14}" fill="#a3a8b1" font-family="monospace" font-size="9">${esc(field)}</text>
+      <text class="lc-field" x="14" y="${57 + lineIndex * 14}" fill="${esc(themeColor("--muted", "#a3a8b1"))}" font-family="monospace" font-size="9">${esc(field)}</text>
     `).join("");
     const initialsFont = Math.min(11, Math.max(8, avatar.r * 0.55)).toFixed(1);
     return `
       <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}" data-status="${esc(status)}" data-degree="${avatar.degree}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(name)} (${esc(label)})">
         <title>${esc(titleBits.join(" · "))}</title>
-        <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="#16171a" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
+        <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="${esc(themeColor("--diagram-card", "#16171a"))}" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
         ${hatchMarkup}
         <rect class="lc-accent" width="5" height="${DIAGRAM_CARD_H}" rx="2" fill="${color}"></rect>
         ${diagramCardShapeMarkup(shape, color, 19, 15, 4.6)}
         <text class="lc-type" x="30" y="19" fill="${color}" font-family="monospace" font-size="9" letter-spacing="0.06em">${esc(type.toUpperCase())}</text>
-        <text class="lc-name" x="14" y="40" fill="#eef0f2" font-family="sans-serif" font-size="13" font-weight="600"${nameAttrs}>${esc(lcTruncate(name, 25))}</text>
+        <text class="lc-name" x="14" y="40" fill="${esc(themeColor("--text", "#eef0f2"))}" font-family="sans-serif" font-size="13" font-weight="600"${nameAttrs}>${esc(lcTruncate(name, 25))}</text>
         ${fieldMarkup}
-        <line x1="14" y1="80" x2="${DIAGRAM_CARD_W - 14}" y2="80" stroke="#2b2e34" stroke-width="1"></line>
-        <text class="lc-footer" x="14" y="95" fill="#8f939c" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(" · "), 24))}</text>
-        <text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="#8f939c" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>
-        <circle class="lc-avatar-bg" cx="${avatar.cx}" cy="${avatar.cy}" r="${avatar.r}" fill="#101114" stroke="${color}" stroke-opacity="0.35" stroke-width="1"></circle>
+        <line x1="14" y1="80" x2="${DIAGRAM_CARD_W - 14}" y2="80" stroke="${esc(themeColor("--diagram-divider", "#2b2e34"))}" stroke-width="1"></line>
+        <text class="lc-footer" x="14" y="95" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(" · "), 24))}</text>
+        <text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>
+        <circle class="lc-avatar-bg" cx="${avatar.cx}" cy="${avatar.cy}" r="${avatar.r}" fill="${esc(themeColor("--diagram-avatar-bg", "#101114"))}" stroke="${color}" stroke-opacity="0.35" stroke-width="1"></circle>
         <text class="lc-avatar-initials" x="${avatar.cx}" y="${(avatar.cy + avatar.r * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-family="monospace" font-size="${initialsFont}" font-weight="700">${esc(initials)}</text>
         ${photoMarkup}
         ${statusRing}
@@ -773,16 +777,16 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     <svg class="link-chart-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" data-base-width="${width}" data-base-height="${height}" role="img" aria-label="Identity link chart for ${esc(title)}">
       <defs>
         <marker id="lc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#737986"></path>
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="${esc(themeColor("--diagram-edge", "#737986"))}"></path>
         </marker>
         <pattern id="lc-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <line x1="0" y1="0" x2="0" y2="6" stroke="#f08989" stroke-width="1" stroke-opacity="0.5"></line>
+          <line x1="0" y1="0" x2="0" y2="6" stroke="${esc(themeColor("--status-excluded", "#f08989"))}" stroke-width="1" stroke-opacity="0.5"></line>
         </pattern>
         ${clipDefs}
       </defs>
-      <rect width="${width}" height="${height}" rx="14" fill="#121315"></rect>
-      <text x="20" y="32" fill="#eef0f2" font-family="sans-serif" font-size="16" font-weight="650">${esc(lcTruncate(title, 72))}</text>
-      <text x="20" y="52" fill="#8f939c" font-family="sans-serif" font-size="11">${esc(String(summary.entities || 0))} identities · ${esc(String(summary.relationships || 0))} relationships · ${esc(String((Number(summary.evidence_links) || 0) + (Number(summary.entity_evidence_links) || 0)))} evidence links</text>
+      <rect width="${width}" height="${height}" rx="14" fill="${esc(themeColor("--diagram-bg", "#121315"))}"></rect>
+      <text x="20" y="32" fill="${esc(themeColor("--text", "#eef0f2"))}" font-family="sans-serif" font-size="16" font-weight="650">${esc(lcTruncate(title, 72))}</text>
+      <text x="20" y="52" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="sans-serif" font-size="11">${esc(String(summary.entities || 0))} identities · ${esc(String(summary.relationships || 0))} relationships · ${esc(String((Number(summary.evidence_links) || 0) + (Number(summary.entity_evidence_links) || 0)))} evidence links</text>
       ${edgeParts}
       ${nodeParts}
     </svg>
@@ -891,7 +895,7 @@ function diagramLegendMarkup(chart) {
     <span class="identity-legend-item">${diagramShapeSvg(diagramMarkShape(type), diagramEntityColor(type), 11)}${esc(diagramEntityLabel(type))}</span>
   `).join("");
   const statusItems = DIAGRAM_STATUSES.map((status) => `
-    <span class="identity-legend-item">${diagramStatusSwatchSvg(status, DIAGRAM_STATUS_COLORS[status])}${esc(DIAGRAM_STATUS_LABELS[status])}</span>
+    <span class="identity-legend-item">${diagramStatusSwatchSvg(status, diagramStatusColor(status))}${esc(DIAGRAM_STATUS_LABELS[status])}</span>
   `).join("");
   return `
     <div class="identity-legend-group">${typeItems || `<span class="muted small">No identity types yet</span>`}</div>

@@ -35,6 +35,7 @@ const state = {
   providerModels: {},
   activeTab: "dossier",
   artifactsOpen: false,
+  forcedArtifactsTab: null,
   mapView: "board",
   team: null,
   actor: null,
@@ -46,6 +47,39 @@ const state = {
   queuedMessages: {},
   messageDeliveryMode: "steer",
   chatSignature: "",
+  mapTimelineFilters: { query: "", type: "all", from: "", to: "" },
+  evidenceCompareIds: [],
+  evidenceCompareData: {},
+  evidenceCompareOpen: false,
+  evidenceCompareLoading: false,
+  evidenceCompareError: "",
+  reviewSelectedApprovals: [],
+  reviewSelectedFindings: [],
+  reviewSelectionCaseId: null,
+  bulkReviewRunning: false,
+  branchDiff: null,
+  branchConflictPolicy: "prefer_branch",
+  searchOpen: false,
+  searchQuery: "",
+  searchScope: "",
+  searchResults: null,
+  searchLoading: false,
+  searchError: "",
+  searchFallback: false,
+  searchRequestSeq: 0,
+  searchLastFocus: null,
+  streamAbort: null,
+  streamGeneration: 0,
+  streamActive: false,
+  streamConnecting: false,
+  streamUnsupported: false,
+  streamAfterSeq: 0,
+  streamCaseId: null,
+  streamRefreshTimer: null,
+  streamReconnectTimer: null,
+  pollFallbackActive: false,
+  _routeApplying: false,
+  _routeSeq: 0,
 };
 
 const NODE_KINDS = [
@@ -242,22 +276,158 @@ async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers, body });
   if (!response.ok) {
     let detail = "";
+    let parsedBody = null;
     try {
       const text = await response.text();
       try {
         const parsed = JSON.parse(text);
-        detail = parsed.detail ? (typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail)) : text;
+        parsedBody = parsed;
+        detail = parsed && parsed.detail
+          ? (typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail))
+          : text;
       } catch (_) {
         detail = text;
       }
     } catch (_) {
       detail = `HTTP ${response.status}`;
     }
-    throw new Error(detail || `HTTP ${response.status}`);
+    const error = new Error(detail || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.data = parsedBody;
+    throw error;
   }
   const contentType = response.headers.get("content-type") || "";
   if (contentType.includes("application/json")) return response.json();
   return response.text();
+}
+
+function themeColor(token, fallback = "") {
+  try {
+    const root = document.documentElement;
+    const value = getComputedStyle(root).getPropertyValue(token).trim();
+    return value || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function isEditableTarget(target) {
+  if (!target) return false;
+  const tag = String(target.tagName || "").toUpperCase();
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return true;
+  return Boolean(target.isContentEditable);
+}
+
+// ------------------------------------------------------------------ browser routing
+// Route states:
+//   /                                  new chat
+//   /cases/{caseId}                    case view (artifacts closed)
+//   /cases/{caseId}/artifacts/{tab}    case view with artifacts pane + tab open
+//   /cases/{caseId}/evidence/{id}      evidence tab with item selected
+//   /cases/{caseId}/runs/{runId}       runs tab with replay inspector open
+//   /search?q=...                      global search overlay
+const ROUTE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+function routeDecodeSegment(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  let value;
+  try {
+    value = decodeURIComponent(raw);
+  } catch (_) {
+    return null;
+  }
+  if (!ROUTE_SEGMENT_PATTERN.test(value)) return null;
+  return value;
+}
+
+function routeEncodeSegment(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || !ROUTE_SEGMENT_PATTERN.test(raw)) return "";
+  return encodeURIComponent(raw);
+}
+
+function parseAppRoute(locationLike) {
+  let pathname = "/";
+  let params = new URLSearchParams();
+  try {
+    if (typeof locationLike === "string") {
+      const url = new URL(locationLike, window.location.origin);
+      pathname = url.pathname || "/";
+      params = url.searchParams;
+    } else if (locationLike && typeof locationLike === "object") {
+      pathname = locationLike.pathname || "/";
+      params = new URLSearchParams(locationLike.search || "");
+    }
+  } catch (_) {
+    return { kind: "new", malformed: true };
+  }
+  const segments = String(pathname || "/").split("/").filter(Boolean);
+  if (!segments.length) return { kind: "new", malformed: false };
+  if (segments.length === 1 && segments[0] === "search") {
+    const rawQuery = params.get("q") || "";
+    return { kind: "search", query: rawQuery.slice(0, 200), malformed: false };
+  }
+  if (segments[0] !== "cases") return { kind: "new", malformed: true };
+  const caseId = routeDecodeSegment(segments[1]);
+  if (!caseId) return { kind: "new", malformed: true };
+  const route = { kind: "case", caseId, tab: null, evidenceId: null, runId: null, malformed: false };
+  if (segments.length === 2) return route;
+  if (segments.length === 4 && segments[2] === "artifacts") {
+    const tab = routeDecodeSegment(segments[3]);
+    const validTabs = typeof ALL_ARTIFACT_TABS !== "undefined" ? ALL_ARTIFACT_TABS : [];
+    if (!tab || !validTabs.includes(tab)) return { kind: "new", malformed: true };
+    route.tab = tab;
+    return route;
+  }
+  if (segments.length === 4 && segments[2] === "evidence") {
+    const evidenceId = routeDecodeSegment(segments[3]);
+    if (!evidenceId) return { kind: "new", malformed: true };
+    route.tab = "evidence";
+    route.evidenceId = evidenceId;
+    return route;
+  }
+  if (segments.length === 4 && segments[2] === "runs") {
+    const runId = routeDecodeSegment(segments[3]);
+    if (!runId) return { kind: "new", malformed: true };
+    route.tab = "runs";
+    route.runId = runId;
+    return route;
+  }
+  return { kind: "new", malformed: true };
+}
+
+function routeUrlForState() {
+  if (state.searchOpen) {
+    const query = String(state.searchQuery || "").trim();
+    return query ? `/search?q=${encodeURIComponent(query)}` : "/search";
+  }
+  const encodedCase = routeEncodeSegment(state.activeCaseId);
+  if (!encodedCase) return "/";
+  const base = `/cases/${encodedCase}`;
+  const tab = routeEncodeSegment(state.activeTab || "dossier") || "dossier";
+  if (state.artifactsOpen && state.activeTab === "evidence" && state.selectedEvidenceId) {
+    const evidenceSegment = routeEncodeSegment(state.selectedEvidenceId);
+    if (evidenceSegment) return `${base}/evidence/${evidenceSegment}`;
+  }
+  if (state.artifactsOpen && state.activeTab === "runs" && state.selectedRunId && state.replay) {
+    const runSegment = routeEncodeSegment(state.selectedRunId);
+    if (runSegment) return `${base}/runs/${runSegment}`;
+  }
+  if (state.artifactsOpen) return `${base}/artifacts/${tab}`;
+  return base;
+}
+
+function syncRoute(options = {}) {
+  if (state._routeApplying) return;
+  const url = routeUrlForState();
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (url === current) return;
+  try {
+    const method = options.replace ? "replaceState" : "pushState";
+    window.history[method]({ scout: true }, "", url);
+  } catch (_) {
+    // History API may be unavailable in embedded contexts.
+  }
 }
 
 // ------------------------------------------------------------------ render core

@@ -219,7 +219,10 @@ function updateArtifactVisibility() {
   const avail = artifactAvailability();
   const primaryTabs = PRIMARY_ARTIFACT_TABS;
   const availableTabs = primaryTabs.filter((name) => Boolean(avail[name]));
-  const hasAny = availableTabs.length > 0;
+  const forcedTab = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
+    ? state.forcedArtifactsTab
+    : null;
+  const hasAny = availableTabs.length > 0 || Boolean(forcedTab);
   const pane = document.getElementById("artifacts-pane");
   const workspace = document.querySelector(".session-workspace");
   const toggle = document.getElementById("artifacts-toggle-btn");
@@ -229,7 +232,7 @@ function updateArtifactVisibility() {
 
   if (!hasAny) state.artifactsOpen = false;
   primaryTabs.forEach((name) => {
-    const ready = Boolean(avail[name]);
+    const ready = Boolean(avail[name]) || name === forcedTab;
     document.querySelectorAll(`.tab[data-tab="${name}"]`).forEach((btn) => {
       btn.classList.toggle("hidden", !ready);
       if (!ready) btn.classList.remove("active");
@@ -244,7 +247,8 @@ function updateArtifactVisibility() {
       : "Artifacts appear as Scout works";
   }
   if (badge) {
-    badge.textContent = String(availableTabs.length);
+    const badgeCount = availableTabs.length + (forcedTab && !availableTabs.includes(forcedTab) ? 1 : 0);
+    badge.textContent = String(badgeCount);
     badge.classList.toggle("hidden", !hasAny);
   }
   const showPane = Boolean(hasAny && state.artifactsOpen);
@@ -252,13 +256,14 @@ function updateArtifactVisibility() {
   if (workspace) workspace.classList.toggle("artifacts-visible", showPane);
 
   const activeIsSecondary = SECONDARY_ARTIFACT_TABS.includes(state.activeTab);
-  const activeValid = activeIsSecondary || (primaryTabs.includes(state.activeTab) && Boolean(avail[state.activeTab]));
+  const activeValid = activeIsSecondary
+    || (primaryTabs.includes(state.activeTab) && (Boolean(avail[state.activeTab]) || state.activeTab === forcedTab));
   if (!showPane) {
     if (!activeValid) state.activeTab = availableTabs[0] || "dossier";
     syncArtifactTabAria();
     return;
   }
-  const targetTab = activeValid ? state.activeTab : availableTabs[0];
+  const targetTab = activeValid ? state.activeTab : (forcedTab || availableTabs[0]);
   ALL_ARTIFACT_TABS.forEach((name) => {
     const panel = document.getElementById(`tab-${name}`);
     if (panel) panel.classList.toggle("hidden", name !== targetTab);
@@ -272,17 +277,21 @@ function updateArtifactVisibility() {
 
 function toggleArtifactsPane() {
   const avail = artifactAvailability();
-  const hasAny = PRIMARY_ARTIFACT_TABS.some((name) => Boolean(avail[name]));
+  const forcedTab = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
+    ? state.forcedArtifactsTab
+    : null;
+  const hasAny = PRIMARY_ARTIFACT_TABS.some((name) => Boolean(avail[name])) || Boolean(forcedTab);
   state.artifactsOpen = hasAny ? !state.artifactsOpen : false;
   if (state.artifactsOpen) {
     const current = state.activeTab;
     const activeOk = SECONDARY_ARTIFACT_TABS.includes(current)
-      || (PRIMARY_ARTIFACT_TABS.includes(current) && Boolean(avail[current]));
+      || (PRIMARY_ARTIFACT_TABS.includes(current) && (Boolean(avail[current]) || current === forcedTab));
     if (!activeOk) {
-      switchTab(PRIMARY_ARTIFACT_TABS.find((name) => avail[name]) || "dossier");
+      switchTab(PRIMARY_ARTIFACT_TABS.find((name) => Boolean(avail[name])) || forcedTab || "dossier");
     }
   }
   updateArtifactVisibility();
+  syncRoute();
 }
 
 function renderCaseData() {
@@ -291,6 +300,7 @@ function renderCaseData() {
   renderMap();
   if (typeof renderDiagram === "function") renderDiagram();
   renderEvidenceList();
+  if (typeof renderEvidenceCompare === "function") renderEvidenceCompare();
   if (state.selectedEvidenceDetail && state.selectedEvidenceId) renderEvidenceDetail();
   renderReview();
   renderRuns();
@@ -364,12 +374,26 @@ async function loadCases() {
   renderCaseList();
 }
 
-async function selectCase(caseId) {
-  if (state.pollTimer) {
+async function selectCase(caseId, options = {}) {
+  const encodedCaseId = routeEncodeSegment(caseId);
+  if (!encodedCaseId) {
+    toast("Invalid case link", true);
+    return false;
+  }
+  if (typeof stopLiveUpdates === "function") stopLiveUpdates();
+  else if (state.pollTimer) {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
+  const caseChanged = state.activeCaseId !== caseId;
   state.activeCaseId = caseId;
+  state.forcedArtifactsTab = null;
+  if (caseChanged) state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
+  const bulkResultBox = document.getElementById("bulk-review-result");
+  if (caseChanged && bulkResultBox) {
+    bulkResultBox.classList.add("hidden");
+    bulkResultBox.innerHTML = "";
+  }
   state.selectedEvidenceId = null;
   state.selectedEvidenceDetail = null;
   state.selectedRunId = null;
@@ -388,6 +412,17 @@ async function selectCase(caseId) {
   state._chatSeenKeys = null;
   state._chatSeenCaseId = null;
   state._announcedBusy = false;
+  state.evidenceCompareIds = [];
+  state.evidenceCompareData = {};
+  state.evidenceCompareOpen = false;
+  state.evidenceCompareLoading = false;
+  state.evidenceCompareError = "";
+  state.branchDiff = null;
+  if (caseChanged || state.reviewSelectionCaseId !== caseId) {
+    state.reviewSelectedApprovals = [];
+    state.reviewSelectedFindings = [];
+    state.reviewSelectionCaseId = caseId;
+  }
   const announcer = document.getElementById("chat-announcer");
   if (announcer) announcer.textContent = "";
   if (typeof closeDeliveryMenu === "function") closeDeliveryMenu(false);
@@ -397,15 +432,20 @@ async function selectCase(caseId) {
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
   switchTab("dossier");
+  if (!options.skipRouteSync) syncRoute();
   if (typeof updateComposerState === "function") updateComposerState();
   try {
     state.activeCase = await api(`/api/cases/${caseId}`);
+    if (state.activeCaseId !== caseId) return false;
     await refreshCaseData(false);
     state.dossierLoading = false;
     if (hasActiveRun()) schedulePoll();
+    if (!options.skipRouteSync) syncRoute();
+    return true;
   } catch (error) {
     state.dossierLoading = false;
     toast(error.message, true);
+    return false;
   }
 }
 
@@ -494,23 +534,41 @@ async function refreshCaseData(silent = false) {
 }
 
 function schedulePoll() {
+  if (!state.activeCaseId) return;
+  if (typeof ensureLiveStream === "function") {
+    ensureLiveStream();
+    return;
+  }
+  startPollTimer();
+}
+
+function startPollTimer() {
   if (state.pollTimer) return;
-  state.pollTimer = setInterval(async () => {
-    if (!state.activeCaseId) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      return;
-    }
-    await refreshCaseData(true);
-    if (!hasActiveRun()) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      await refreshCaseData(false);
-      await loadCases();
-      if (state.activeTab === "report") await loadReport(true);
-      if (state.activeTab === "dossier") renderDossier();
-    }
-  }, 1200);
+  state.pollFallbackActive = true;
+  state.pollTimer = setInterval(pollTick, 1200);
+}
+
+function stopPollTimer() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+  state.pollFallbackActive = false;
+}
+
+async function pollTick() {
+  if (!state.activeCaseId) {
+    stopPollTimer();
+    return;
+  }
+  await refreshCaseData(true);
+  if (!hasActiveRun()) {
+    stopPollTimer();
+    await refreshCaseData(false);
+    await loadCases();
+    if (state.activeTab === "report") await loadReport(true);
+    if (state.activeTab === "dossier") renderDossier();
+  }
 }
 
 function switchTab(tab) {
@@ -539,7 +597,81 @@ function switchTab(tab) {
   if (tab === "team") loadTeam();
   syncArtifactTabAria();
   if (tab === "evidence" && state.selectedEvidenceId && !state.selectedEvidenceDetail) {
-    selectEvidence(state.selectedEvidenceId);
+    selectEvidence(state.selectedEvidenceId, { skipRouteSync: true });
+  }
+  syncRoute();
+}
+
+async function applyAppRoute(route = null, options = {}) {
+  const parsed = route && typeof route === "object" ? route : parseAppRoute(window.location);
+  const seq = ++state._routeSeq;
+  state._routeApplying = true;
+  try {
+    if (parsed.kind === "search") {
+      if (typeof openSearchOverlay === "function") {
+        openSearchOverlay(parsed.query || "", {
+          updateRoute: false,
+          focus: options.focus !== false,
+        });
+      }
+      return true;
+    }
+    if (typeof closeSearchOverlay === "function" && state.searchOpen) {
+      closeSearchOverlay({ restoreFocus: false, updateRoute: false });
+    }
+    if (parsed.kind !== "case" || !parsed.caseId) {
+      const shouldReset = Boolean(options.resetOnNew || parsed.malformed || state.activeCaseId);
+      if (shouldReset) {
+        if (typeof resetToNewChat === "function") resetToNewChat({ skipRouteSync: true });
+        state._routeApplying = false;
+        if (parsed.malformed) syncRoute({ replace: true });
+        else if (options.replaceNew) syncRoute({ replace: true });
+      }
+      return true;
+    }
+    const ok = await selectCase(parsed.caseId, { skipRouteSync: true });
+    if (seq !== state._routeSeq) return false;
+    if (!ok) {
+      if (options.fallbackOnError) {
+        if (typeof resetToNewChat === "function") resetToNewChat({ skipRouteSync: true });
+        state._routeApplying = false;
+        syncRoute({ replace: true });
+      }
+      return false;
+    }
+    if (parsed.tab) {
+      state.artifactsOpen = true;
+      state.forcedArtifactsTab = parsed.tab;
+      switchTab(parsed.tab);
+      if (!parsed.evidenceId && !parsed.runId) updateArtifactVisibility();
+    }
+    if (parsed.evidenceId) {
+      state.artifactsOpen = true;
+      state.forcedArtifactsTab = "evidence";
+      switchTab("evidence");
+      updateArtifactVisibility();
+      if (typeof selectEvidence === "function") {
+        await selectEvidence(parsed.evidenceId, { skipRouteSync: true });
+      }
+    }
+    if (parsed.runId) {
+      state.artifactsOpen = true;
+      state.forcedArtifactsTab = "runs";
+      switchTab("runs");
+      updateArtifactVisibility();
+      if (typeof inspectRun === "function") {
+        await inspectRun(parsed.runId, { skipRouteSync: true, scroll: false });
+      }
+    }
+    return true;
+  } catch (error) {
+    toast(error.message, true);
+    return false;
+  } finally {
+    if (seq === state._routeSeq) {
+      state._routeApplying = false;
+      syncRoute({ replace: true });
+    }
   }
 }
 
