@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,10 @@ SUBLIST3R_INSTALL_HINT = (
 PHONEINFOGA_INSTALL_HINT = (
     "download phoneinfoga from https://github.com/sundowndev/phoneinfoga/releases "
     "and ensure `phoneinfoga` is on PATH"
+)
+OPENCODE_INSTALL_HINT = (
+    "optional provider CLI: install OpenCode (https://opencode.ai) and ensure "
+    "`opencode` is on PATH (or set SCOUT_OPENCODE_COMMAND)"
 )
 HOLEHE_TIMEOUT_SECONDS = 35.0
 SHERLOCK_TIMEOUT_SECONDS = 40.0
@@ -565,3 +570,131 @@ def phoneinfoga_search(
         "note": "phoneinfoga network egress has not been traffic-capture verified; "
         "treat its output as a lead and verify independently.",
     }
+
+
+# ----------------------------------------------------- optional CLI discovery
+
+
+def _probe_cli_version(executable: str) -> str | None:
+    """Best-effort bounded version probe; never raises for absent/broken CLIs."""
+
+    try:
+        completed = subprocess.run(
+            [executable, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+            check=False,
+            env=_minimal_env(),
+            shell=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    output = "\n".join(
+        part
+        for part in (
+            completed.stdout if isinstance(completed.stdout, str) else "",
+            completed.stderr if isinstance(completed.stderr, str) else "",
+        )
+        if part
+    )
+    for raw in _strip_ansi(output).splitlines():
+        line = _collapse(raw)
+        if line:
+            return line[:120]
+    return None
+
+
+def detect_optional_clis() -> list[dict[str, Any]]:
+    """Report availability/version/install hints for optional OSINT/provider CLIs."""
+
+    specs: tuple[dict[str, Any], ...] = (
+        {
+            "name": "holehe",
+            "env_var": "SCOUT_HOLEHE_BIN",
+            "candidates": ("holehe",),
+            "install_hint": HOLEHE_INSTALL_HINT,
+            "active": True,
+            "tool": "holehe_check",
+        },
+        {
+            "name": "sherlock",
+            "env_var": "SCOUT_SHERLOCK_BIN",
+            "candidates": ("sherlock", "sherlock-project"),
+            "install_hint": SHERLOCK_INSTALL_HINT,
+            "active": True,
+            "tool": "sherlock_search",
+        },
+        {
+            "name": "sublist3r",
+            "env_var": "SCOUT_SUBLIST3R_BIN",
+            "candidates": ("sublist3r",),
+            "install_hint": SUBLIST3R_INSTALL_HINT,
+            "active": True,
+            "tool": "sublist3r_search",
+        },
+        {
+            "name": "phoneinfoga",
+            "env_var": "SCOUT_PHONEINFOGA_BIN",
+            "candidates": ("phoneinfoga",),
+            "install_hint": PHONEINFOGA_INSTALL_HINT,
+            "active": True,
+            "tool": "phoneinfoga_search",
+        },
+        {
+            "name": "opencode",
+            "env_var": "SCOUT_OPENCODE_COMMAND",
+            "candidates": ("opencode",),
+            "install_hint": OPENCODE_INSTALL_HINT,
+            "active": False,
+            "tool": None,
+            "split_command": True,
+        },
+    )
+    search_path = _search_path()
+    results: list[dict[str, Any]] = []
+    for spec in specs:
+        env_var = str(spec["env_var"])
+        configured = os.environ.get(env_var, "").strip()
+        candidates = tuple(str(item) for item in spec["candidates"])
+        configured_target = configured
+        if configured and spec.get("split_command"):
+            try:
+                parts = shlex.split(configured)
+            except ValueError:
+                parts = []
+            configured_target = parts[0] if parts else ""
+        found: str | None = None
+        note: str | None = None
+        if configured:
+            target = configured_target
+            if not target:
+                note = f"{env_var} is set but could not be parsed as an executable command"
+            else:
+                found = shutil.which(target, path=search_path)
+                if found is None:
+                    note = f"{env_var} is set to {target!r} but no executable was found"
+        else:
+            for candidate in candidates:
+                found = shutil.which(candidate, path=search_path)
+                if found is not None:
+                    break
+        version = _probe_cli_version(found) if found is not None else None
+        results.append(
+            {
+                "name": str(spec["name"]),
+                "available": found is not None,
+                "path": found,
+                "version": version,
+                "env_var": env_var,
+                "override_configured": bool(configured),
+                "install_hint": str(spec["install_hint"]),
+                "active": bool(spec["active"]),
+                "tool": spec["tool"],
+                "note": note,
+            }
+        )
+    return results

@@ -56,6 +56,10 @@ OSINT_TOOL_NAMES = {
     "breach_lookup",
     "abuseipdb_lookup",
     "censys_lookup",
+    "urlscan_lookup",
+    "gdelt_search",
+    "reverse_image_links",
+    "photo_metadata",
 }
 ACTIVE_TOOLS = {
     "holehe_check",
@@ -70,10 +74,16 @@ API_ENV_VARS = (
     "IP2LOCATION_API_KEY",
     "HIBP_API_KEY",
     "ABUSEIPDB_API_KEY",
-    "CENSYS_API_ID",
-    "CENSYS_SECRET",
+    "CENSYS_API_TOKEN",
 )
-OPTIONAL_ENV_VARS = ("IPINFO_TOKEN", "GITHUB_TOKEN", "SCOUT_OSINT_ALLOW_ACTIVE")
+OPTIONAL_ENV_VARS = (
+    "IPINFO_TOKEN",
+    "GITHUB_TOKEN",
+    "CENSYS_ORG_ID",
+    "URLSCAN_API_KEY",
+    "SCOUT_OSINT_ALLOW_ACTIVE",
+)
+LEGACY_CENSYS_ENV_VARS = ("CENSYS_API_ID", "CENSYS_SECRET")
 BIN_ENV_VARS = (
     "SCOUT_HOLEHE_BIN",
     "SCOUT_SHERLOCK_BIN",
@@ -146,7 +156,7 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
         assert tool["outputSchema"]["type"] == "object"
         annotations = tool["annotations"]
         assert annotations["destructiveHint"] is False
-        if tool["name"] == "generate_dorks":
+        if tool["name"] in {"generate_dorks", "reverse_image_links"}:
             assert annotations["openWorldHint"] is False
         else:
             assert annotations["openWorldHint"] is True
@@ -246,6 +256,17 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
     def fake_shodan_search(query: str, max_results: int = 5) -> dict[str, Any]:
         return {"query": query, "max_results": max_results, "source": "shodan"}
 
+    def fake_urlscan(target: str, kind: str = "auto", max_results: int = 10) -> dict[str, Any]:
+        return {"target": target, "kind": kind, "max_results": max_results, "source": "urlscan"}
+
+    def fake_gdelt(query: str, max_results: int = 10, timespan: str = "3months") -> dict[str, Any]:
+        return {
+            "query": query,
+            "max_results": max_results,
+            "timespan": timespan,
+            "source": "gdelt",
+        }
+
     singletons = {
         "holehe_check": fake_single("email"),
         "sherlock_search": fake_single("username"),
@@ -263,6 +284,10 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
         "abuseipdb_lookup": fake_single("ip"),
         "censys_lookup": fake_single("target"),
         "shodan_search": fake_shodan_search,
+        "urlscan_lookup": fake_urlscan,
+        "gdelt_search": fake_gdelt,
+        "reverse_image_links": fake_single("image_url"),
+        "photo_metadata": fake_single("image_url"),
     }
     for name, fake in singletons.items():
         monkeypatch.setattr(osint_server, name, fake)
@@ -353,6 +378,36 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
             {"target": "example.com"},
             {"target": "example.com", "source": "fake"},
         ),
+        (
+            "urlscan_lookup",
+            {"target": "example.com", "kind": "domain", "max_results": 3},
+            {
+                "target": "example.com",
+                "kind": "domain",
+                "max_results": 3,
+                "source": "urlscan",
+            },
+        ),
+        (
+            "gdelt_search",
+            {"query": "test query", "max_results": 4, "timespan": "1week"},
+            {
+                "query": "test query",
+                "max_results": 4,
+                "timespan": "1week",
+                "source": "gdelt",
+            },
+        ),
+        (
+            "reverse_image_links",
+            {"image_url": "https://example.com/photo.jpg"},
+            {"image_url": "https://example.com/photo.jpg", "source": "fake"},
+        ),
+        (
+            "photo_metadata",
+            {"image_url": "https://example.com/photo.jpg"},
+            {"image_url": "https://example.com/photo.jpg", "source": "fake"},
+        ),
     ]
     for tool_name, arguments, expected in cases:
         payload, parsed = _call_mcp_tool(tool_name, arguments)
@@ -363,6 +418,14 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
     payload, parsed = _call_mcp_tool("shodan_search", {"query": "apache", "max_results": True})
     assert payload["isError"] is True
     assert "max_results must be an integer" in parsed["error"]
+
+    payload, parsed = _call_mcp_tool("urlscan_lookup", {"target": "example.com", "max_results": 51})
+    assert payload["isError"] is True
+    assert "max_results must be between" in parsed["error"]
+
+    payload, parsed = _call_mcp_tool("gdelt_search", {"query": "news", "timespan": 3})
+    assert payload["isError"] is True
+    assert "timespan must be a non-empty string" in parsed["error"]
 
     def boom(email: str) -> dict[str, Any]:
         raise RuntimeError("kaboom")
@@ -392,6 +455,7 @@ def test_osint_template_classification_policy_and_server_without_keys(
         monkeypatch,
         *API_ENV_VARS,
         *OPTIONAL_ENV_VARS,
+        *LEGACY_CENSYS_ENV_VARS,
         *BIN_ENV_VARS,
     )
     templates = mcp_templates()
@@ -408,7 +472,12 @@ def test_osint_template_classification_policy_and_server_without_keys(
     validate_config_for_api(config)
     for value in config.env.values():
         assert value.startswith("${") and value.endswith("}")
-    for key in (*API_ENV_VARS, *OPTIONAL_ENV_VARS, *BIN_ENV_VARS):
+    for key in (
+        *API_ENV_VARS,
+        *OPTIONAL_ENV_VARS,
+        *LEGACY_CENSYS_ENV_VARS,
+        *BIN_ENV_VARS,
+    ):
         assert key in config.env
 
     for name in ACTIVE_TOOLS:
@@ -428,8 +497,7 @@ def test_osint_template_classification_policy_and_server_without_keys(
     assert config.tool_overrides["breach_lookup"].auth_requirements == ["HIBP_API_KEY"]
     assert config.tool_overrides["abuseipdb_lookup"].auth_requirements == ["ABUSEIPDB_API_KEY"]
     assert config.tool_overrides["censys_lookup"].auth_requirements == [
-        "CENSYS_API_ID",
-        "CENSYS_SECRET",
+        "CENSYS_API_TOKEN",
     ]
 
     # Spawning/discovery works without API keys; passive tools only are listed by default.
@@ -456,7 +524,7 @@ def test_osint_template_classification_policy_and_server_without_keys(
             gateway.call_tool("osint.breach_lookup", {"email": "user@example.com"})
         with pytest.raises(ToolGatewayError, match="ABUSEIPDB_API_KEY is not set"):
             gateway.call_tool("osint.abuseipdb_lookup", {"ip": "8.8.8.8"})
-        with pytest.raises(ToolGatewayError, match="CENSYS_API_ID is not set"):
+        with pytest.raises(ToolGatewayError, match="CENSYS_API_TOKEN is not set"):
             gateway.call_tool("osint.censys_lookup", {"target": "8.8.8.8"})
 
     active_config = config.model_copy(update={"args": [*config.args, "--allow-active"]})

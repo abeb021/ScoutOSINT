@@ -1,11 +1,13 @@
 """Passive ecosystem lookups aligned with OpenOSINT's tool surface.
 
 Covers ipinfo.io (optional IPINFO_TOKEN), psbdmp.ws paste mentions, Have I Been
-Pwned v3 breaches (HIBP_API_KEY), AbuseIPDB v2 (ABUSEIPDB_API_KEY), Censys Search
-v2 hosts/certificates (CENSYS_API_ID + CENSYS_SECRET), and GitHub profile/repo/
-commit-email/user search (optional GITHUB_TOKEN). Every helper uses bounded
-``httpx`` requests through the shared client/response guards and accepts an
-injected client for hermetic tests.
+Pwned v3 breaches (HIBP_API_KEY), AbuseIPDB v2 (ABUSEIPDB_API_KEY), Censys
+Platform v3 hosts/certificates (CENSYS_API_TOKEN + optional CENSYS_ORG_ID, with
+legacy Censys Search v2 fallback via CENSYS_API_ID + CENSYS_SECRET), URLScan
+(optional URLSCAN_API_KEY), GDELT DOC 2.0 news search (no key), and GitHub
+profile/repo/commit-email/user search (optional GITHUB_TOKEN). Every helper uses
+bounded ``httpx`` requests through the shared client/response guards and accepts
+an injected client for hermetic tests.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import os
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -28,25 +31,35 @@ from .http_apis import (
     _client_scope,
     _collapse,
     _normalize_host_domain,
+    _normalize_public_ip,
     _number_or_none,
     _request_json,
     _short,
     _string_list,
     _text_or_none,
+    _validate_vt_url,
 )
 
 IPINFO_URL = "https://ipinfo.io"
 PSBDMP_URL = "https://psbdmp.ws/api/search"
 HIBP_URL = "https://haveibeenpwned.com/api/v3/breachedaccount"
 ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check"
-CENSYS_BASE_URL = "https://search.censys.io/api/v2"
+CENSYS_PLATFORM_BASE_URL = "https://api.platform.censys.io/v3/global"
+CENSYS_LEGACY_BASE_URL = "https://search.censys.io/api/v2"
+# Kept as a compatibility alias for callers that imported the old constant.
+CENSYS_BASE_URL = CENSYS_LEGACY_BASE_URL
+URLSCAN_API_URL = "https://urlscan.io/api/v1"
+GDELT_DOC_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GITHUB_API_URL = "https://api.github.com"
 
 IPINFO_TOKEN_ENV = "IPINFO_TOKEN"
 HIBP_API_KEY_ENV = "HIBP_API_KEY"
 ABUSEIPDB_API_KEY_ENV = "ABUSEIPDB_API_KEY"
+CENSYS_API_TOKEN_ENV = "CENSYS_API_TOKEN"
+CENSYS_ORG_ID_ENV = "CENSYS_ORG_ID"
 CENSYS_API_ID_ENV = "CENSYS_API_ID"
 CENSYS_SECRET_ENV = "CENSYS_SECRET"
+URLSCAN_API_KEY_ENV = "URLSCAN_API_KEY"
 GITHUB_TOKEN_ENV = "GITHUB_TOKEN"
 
 MAX_PASTE_RESULTS = 10
@@ -57,6 +70,9 @@ GITHUB_COMMITS_PER_REPO = 5
 GITHUB_USER_SEARCH_LIMIT = 5
 MAX_CENSYS_SERVICES = 50
 MAX_CENSYS_CERTS = 50
+MAX_URLSCAN_RESULTS = 50
+MAX_URLSCAN_LIST_ITEMS = 25
+MAX_GDELT_ARTICLES = 25
 
 
 def _optional_token(token: str | None, env_name: str) -> str:
@@ -365,10 +381,13 @@ def abuseipdb_lookup(
     }
 
 
-def _normalize_censys_host(result: dict[str, Any], ip: str) -> dict[str, Any]:
+def _normalize_censys_host(
+    result: dict[str, Any], ip: str, *, api_version: str = "v2"
+) -> dict[str, Any]:
     raw_services_value = result.get("services")
     raw_services: list[Any] = raw_services_value if isinstance(raw_services_value, list) else []
     services: list[dict[str, Any]] = []
+    scan_times: list[str] = []
     for service in raw_services[:MAX_CENSYS_SERVICES]:
         if not isinstance(service, dict):
             continue
@@ -376,10 +395,15 @@ def _normalize_censys_host(result: dict[str, Any], ip: str) -> dict[str, Any]:
         banner = raw_banner.strip() if isinstance(raw_banner, str) and raw_banner.strip() else None
         if banner and len(banner) > 400:
             banner = banner[:400]
+        scan_time = _text_or_none(service.get("scan_time"))
+        if scan_time:
+            scan_times.append(scan_time)
         services.append(
             {
                 "port": _number_or_none(service.get("port")),
-                "service_name": _text_or_none(service.get("service_name")),
+                "service_name": _text_or_none(
+                    service.get("service_name") or service.get("protocol")
+                ),
                 "transport": _text_or_none(
                     service.get("transport_protocol") or service.get("transport")
                 ),
@@ -403,20 +427,26 @@ def _normalize_censys_host(result: dict[str, Any], ip: str) -> dict[str, Any]:
     raw_location: dict[str, Any] = (
         raw_location_value if isinstance(raw_location_value, dict) else {}
     )
+    last_updated = _text_or_none(result.get("last_updated_at"))
+    if last_updated is None and scan_times:
+        last_updated = max(scan_times)
     return {
         "source": "censys",
+        "api_version": api_version,
         "found": True,
         "target": ip,
         "target_type": "ip",
-        "ip": ip,
+        "ip": _text_or_none(result.get("ip")) or ip,
         "ports": ports,
         "service_names": service_names,
         "services": services,
         "asn": _text_or_none(raw_asn.get("asn")),
-        "as_name": _text_or_none(raw_asn.get("name")),
+        "as_name": _text_or_none(raw_asn.get("name") or raw_asn.get("organization")),
         "as_description": _text_or_none(raw_asn.get("description")),
         "as_country_code": _text_or_none(raw_asn.get("country_code")),
-        "as_routed_prefix": _text_or_none(raw_asn.get("routed_prefix")),
+        "as_routed_prefix": _text_or_none(
+            raw_asn.get("routed_prefix") or raw_asn.get("bgp_prefix")
+        ),
         "as_bgp_prefix": _text_or_none(raw_asn.get("bgp_prefix")),
         "country": _text_or_none(raw_location.get("country")),
         "country_code": _text_or_none(raw_location.get("country_code")),
@@ -426,22 +456,69 @@ def _normalize_censys_host(result: dict[str, Any], ip: str) -> dict[str, Any]:
         "coordinates": raw_location.get("coordinates")
         if isinstance(raw_location.get("coordinates"), dict)
         else None,
-        "last_updated_at": _text_or_none(result.get("last_updated_at")),
+        "last_updated_at": last_updated,
         "services_truncated": len(raw_services) > MAX_CENSYS_SERVICES,
     }
 
 
-def _normalize_censys_certs(hits: list[Any], domain: str, total: int | None) -> dict[str, Any]:
+def _censys_empty_host(ip: str, *, api_version: str) -> dict[str, Any]:
+    return {
+        "source": "censys",
+        "api_version": api_version,
+        "found": False,
+        "target": ip,
+        "target_type": "ip",
+        "ip": ip,
+        "ports": [],
+        "service_names": [],
+        "services": [],
+        "asn": None,
+        "as_name": None,
+        "as_description": None,
+        "as_country_code": None,
+        "as_routed_prefix": None,
+        "as_bgp_prefix": None,
+        "country": None,
+        "country_code": None,
+        "province": None,
+        "city": None,
+        "postal_code": None,
+        "coordinates": None,
+        "last_updated_at": None,
+        "services_truncated": False,
+    }
+
+
+def _censys_cert_resource(raw_hit: Any) -> dict[str, Any] | None:
+    """Unwrap Platform v3 search hits and legacy v2 certificate hits."""
+
+    if not isinstance(raw_hit, dict):
+        return None
+    certificate = raw_hit.get("certificate_v1")
+    if isinstance(certificate, dict):
+        resource = certificate.get("resource")
+        return resource if isinstance(resource, dict) else certificate
+    certificate = raw_hit.get("certificate")
+    if isinstance(certificate, dict):
+        resource = certificate.get("resource")
+        return resource if isinstance(resource, dict) else certificate
+    return raw_hit
+
+
+def _normalize_censys_certs(
+    hits: list[Any], domain: str, total: int | None, *, api_version: str = "v2"
+) -> dict[str, Any]:
     issuer: str | None = None
     sans: set[str] = set()
     starts: list[str] = []
     ends: list[str] = []
     certificates: list[dict[str, Any]] = []
     for raw_hit in hits[:MAX_CENSYS_CERTS]:
-        if not isinstance(raw_hit, dict):
+        hit = _censys_cert_resource(raw_hit)
+        if hit is None:
             continue
-        raw_parsed = raw_hit.get("parsed")
-        parsed: dict[str, Any] = raw_parsed if isinstance(raw_parsed, dict) else raw_hit
+        raw_parsed = hit.get("parsed")
+        parsed: dict[str, Any] = raw_parsed if isinstance(raw_parsed, dict) else hit
         raw_issuer_value = parsed.get("issuer")
         raw_issuer: dict[str, Any] = raw_issuer_value if isinstance(raw_issuer_value, dict) else {}
         issuer_orgs = raw_issuer.get("organization")
@@ -450,14 +527,21 @@ def _normalize_censys_certs(hits: list[Any], domain: str, total: int | None) -> 
             issuer_name = _text_or_none(issuer_orgs[0])
         elif isinstance(issuer_orgs, str):
             issuer_name = _text_or_none(issuer_orgs)
+        if issuer_name is None:
+            issuer_name = _text_or_none(parsed.get("issuer_dn"))
         if issuer is None and issuer_name:
             issuer = issuer_name
-        names = _string_list(parsed.get("names"), limit=50)
+        raw_names = hit.get("names")
+        if not isinstance(raw_names, list):
+            raw_names = parsed.get("names")
+        names = _string_list(raw_names, limit=50)
         sans.update(names)
         validity_value = parsed.get("validity")
         validity: dict[str, Any] = validity_value if isinstance(validity_value, dict) else {}
-        start = _text_or_none(validity.get("start"))
-        end = _text_or_none(validity.get("end"))
+        period_value = parsed.get("validity_period")
+        period: dict[str, Any] = period_value if isinstance(period_value, dict) else {}
+        start = _text_or_none(validity.get("start") or period.get("not_before"))
+        end = _text_or_none(validity.get("end") or period.get("not_after"))
         if start:
             starts.append(start)
         if end:
@@ -465,7 +549,7 @@ def _normalize_censys_certs(hits: list[Any], domain: str, total: int | None) -> 
         certificates.append(
             {
                 "fingerprint_sha256": _text_or_none(
-                    raw_hit.get("fingerprint_sha256") or parsed.get("fingerprint_sha256")
+                    hit.get("fingerprint_sha256") or parsed.get("fingerprint_sha256")
                 ),
                 "issuer": issuer_name,
                 "names": names,
@@ -477,6 +561,7 @@ def _normalize_censys_certs(hits: list[Any], domain: str, total: int | None) -> 
     last_seen = max(ends) if ends else None
     return {
         "source": "censys",
+        "api_version": api_version,
         "found": bool(certificates),
         "target": domain,
         "target_type": "domain",
@@ -496,12 +581,20 @@ def _normalize_censys_certs(hits: list[Any], domain: str, total: int | None) -> 
 def censys_lookup(
     target: str,
     *,
+    api_token: str | None = None,
+    org_id: str | None = None,
     api_id: str | None = None,
     api_secret: str | None = None,
     client: httpx.Client | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> dict[str, Any]:
-    """Look up Censys host data (IP) or certificate history (domain)."""
+    """Look up Censys host data (IP) or certificate history (domain).
+
+    Uses Censys Platform v3 with a Personal Access Token (``CENSYS_API_TOKEN``,
+    optional ``CENSYS_ORG_ID``) when configured. Explicit legacy ``api_id`` /
+    ``api_secret`` arguments or legacy env vars ``CENSYS_API_ID`` +
+    ``CENSYS_SECRET`` still use the Censys Search v2 API.
+    """
 
     raw_target = target.strip() if isinstance(target, str) else ""
     if not raw_target:
@@ -521,6 +614,102 @@ def censys_lookup(
         is_ip = True
         ip_value = str(parsed)
 
+    if api_id is not None or api_secret is not None:
+        mode = "v2"
+    elif api_token is not None:
+        mode = "v3"
+    else:
+        env_token = os.environ.get(CENSYS_API_TOKEN_ENV, "").strip()
+        if not env_token:
+            env_id = os.environ.get(CENSYS_API_ID_ENV, "").strip()
+            env_secret = os.environ.get(CENSYS_SECRET_ENV, "").strip()
+            if not env_id and not env_secret:
+                raise OsintToolError(
+                    f"{CENSYS_API_TOKEN_ENV} is not set; {CENSYS_API_ID_ENV} is not set; "
+                    f"set {CENSYS_API_TOKEN_ENV} (Censys Platform v3 personal access token) "
+                    "or legacy CENSYS_API_ID and CENSYS_SECRET to use censys_lookup"
+                )
+        mode = "v3" if env_token else "v2"
+
+    if mode == "v3":
+        token = api_token if api_token is not None else os.environ.get(CENSYS_API_TOKEN_ENV, "")
+        cleaned_token = token.strip() if isinstance(token, str) else ""
+        if not cleaned_token:
+            raise OsintToolError(
+                f"{CENSYS_API_TOKEN_ENV} is not set; set {CENSYS_API_TOKEN_ENV} to a Censys "
+                "Platform v3 personal access token to use censys_lookup"
+            )
+        if any(char.isspace() for char in cleaned_token):
+            raise OsintToolError(f"{CENSYS_API_TOKEN_ENV} contains invalid whitespace")
+        raw_org = org_id if org_id is not None else os.environ.get(CENSYS_ORG_ID_ENV, "")
+        cleaned_org = raw_org.strip() if isinstance(raw_org, str) else ""
+        if any(char.isspace() for char in cleaned_org):
+            raise OsintToolError(f"{CENSYS_ORG_ID_ENV} contains invalid whitespace")
+        params = {"organization_id": cleaned_org} if cleaned_org else None
+        headers = _json_headers({"Authorization": f"Bearer {cleaned_token}"})
+        secret = cleaned_token
+        if is_ip:
+            headers["Accept"] = "application/vnd.censys.api.v3.host.v1+json"
+            status, payload = _request_json(
+                "Censys",
+                f"{CENSYS_PLATFORM_BASE_URL}/asset/host/{quote(ip_value, safe='')}",
+                headers=headers,
+                params=params,
+                client=client,
+                timeout=timeout,
+                secret=secret,
+                allow_not_found=True,
+            )
+            if status == 404 or payload is None:
+                return _censys_empty_host(ip_value, api_version="v3")
+            if not isinstance(payload, dict):
+                raise OsintToolError("Censys returned unexpected response shape")
+            result = payload.get("result")
+            if not isinstance(result, dict):
+                raise OsintToolError("Censys returned an empty or unexpected response shape")
+            resource = result.get("resource")
+            if not isinstance(resource, dict) or not resource:
+                if "services" in result or "ip" in result:
+                    resource = result
+                else:
+                    raise OsintToolError("Censys returned an empty or unexpected response shape")
+            return _normalize_censys_host(resource, ip_value, api_version="v3")
+
+        status, payload = _request_json(
+            "Censys",
+            f"{CENSYS_PLATFORM_BASE_URL}/search/query",
+            headers=headers,
+            params=params,
+            client=client,
+            timeout=timeout,
+            secret=secret,
+            allow_not_found=True,
+            method="POST",
+            json_body={
+                "query": f'cert.names: "{domain_value}"',
+                "page_size": MAX_CENSYS_CERTS,
+            },
+        )
+        if status == 404 or payload is None:
+            return _normalize_censys_certs([], domain_value, 0, api_version="v3")
+        if not isinstance(payload, dict):
+            raise OsintToolError("Censys returned unexpected response shape")
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise OsintToolError("Censys returned an empty or unexpected response shape")
+        hits = result.get("hits")
+        if hits is None:
+            hits = []
+        if not isinstance(hits, list):
+            raise OsintToolError("Censys returned an empty or unexpected response shape")
+        total_raw = result.get("total_hits")
+        total = (
+            int(total_raw)
+            if isinstance(total_raw, (int, float)) and not isinstance(total_raw, bool)
+            else None
+        )
+        return _normalize_censys_certs(hits, domain_value, total, api_version="v3")
+
     resolved_id = _api_key(api_id, CENSYS_API_ID_ENV, "censys_lookup")
     resolved_secret = _api_key(api_secret, CENSYS_SECRET_ENV, "censys_lookup")
     basic = base64.b64encode(f"{resolved_id}:{resolved_secret}".encode()).decode("ascii")
@@ -529,7 +718,7 @@ def censys_lookup(
     if is_ip:
         status, payload = _request_json(
             "Censys",
-            f"{CENSYS_BASE_URL}/hosts/{ip_value}",
+            f"{CENSYS_LEGACY_BASE_URL}/hosts/{ip_value}",
             headers=headers,
             params=None,
             client=client,
@@ -538,40 +727,17 @@ def censys_lookup(
             allow_not_found=True,
         )
         if status == 404 or payload is None:
-            return {
-                "source": "censys",
-                "found": False,
-                "target": ip_value,
-                "target_type": "ip",
-                "ip": ip_value,
-                "ports": [],
-                "service_names": [],
-                "services": [],
-                "asn": None,
-                "as_name": None,
-                "as_description": None,
-                "as_country_code": None,
-                "as_routed_prefix": None,
-                "as_bgp_prefix": None,
-                "country": None,
-                "country_code": None,
-                "province": None,
-                "city": None,
-                "postal_code": None,
-                "coordinates": None,
-                "last_updated_at": None,
-                "services_truncated": False,
-            }
+            return _censys_empty_host(ip_value, api_version="v2")
         if not isinstance(payload, dict):
             raise OsintToolError("Censys returned unexpected response shape")
         result = payload.get("result")
         if not isinstance(result, dict) or not result:
             raise OsintToolError("Censys returned an empty or unexpected response shape")
-        return _normalize_censys_host(result, ip_value)
+        return _normalize_censys_host(result, ip_value, api_version="v2")
 
     status, payload = _request_json(
         "Censys",
-        f"{CENSYS_BASE_URL}/certificates/search",
+        f"{CENSYS_LEGACY_BASE_URL}/certificates/search",
         headers=headers,
         params={"q": f"parsed.names: {domain_value}", "per_page": str(MAX_CENSYS_CERTS)},
         client=client,
@@ -580,7 +746,7 @@ def censys_lookup(
         allow_not_found=True,
     )
     if status == 404 or payload is None:
-        return _normalize_censys_certs([], domain_value, 0)
+        return _normalize_censys_certs([], domain_value, 0, api_version="v2")
     if not isinstance(payload, dict):
         raise OsintToolError("Censys returned unexpected response shape")
     result = payload.get("result")
@@ -599,7 +765,281 @@ def censys_lookup(
         total = len(hits)
     else:
         raise OsintToolError("Censys returned an empty or unexpected response shape")
-    return _normalize_censys_certs(hits, domain_value, total)
+    return _normalize_censys_certs(hits, domain_value, total, api_version="v2")
+
+
+def _urlscan_http_headers(api_key: str | None) -> dict[str, str]:
+    token = _optional_token(api_key, URLSCAN_API_KEY_ENV)
+    headers = _json_headers()
+    if token:
+        headers["API-Key"] = token
+    return headers
+
+
+def _urlscan_normalize_result(
+    item: dict[str, Any], *, scan_id: str | None = None
+) -> dict[str, Any]:
+    task = item.get("task") if isinstance(item.get("task"), dict) else {}
+    page = item.get("page") if isinstance(item.get("page"), dict) else {}
+    assert isinstance(task, dict) and isinstance(page, dict)
+    verdicts_raw = item.get("verdicts") if isinstance(item.get("verdicts"), dict) else {}
+    assert isinstance(verdicts_raw, dict)
+    fallback_verdict: dict[str, Any] = {}
+    for verdict_key in ("overall", "urlscan", "engines"):
+        candidate = verdicts_raw.get(verdict_key)
+        if isinstance(candidate, dict):
+            fallback_verdict = candidate
+            break
+    verdicts_malicious = verdicts_raw.get("malicious", fallback_verdict.get("malicious"))
+    verdicts_score = verdicts_raw.get("score", fallback_verdict.get("score"))
+    if isinstance(verdicts_malicious, dict):
+        if verdicts_score is None:
+            verdicts_score = verdicts_malicious.get("score")
+        verdicts_malicious = verdicts_malicious.get("malicious")
+    resolved_id = (
+        _text_or_none(scan_id) or _text_or_none(task.get("uuid")) or _text_or_none(item.get("_id"))
+    )
+    report_url = _text_or_none(task.get("reportURL"))
+    if report_url is None and resolved_id:
+        report_url = f"https://urlscan.io/result/{resolved_id}/"
+    screenshot_url = _text_or_none(task.get("screenshotURL"))
+    if screenshot_url is None and resolved_id:
+        screenshot_url = f"https://urlscan.io/screenshots/{resolved_id}.png"
+    return {
+        "scan_id": resolved_id,
+        "url": _text_or_none(task.get("url")) or _text_or_none(page.get("url")),
+        "page_url": _text_or_none(page.get("url")),
+        "domain": _text_or_none(page.get("domain")),
+        "ip": _text_or_none(page.get("ip")),
+        "asn": _text_or_none(page.get("asn")),
+        "country": _text_or_none(page.get("country")),
+        "server": _text_or_none(page.get("server")),
+        "title": _text_or_none(page.get("title")),
+        "status": _text_or_none(page.get("status")),
+        "mime_type": _text_or_none(page.get("mimeType")),
+        "task_time": _text_or_none(task.get("time")),
+        "visibility": _text_or_none(task.get("visibility")),
+        "report_url": report_url,
+        "screenshot_url": screenshot_url,
+        "tags": _string_list(task.get("tags"), limit=20),
+        "verdicts": {
+            "malicious": _bool_or_none(verdicts_malicious),
+            "score": _number_or_none(verdicts_score),
+        },
+    }
+
+
+def urlscan_lookup(
+    target: str,
+    *,
+    kind: str = "auto",
+    max_results: int = 10,
+    api_key: str | None = None,
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Search URLScan history or look up an existing scan result by UUID."""
+
+    cleaned = target.strip() if isinstance(target, str) else ""
+    if not cleaned or len(cleaned) > 2048 or any(char in cleaned for char in "\r\n\x00"):
+        raise OsintToolError("target must be 1-2048 characters without newlines")
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise OsintToolError("max_results must be an integer between 1 and 50")
+    if not 1 <= max_results <= MAX_URLSCAN_RESULTS:
+        raise OsintToolError("max_results must be an integer between 1 and 50")
+    requested = kind.strip().lower() if isinstance(kind, str) else "auto"
+    if requested not in {"auto", "domain", "ip", "url", "scan", "query"}:
+        raise OsintToolError("kind must be one of: auto, domain, ip, url, scan, query")
+    headers = _urlscan_http_headers(api_key)
+    token = _optional_token(api_key, URLSCAN_API_KEY_ENV)
+    scan_uuid_re = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
+    detected = requested
+    if detected == "auto":
+        if re.fullmatch(scan_uuid_re, cleaned):
+            detected = "scan"
+        elif "://" in cleaned:
+            detected = "url"
+        else:
+            try:
+                ipaddress.ip_address(cleaned)
+            except ValueError:
+                detected = "query" if (" " in cleaned or ":" in cleaned) else "domain"
+            else:
+                detected = "ip"
+
+    if detected == "scan":
+        if re.fullmatch(scan_uuid_re, cleaned) is None:
+            raise OsintToolError("scan id must be a URLScan UUID")
+        status, payload = _request_json(
+            "URLScan",
+            f"{URLSCAN_API_URL}/result/{cleaned}/",
+            headers=headers,
+            params=None,
+            client=client,
+            timeout=timeout,
+            secret=token or None,
+            allow_not_found=True,
+        )
+        if status == 404 or payload is None:
+            return {
+                "source": "urlscan",
+                "found": False,
+                "mode": "scan",
+                "scan_id": cleaned,
+                "result": None,
+                "note": "the scan was not found or is not visible to this API key",
+            }
+        if not isinstance(payload, dict):
+            raise OsintToolError("URLScan returned unexpected response shape")
+        result = _urlscan_normalize_result(payload, scan_id=cleaned)
+        lists_raw = payload.get("lists") if isinstance(payload.get("lists"), dict) else {}
+        assert isinstance(lists_raw, dict)
+        result["lists"] = {
+            "domains": _string_list(lists_raw.get("domains"), limit=MAX_URLSCAN_LIST_ITEMS),
+            "ips": _string_list(lists_raw.get("ips"), limit=MAX_URLSCAN_LIST_ITEMS),
+            "asns": _string_list(lists_raw.get("asns"), limit=MAX_URLSCAN_LIST_ITEMS),
+            "servers": _string_list(lists_raw.get("servers"), limit=MAX_URLSCAN_LIST_ITEMS),
+        }
+        stats_raw = payload.get("stats") if isinstance(payload.get("stats"), dict) else {}
+        assert isinstance(stats_raw, dict)
+        result["stats"] = {
+            "requests": _number_or_none(stats_raw.get("requests")),
+            "unique_ips": _number_or_none(stats_raw.get("uniqIPs") or stats_raw.get("uniqueIPs")),
+            "unique_countries": _number_or_none(stats_raw.get("uniqCountries")),
+            "malicious": _number_or_none(stats_raw.get("malicious")),
+        }
+        return {
+            "source": "urlscan",
+            "found": True,
+            "mode": "scan",
+            "scan_id": cleaned,
+            "result": result,
+        }
+
+    if detected == "domain":
+        q = f"page.domain:{_normalize_host_domain(cleaned, provider='URLScan')}"
+    elif detected == "ip":
+        q = f"page.ip:{_normalize_public_ip(cleaned, provider='URLScan')}"
+    elif detected == "url":
+        validated_url = _validate_vt_url(cleaned)
+        q = f'task.url:"{validated_url}"'
+    else:
+        if any(char in cleaned for char in "\x00") or len(cleaned) > 300:
+            raise OsintToolError("query must be 1-300 characters without control characters")
+        q = cleaned
+
+    _, payload = _request_json(
+        "URLScan",
+        f"{URLSCAN_API_URL}/search",
+        headers=headers,
+        params={"q": q, "size": str(min(max_results, MAX_URLSCAN_RESULTS))},
+        client=client,
+        timeout=timeout,
+        secret=token or None,
+    )
+    if not isinstance(payload, dict):
+        raise OsintToolError("URLScan returned unexpected response shape")
+    raw_results = payload.get("results")
+    if raw_results is None:
+        raw_results = []
+    if not isinstance(raw_results, list):
+        raise OsintToolError("URLScan returned an empty or unexpected response shape")
+    results = [
+        _urlscan_normalize_result(item)
+        for item in raw_results[:max_results]
+        if isinstance(item, dict)
+    ]
+    total = _number_or_none(payload.get("total"))
+    limit_days = _number_or_none(payload.get("search_date_limit_days"))
+    return {
+        "source": "urlscan",
+        "found": bool(results),
+        "mode": "search",
+        "query": q,
+        "target_kind": detected,
+        "total": total,
+        "returned": len(results),
+        "truncated": (total is not None and total > len(results))
+        or len(raw_results) > len(results)
+        or len(raw_results) > max_results,
+        "has_more": bool(payload.get("has_more")) if "has_more" in payload else None,
+        "search_date_limit_days": limit_days,
+        "results": results,
+    }
+
+
+def gdelt_search(
+    query: str,
+    *,
+    max_results: int = 10,
+    timespan: str = "3months",
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Search GDELT DOC 2.0's public news index (no API key)."""
+
+    cleaned = query.strip() if isinstance(query, str) else ""
+    if (
+        not cleaned
+        or len(cleaned) > 300
+        or any(char.isspace() and char in "\r\n\t\x00" for char in cleaned)
+        or any(ord(char) < 32 for char in cleaned)
+    ):
+        raise OsintToolError("query must be 1-300 characters without control characters")
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise OsintToolError("max_results must be an integer between 1 and 25")
+    if not 1 <= max_results <= MAX_GDELT_ARTICLES:
+        raise OsintToolError("max_results must be an integer between 1 and 25")
+    span = timespan.strip() if isinstance(timespan, str) else ""
+    if not span or re.fullmatch(r"\d{1,4}(min|h|d|weeks?|months?)", span) is None:
+        raise OsintToolError("timespan must be a GDELT value such as 24h, 1week, or 3months")
+    _, payload = _request_json(
+        "GDELT",
+        GDELT_DOC_URL,
+        headers=_json_headers(),
+        params={
+            "query": cleaned,
+            "mode": "artlist",
+            "format": "json",
+            "maxrecords": str(max_results),
+            "sort": "hybridrel",
+            "timespan": span,
+        },
+        client=client,
+        timeout=timeout,
+    )
+    if not isinstance(payload, dict):
+        raise OsintToolError("GDELT returned unexpected response shape")
+    raw_articles = payload.get("articles")
+    if raw_articles is None:
+        raw_articles = []
+    if not isinstance(raw_articles, list):
+        raise OsintToolError("GDELT returned an unexpected response shape")
+    articles: list[dict[str, Any]] = []
+    for item in raw_articles[:max_results]:
+        if not isinstance(item, dict):
+            continue
+        articles.append(
+            {
+                "url": _text_or_none(item.get("url")),
+                "title": _text_or_none(item.get("title")),
+                "seendate": _text_or_none(item.get("seendate")),
+                "domain": _text_or_none(item.get("domain")),
+                "language": _text_or_none(item.get("language")),
+                "source_country": _text_or_none(item.get("sourcecountry")),
+                "social_image": _text_or_none(item.get("socialimage")),
+            }
+        )
+    return {
+        "source": "gdelt",
+        "query": cleaned,
+        "timespan": span,
+        "found": bool(articles),
+        "article_count": len(articles),
+        "truncated": len(raw_articles) > len(articles) or len(raw_articles) > max_results,
+        "articles": articles,
+    }
 
 
 def _github_headers(token: str) -> dict[str, str]:

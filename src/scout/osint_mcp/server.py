@@ -2,14 +2,15 @@
 
 Exposes passive local and third-party lookups by default: RDAP WHOIS, Shodan
 host/banner lookups, VirusTotal v3, IP2Location.io, ipinfo.io, psbdmp.ws paste
-search, Have I Been Pwned breaches, AbuseIPDB, Censys, GitHub profile/search,
-and local Google dork generation. Active tools (Holehe email checks, Sherlock
-username search, Sublist3r subdomain enumeration, PhoneInfoga phone scans) are
-hidden from tools/list and refused on call unless ``--allow-active`` or
-``SCOUT_OSINT_ALLOW_ACTIVE=1`` is enabled; in Scout runs they also require
-policy approval in restricted mode. API keys are read from environment
-variables only; missing keys or CLIs return clear actionable errors on call
-without preventing server discovery/initialization.
+search, Have I Been Pwned breaches, AbuseIPDB, Censys Platform v3 (or legacy
+v2), URLScan, GDELT news search, GitHub profile/search, local Google dork and
+reverse-image link generation, and bounded image EXIF/GPS metadata extraction.
+Active tools (Holehe email checks, Sherlock username search, Sublist3r subdomain
+enumeration, PhoneInfoga phone scans) are hidden from tools/list and refused on
+call unless ``--allow-active`` or ``SCOUT_OSINT_ALLOW_ACTIVE=1`` is enabled; in
+Scout runs they also require policy approval in restricted mode. API keys are
+read from environment variables only; missing keys or CLIs return clear
+actionable errors on call without preventing server discovery/initialization.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from ..osint_tools import (
     abuseipdb_lookup,
     breach_lookup,
     censys_lookup,
+    gdelt_search,
     generate_dorks,
     github_lookup,
     holehe_check,
@@ -31,10 +33,13 @@ from ..osint_tools import (
     ipinfo_lookup,
     paste_search,
     phoneinfoga_search,
+    photo_metadata,
+    reverse_image_links,
     sherlock_search,
     shodan_host_lookup,
     shodan_search,
     sublist3r_search,
+    urlscan_lookup,
     virustotal_lookup,
     whois_lookup,
 )
@@ -98,11 +103,25 @@ TOOL_NOTES: dict[str, str] = {
     "ip2location_lookup": "One request to api.ip2location.io.",
     "ipinfo_lookup": "One request to ipinfo.io.",
     "generate_dorks": "Builds Google search URLs locally; sends nothing.",
+    "reverse_image_links": (
+        "Builds Google Lens/Yandex/TinEye/Bing reverse-image URLs locally; sends nothing."
+    ),
+    "photo_metadata": (
+        "One bounded fetch of the image URL (no redirects); reads EXIF/GPS locally."
+    ),
+    "urlscan_lookup": (
+        "Reads URLScan's existing public scan history; it does not submit a new scan."
+    ),
+    "gdelt_search": (
+        "Searches GDELT's public news index; reads existing articles and sends no probes."
+    ),
     "paste_search": "One request to psbdmp.ws.",
     "github_lookup": "A few requests to api.github.com.",
     "breach_lookup": "One request to haveibeenpwned.com.",
     "abuseipdb_lookup": "One request to api.abuseipdb.com.",
-    "censys_lookup": "Censys API; returns data Censys already holds.",
+    "censys_lookup": (
+        "Censys Platform v3 (or legacy Search v2); returns data Censys already holds."
+    ),
 }
 
 
@@ -468,7 +487,9 @@ TOOLS: list[dict[str, Any]] = [
         (
             "Search Censys for internet-facing infrastructure data. A public IP returns "
             "host ports, services, ASN and location; a domain returns certificate history, "
-            "SANs, issuer and first/last-seen dates. Uses CENSYS_API_ID and CENSYS_SECRET."
+            "SANs, issuer and first/last-seen dates. Uses CENSYS_API_TOKEN (Censys Platform "
+            "v3 personal access token) with optional CENSYS_ORG_ID; legacy CENSYS_API_ID "
+            "and CENSYS_SECRET are still accepted."
         ),
         _schema(
             {
@@ -480,6 +501,111 @@ TOOLS: list[dict[str, Any]] = [
                 }
             },
             ["target"],
+        ),
+        PASSIVE_NETWORK_ANNOTATIONS,
+    ),
+    _tool(
+        "urlscan_lookup",
+        (
+            "Search URLScan's existing public scan history for a domain, public IP, URL, "
+            "raw query, or fetch an existing scan result by UUID. Returns normalized page/"
+            "task/verdict data with bounded lists. Optional URLSCAN_API_KEY raises rate "
+            "limits; unauthenticated search works with recent-history limits."
+        ),
+        _schema(
+            {
+                "target": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Domain, public IP, URL, URLScan UUID, or query string.",
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["auto", "domain", "ip", "url", "scan", "query"],
+                    "description": "Optional explicit target kind (default auto).",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "description": "Maximum normalized search results to return (default 10).",
+                },
+            },
+            ["target"],
+        ),
+        PASSIVE_NETWORK_ANNOTATIONS,
+    ),
+    _tool(
+        "gdelt_search",
+        (
+            "Search GDELT DOC 2.0's public global news index (no API key) for articles "
+            "matching a query over a recent timespan. Returns normalized headline, URL, "
+            "domain, language, country, and seen-date records."
+        ),
+        _schema(
+            {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "GDELT news query (keywords, phrases, domain filters).",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 25,
+                    "description": "Maximum articles to return (default 10).",
+                },
+                "timespan": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 20,
+                    "description": "Lookback window such as 24h, 1week, or 3months.",
+                },
+            },
+            ["query"],
+        ),
+        PASSIVE_NETWORK_ANNOTATIONS,
+    ),
+    _tool(
+        "reverse_image_links",
+        (
+            "Generate reverse-image search links locally for Google Lens, Yandex Images, "
+            "TinEye, and Bing Visual Search from a validated public http(s) image URL. "
+            "Pure URL generation; no network calls and nothing is uploaded."
+        ),
+        _schema(
+            {
+                "image_url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Public http(s) image URL to build reverse-search links for.",
+                }
+            },
+            ["image_url"],
+        ),
+        LOCAL_ANNOTATIONS,
+    ),
+    _tool(
+        "photo_metadata",
+        (
+            "Fetch a public image URL with SSRF-safe public-address checks, bounded size, "
+            "hard timeout, and no redirects, then extract format, dimensions, SHA-256, and "
+            "EXIF/GPS/camera/date/software metadata locally. Supports JPEG, PNG, GIF, WebP, "
+            "and TIFF headers; never executes scripts."
+        ),
+        _schema(
+            {
+                "image_url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Public http(s) image URL to fetch metadata for.",
+                }
+            },
+            ["image_url"],
         ),
         PASSIVE_NETWORK_ANNOTATIONS,
     ),
@@ -532,13 +658,22 @@ def _optional_kind(arguments: dict[str, Any]) -> str:
     return value.strip().lower()
 
 
-def _max_results_arg(arguments: dict[str, Any], *, default: int = 5) -> int:
+def _max_results_arg(arguments: dict[str, Any], *, default: int = 5, maximum: int = 10) -> int:
     raw = arguments.get("max_results", default)
     if isinstance(raw, bool) or not isinstance(raw, int):
-        raise ValueError("max_results must be an integer between 1 and 10")
-    if not 1 <= raw <= 10:
-        raise ValueError("max_results must be between 1 and 10")
+        raise ValueError(f"max_results must be an integer between 1 and {maximum}")
+    if not 1 <= raw <= maximum:
+        raise ValueError(f"max_results must be between 1 and {maximum}")
     return raw
+
+
+def _optional_string_arg(arguments: dict[str, Any], key: str, default: str) -> str:
+    value = arguments.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a non-empty string")
+    return value.strip()
 
 
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -595,6 +730,22 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "censys_lookup":
             target = _required_string(arguments, "target")
             return _tool_result(censys_lookup(target))
+        if name == "urlscan_lookup":
+            target = _required_string(arguments, "target")
+            kind = _optional_kind(arguments)
+            max_results = _max_results_arg(arguments, default=10, maximum=50)
+            return _tool_result(urlscan_lookup(target, kind=kind, max_results=max_results))
+        if name == "gdelt_search":
+            query = _required_string(arguments, "query")
+            max_results = _max_results_arg(arguments, default=10, maximum=25)
+            timespan = _optional_string_arg(arguments, "timespan", "3months")
+            return _tool_result(gdelt_search(query, max_results=max_results, timespan=timespan))
+        if name == "reverse_image_links":
+            image_url = _required_string(arguments, "image_url")
+            return _tool_result(reverse_image_links(image_url))
+        if name == "photo_metadata":
+            image_url = _required_string(arguments, "image_url")
+            return _tool_result(photo_metadata(image_url))
         return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)
     except Exception as exc:
         return _tool_result({"error": str(exc) or exc.__class__.__name__}, is_error=True)

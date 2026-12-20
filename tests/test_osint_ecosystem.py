@@ -389,7 +389,13 @@ def test_abuseipdb_lookup_success_zero_score_and_errors(
 
 
 def test_censys_lookup_host_and_domain_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_env(monkeypatch, "CENSYS_API_ID", "CENSYS_SECRET")
+    _clear_env(
+        monkeypatch,
+        "CENSYS_API_TOKEN",
+        "CENSYS_ORG_ID",
+        "CENSYS_API_ID",
+        "CENSYS_SECRET",
+    )
     expected_auth = "Basic " + base64.b64encode(b"censys-id:censys-secret").decode()
     host_seen: list[httpx.Request] = []
 
