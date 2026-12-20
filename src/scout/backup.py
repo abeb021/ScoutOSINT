@@ -15,6 +15,7 @@ _ALLOWED_TOP_CONFIGS = {
     "team.json",
     "benchmark_results.json",
     "settings.json",
+    "watchlists.json",
 }
 _ARCHIVE_PREFIX = "data/"
 

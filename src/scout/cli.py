@@ -398,6 +398,112 @@ def _cmd_attachment_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_watchlist_add(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        record = client.create_watchlist(
+            name=args.name,
+            selector=args.selector,
+            question=args.question,
+            playbook=args.playbook,
+            mode=args.mode,
+            scope=args.scope,
+            authorization=args.authorization,
+            provider_profile=args.provider_profile,
+            model=args.model,
+            max_steps=args.max_steps,
+            interval_seconds=args.interval_seconds,
+            enabled=not args.disabled,
+        )
+        _print_json(record)
+    return 0
+
+
+def _cmd_watchlist_list(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.list_watchlists())
+    return 0
+
+
+def _cmd_watchlist_show(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.get_watchlist(args.watchlist_id))
+    return 0
+
+
+def _cmd_watchlist_update(args: argparse.Namespace) -> int:
+    fields: dict[str, Any] = {}
+    for key in (
+        "name",
+        "selector",
+        "question",
+        "playbook",
+        "mode",
+        "scope",
+        "authorization",
+        "provider_profile",
+        "model",
+        "max_steps",
+        "interval_seconds",
+    ):
+        value = getattr(args, key)
+        if value is not None:
+            fields[key] = value
+    if args.clear_scope:
+        fields["scope"] = None
+    if args.clear_authorization:
+        fields["authorization"] = None
+    if args.clear_provider_profile:
+        fields["provider_profile"] = None
+    if args.clear_model:
+        fields["model"] = None
+    if args.clear_interval:
+        fields["interval_seconds"] = None
+    if args.enable and args.disable:
+        raise SystemExit("choose either --enable or --disable")
+    if args.enable:
+        fields["enabled"] = True
+    if args.disable:
+        fields["enabled"] = False
+    if not fields:
+        raise SystemExit("no watchlist updates specified")
+    with _client(args) as client:
+        _print_json(client.update_watchlist(args.watchlist_id, **fields))
+    return 0
+
+
+def _cmd_watchlist_remove(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.delete_watchlist(args.watchlist_id))
+    return 0
+
+
+def _cmd_watchlist_run(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        result = client.run_watchlist(args.watchlist_id, wait=not args.no_wait)
+        _print_json(result)
+        watchlist_run = result.get("watchlist_run")
+        if isinstance(watchlist_run, dict) and watchlist_run.get("status") == "awaiting_approval":
+            case_id = watchlist_run.get("case_id")
+            print(
+                f"Watchlist run is awaiting approval in case {case_id}. "
+                f"Use `scout approve {case_id}` or the web UI.",
+                file=sys.stderr,
+            )
+    return 0
+
+
+def _cmd_watchlist_changes(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.list_watchlist_changes(args.watchlist_id, limit=args.limit))
+    return 0
+
+
+def _cmd_watchlist_runs(args: argparse.Namespace) -> int:
+    with _client(args) as client:
+        _print_json(client.list_watchlist_runs(args.watchlist_id, limit=args.limit))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scout", description="Scout AI local OSINT harness")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -584,6 +690,88 @@ def build_parser() -> argparse.ArgumentParser:
     attachment_analyze.add_argument("--command", nargs="+", default=None)
     attachment_analyze.add_argument("--timeout", type=float, default=30.0)
     attachment_analyze.set_defaults(func=_cmd_attachment_analyze)
+
+    watchlist = sub.add_parser("watchlist", help="Manage local monitoring watchlists")
+    watch_sub = watchlist.add_subparsers(dest="watchlist_command", required=True)
+
+    watch_add = watch_sub.add_parser("add", help="Create a local watchlist")
+    _add_client_args(watch_add)
+    watch_add.add_argument("--name", "--title", dest="name", required=True)
+    watch_add.add_argument("--selector", required=True)
+    watch_add.add_argument("--question", required=True)
+    watch_add.add_argument("--playbook", default="auto")
+    watch_add.add_argument(
+        "--mode",
+        choices=[AutonomyMode.RESTRICTED.value, AutonomyMode.UNRESTRICTED.value],
+        default=AutonomyMode.RESTRICTED.value,
+    )
+    watch_add.add_argument("--provider-profile", default=None)
+    watch_add.add_argument("--model", default=None)
+    watch_add.add_argument("--max-steps", type=int, default=12)
+    watch_add.add_argument("--interval-seconds", type=int, default=None)
+    watch_add.add_argument("--scope", default=None)
+    watch_add.add_argument("--authorization", default=None)
+    watch_add.add_argument("--disabled", action="store_true")
+    watch_add.set_defaults(func=_cmd_watchlist_add)
+
+    watch_list = watch_sub.add_parser("list", help="List local watchlists")
+    _add_client_args(watch_list)
+    watch_list.set_defaults(func=_cmd_watchlist_list)
+
+    watch_show = watch_sub.add_parser("show", help="Show a watchlist")
+    _add_client_args(watch_show)
+    watch_show.add_argument("watchlist_id")
+    watch_show.set_defaults(func=_cmd_watchlist_show)
+
+    watch_update = watch_sub.add_parser("update", help="Update a watchlist")
+    _add_client_args(watch_update)
+    watch_update.add_argument("watchlist_id")
+    watch_update.add_argument("--name", "--title", dest="name", default=None)
+    watch_update.add_argument("--selector", default=None)
+    watch_update.add_argument("--question", default=None)
+    watch_update.add_argument("--playbook", default=None)
+    watch_update.add_argument(
+        "--mode",
+        choices=[AutonomyMode.RESTRICTED.value, AutonomyMode.UNRESTRICTED.value],
+        default=None,
+    )
+    watch_update.add_argument("--provider-profile", default=None)
+    watch_update.add_argument("--model", default=None)
+    watch_update.add_argument("--max-steps", type=int, default=None)
+    watch_update.add_argument("--interval-seconds", type=int, default=None)
+    watch_update.add_argument("--scope", default=None)
+    watch_update.add_argument("--authorization", default=None)
+    watch_update.add_argument("--clear-provider-profile", action="store_true")
+    watch_update.add_argument("--clear-model", action="store_true")
+    watch_update.add_argument("--clear-interval", action="store_true")
+    watch_update.add_argument("--clear-scope", action="store_true")
+    watch_update.add_argument("--clear-authorization", action="store_true")
+    watch_update.add_argument("--enable", action="store_true")
+    watch_update.add_argument("--disable", action="store_true")
+    watch_update.set_defaults(func=_cmd_watchlist_update)
+
+    watch_remove = watch_sub.add_parser("remove", help="Delete a watchlist and its history")
+    _add_client_args(watch_remove)
+    watch_remove.add_argument("watchlist_id")
+    watch_remove.set_defaults(func=_cmd_watchlist_remove)
+
+    watch_run = watch_sub.add_parser("run", help="Run a watchlist check now")
+    _add_client_args(watch_run)
+    watch_run.add_argument("watchlist_id")
+    watch_run.add_argument("--no-wait", action="store_true")
+    watch_run.set_defaults(func=_cmd_watchlist_run)
+
+    watch_changes = watch_sub.add_parser("changes", help="Show stored watchlist changes")
+    _add_client_args(watch_changes)
+    watch_changes.add_argument("watchlist_id")
+    watch_changes.add_argument("--limit", type=int, default=None)
+    watch_changes.set_defaults(func=_cmd_watchlist_changes)
+
+    watch_runs = watch_sub.add_parser("runs", help="Show stored watchlist runs")
+    _add_client_args(watch_runs)
+    watch_runs.add_argument("watchlist_id")
+    watch_runs.add_argument("--limit", type=int, default=None)
+    watch_runs.set_defaults(func=_cmd_watchlist_runs)
 
     return parser
 

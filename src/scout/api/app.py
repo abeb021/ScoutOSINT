@@ -25,6 +25,7 @@ from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
 from ..store.case_store import StoreManager
 from ..store.models import ApprovalStatus
+from ..store.watchlist_store import WatchlistStore
 from ..team import ActorContext, Role, role_allows
 from ..tools.gateway import MCPServerConfig
 from .models import (
@@ -45,6 +46,8 @@ from .models import (
     SteerRequest,
     TeamMemberCreate,
     TeamMemberUpdate,
+    WatchlistCreateRequest,
+    WatchlistUpdateRequest,
 )
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
@@ -940,6 +943,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             archive_path.write_bytes(body)
             result = restore_backup(archive_path, service_obj.data_dir, overwrite=overwrite)
         service_obj.manager = StoreManager(service_obj.data_dir)
+        service_obj.watchlist_store = WatchlistStore(service_obj.data_dir)
         return result
 
     @app.get("/api/verify", dependencies=[Depends(require_token)])
@@ -947,6 +951,90 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         from ..backup import verify_data_dir
 
         return verify_data_dir(current_service(request).data_dir)
+
+    # -------------------------------------------------------------- watchlists
+
+    @app.get("/api/watchlists", dependencies=[Depends(require_token)])
+    def list_watchlists(request: Request) -> list[dict[str, Any]]:
+        return [item.model_dump(mode="json") for item in current_service(request).list_watchlists()]
+
+    @app.post("/api/watchlists")
+    def create_watchlist(
+        body: WatchlistCreateRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        record = current_service(request).create_watchlist(
+            name=body.name,
+            title=body.title,
+            selector=body.selector,
+            question=body.question,
+            playbook=body.playbook,
+            mode=body.mode,
+            scope=body.scope,
+            authorization=body.authorization,
+            provider_profile=body.provider_profile,
+            model=body.model,
+            max_steps=body.max_steps,
+            budget=body.budget,
+            interval_seconds=body.interval_seconds,
+            enabled=body.enabled,
+        )
+        return record.model_dump(mode="json")
+
+    @app.get("/api/watchlists/{watchlist_id}", dependencies=[Depends(require_token)])
+    def get_watchlist(watchlist_id: str, request: Request) -> dict[str, Any]:
+        return current_service(request).get_watchlist(watchlist_id).model_dump(mode="json")
+
+    @app.patch("/api/watchlists/{watchlist_id}")
+    def update_watchlist(
+        watchlist_id: str,
+        body: WatchlistUpdateRequest,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        patch = body.model_dump(exclude_unset=True)
+        record = current_service(request).update_watchlist(watchlist_id, **patch)
+        return record.model_dump(mode="json")
+
+    @app.delete("/api/watchlists/{watchlist_id}")
+    def delete_watchlist(
+        watchlist_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).delete_watchlist(watchlist_id)
+
+    @app.post("/api/watchlists/{watchlist_id}/run")
+    def run_watchlist(
+        watchlist_id: str,
+        request: Request,
+        _: Annotated[ActorContext, Depends(require_analyst)],
+        background: bool = True,
+    ) -> dict[str, Any]:
+        return current_service(request).run_watchlist(watchlist_id, background=background)
+
+    @app.get("/api/watchlists/{watchlist_id}/changes", dependencies=[Depends(require_token)])
+    def list_watchlist_changes(
+        watchlist_id: str,
+        request: Request,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return [
+            item.model_dump(mode="json")
+            for item in current_service(request).list_watchlist_changes(watchlist_id, limit=limit)
+        ]
+
+    @app.get("/api/watchlists/{watchlist_id}/runs", dependencies=[Depends(require_token)])
+    def list_watchlist_runs(
+        watchlist_id: str,
+        request: Request,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return [
+            item.model_dump(mode="json")
+            for item in current_service(request).list_watchlist_runs(watchlist_id, limit=limit)
+        ]
 
     # --------------------------------------------------------------- benchmarks
 

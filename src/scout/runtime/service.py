@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -65,7 +66,17 @@ from ..providers.profiles import (
     provider_label_from_provider,
 )
 from ..store.case_store import SCHEMA_VERSION, StoreManager
-from ..store.models import ApprovalRecord, ApprovalStatus, RunBudget, RunRecord, RunStatus
+from ..store.models import (
+    ApprovalRecord,
+    ApprovalStatus,
+    RunBudget,
+    RunRecord,
+    RunStatus,
+    WatchlistChangeRecord,
+    WatchlistRecord,
+    WatchlistRunRecord,
+)
+from ..store.watchlist_store import WatchlistStore
 from ..team import TeamManager
 from ..tools.gateway import (
     MCPGateway,
@@ -77,6 +88,13 @@ from .engine import RunEngine
 from .playbooks import list_playbooks, load_playbook
 from .redaction import Redactor
 from .report import ReportBuilder
+from .watchlists import (
+    build_watchlist_snapshot,
+    diff_watchlist_snapshots,
+    validate_watchlist_name,
+    validate_watchlist_question,
+    validate_watchlist_selector,
+)
 
 _DOMAIN_RE = re.compile(
     r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w.-])",
@@ -169,6 +187,7 @@ class ScoutService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.provider_store = ProviderConfigStore(self.data_dir)
         self.manager = StoreManager(self.data_dir)
+        self.watchlist_store = WatchlistStore(self.data_dir)
         mcp_path: Path | None
         if mcp_config_path is not None:
             mcp_path = Path(mcp_config_path)
@@ -205,9 +224,19 @@ class ScoutService:
         self.team = TeamManager(self.data_dir, self.token)
         self.benchmark_results_path = self.data_dir / "benchmark_results.json"
         self.live_benchmark_results_path = self.data_dir / "benchmark_live_results.json"
+        self._watchlist_lock = threading.RLock()
+        self._watchlist_scheduler_lock = threading.Lock()
+        self._watchlist_scheduler_stop = threading.Event()
+        self._watchlist_scheduler_thread: threading.Thread | None = None
+        self.watchlist_scheduler_interval = self._optional_positive_float_env(
+            "SCOUT_WATCHLIST_INTERVAL_SECONDS"
+        )
         self._data_lock_fd: int | None = self._acquire_data_lock()
         if self._data_lock_fd is not None:
             self._recover_interrupted_runs()
+            self._recover_watchlist_runs()
+        if self.watchlist_scheduler_interval is not None:
+            self.start_watchlist_scheduler(self.watchlist_scheduler_interval)
 
     def _acquire_data_lock(self) -> int | None:
         """Take a non-blocking lock so only one process recovers/mutates runs."""
@@ -263,6 +292,7 @@ class ScoutService:
         return token
 
     def close(self) -> None:
+        self.stop_watchlist_scheduler()
         with self._gateway_lock:
             self.gateway.close()
         if self._data_lock_fd is not None:
@@ -949,6 +979,17 @@ class ScoutService:
             except Exception:
                 pass
             return None
+        finally:
+            try:
+                self._finalize_watchlist_for_run(run_id)
+            except Exception as exc:
+                self.diagnostics.log(
+                    "error",
+                    "watchlist_finalize_error",
+                    case_id=case_id,
+                    run_id=run_id,
+                    error=str(exc),
+                )
 
     def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
         store = self.manager.get_store(case_id)
@@ -981,6 +1022,17 @@ class ScoutService:
                 error=str(exc),
             )
             raise
+        finally:
+            try:
+                self._finalize_watchlist_for_run(run_id)
+            except Exception as exc:
+                self.diagnostics.log(
+                    "error",
+                    "watchlist_finalize_error",
+                    case_id=case_id,
+                    run_id=run_id,
+                    error=str(exc),
+                )
         self.diagnostics.log(
             "info",
             "run_execution_finished",
@@ -1096,6 +1148,16 @@ class ScoutService:
             {"run_id": run.id},
             run_id=run.id,
         )
+        try:
+            self._finalize_watchlist_for_run(run.id)
+        except Exception as exc:
+            self.diagnostics.log(
+                "error",
+                "watchlist_finalize_error",
+                case_id=case_id,
+                run_id=run.id,
+                error=str(exc),
+            )
         return run
 
     def resume_run(self, case_id: str, run_id: str, *, background: bool = False) -> RunRecord:
@@ -1933,6 +1995,743 @@ class ScoutService:
             return None
         data = json.loads(self.live_benchmark_results_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
+
+    # ---------------------------------------------------------------- watchlists
+
+    @staticmethod
+    def _optional_positive_float_env(name: str) -> float | None:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return value
+
+    @property
+    def watchlist_scheduler_running(self) -> bool:
+        thread = self._watchlist_scheduler_thread
+        return thread is not None and thread.is_alive()
+
+    def _watchlist_validated(self, record: WatchlistRecord) -> WatchlistRecord:
+        name = validate_watchlist_name(record.name)
+        selector = validate_watchlist_selector(record.selector)
+        question = validate_watchlist_question(record.question)
+        playbook = record.playbook.strip()
+        if playbook != "auto":
+            try:
+                load_playbook(playbook)
+            except KeyError as exc:
+                raise ValueError(f"unknown playbook: {playbook}") from exc
+            except ValueError as exc:
+                raise ValueError(f"invalid playbook: {playbook}") from exc
+        if record.scope is not None:
+            scope = record.scope.strip()
+            if not scope:
+                raise ValueError("scope must not be empty")
+        else:
+            scope = None
+        if record.authorization is not None:
+            authorization = record.authorization.strip()
+            if not authorization:
+                raise ValueError("authorization must not be empty")
+        else:
+            authorization = None
+        if record.provider_profile is not None:
+            try:
+                self.provider_store.get_profile(record.provider_profile)
+            except KeyError as exc:
+                raise ValueError(f"unknown provider profile: {record.provider_profile}") from exc
+        if record.model is not None and any(
+            ord(char) < 32 or ord(char) == 127 for char in record.model
+        ):
+            raise ValueError("model must not contain control characters")
+        return record.model_copy(
+            update={
+                "name": name,
+                "selector": selector,
+                "question": question,
+                "playbook": playbook,
+                "scope": scope,
+                "authorization": authorization,
+            }
+        )
+
+    def create_watchlist(
+        self,
+        *,
+        name: str | None = None,
+        title: str | None = None,
+        selector: str,
+        question: str,
+        playbook: str = "auto",
+        mode: AutonomyMode = AutonomyMode.RESTRICTED,
+        scope: str | None = None,
+        authorization: str | None = None,
+        provider_profile: str | None = None,
+        model: str | None = None,
+        max_steps: int = 12,
+        budget: RunBudget | None = None,
+        interval_seconds: int | None = None,
+        enabled: bool = True,
+    ) -> WatchlistRecord:
+        resolved_name = name if name is not None else title
+        if resolved_name is None:
+            raise ValueError("watchlist name is required")
+        now = utc_now()
+        record = WatchlistRecord(
+            id=new_id("watch"),
+            name=resolved_name,
+            selector=selector,
+            question=question,
+            playbook=playbook,
+            mode=mode,
+            scope=scope,
+            authorization=authorization,
+            provider_profile=provider_profile,
+            model=model,
+            max_steps=max_steps,
+            budget=budget,
+            interval_seconds=interval_seconds,
+            enabled=enabled,
+            created_at=now,
+            updated_at=now,
+        )
+        record = self._watchlist_validated(record)
+        with self._watchlist_lock:
+            self.watchlist_store.save_watchlist(record)
+        self.diagnostics.log(
+            "info",
+            "watchlist_created",
+            watchlist_id=record.id,
+            selector=record.selector,
+            enabled=record.enabled,
+            mode=record.mode.value,
+        )
+        return record
+
+    def list_watchlists(self) -> list[WatchlistRecord]:
+        return self.watchlist_store.list_watchlists()
+
+    def get_watchlist(self, watchlist_id: str) -> WatchlistRecord:
+        return self.watchlist_store.get_watchlist(watchlist_id)
+
+    def update_watchlist(self, watchlist_id: str, **fields: Any) -> WatchlistRecord:
+        patch = dict(fields)
+        if "title" in patch:
+            title_value = patch.pop("title")
+            if "name" not in patch:
+                patch["name"] = title_value
+        allowed = {
+            "name",
+            "selector",
+            "question",
+            "playbook",
+            "mode",
+            "scope",
+            "authorization",
+            "provider_profile",
+            "model",
+            "max_steps",
+            "budget",
+            "interval_seconds",
+            "enabled",
+        }
+        unknown = sorted(set(patch) - allowed)
+        if unknown:
+            raise ValueError(f"unknown watchlist fields: {', '.join(unknown)}")
+        required = {
+            "name",
+            "selector",
+            "question",
+            "playbook",
+            "mode",
+            "max_steps",
+            "enabled",
+        }
+        for key in required:
+            if key in patch and patch[key] is None:
+                raise ValueError(f"{key} cannot be null")
+        with self._watchlist_lock:
+            existing = self.watchlist_store.get_watchlist(watchlist_id)
+            data = existing.model_dump(mode="python")
+            data.update(patch)
+            candidate = WatchlistRecord.model_validate(data)
+            candidate = self._watchlist_validated(candidate)
+            target_changed = (
+                candidate.selector != existing.selector or candidate.question != existing.question
+            )
+            updates: dict[str, Any] = {"updated_at": utc_now()}
+            if target_changed:
+                updates.update(
+                    {
+                        "last_case_id": None,
+                        "last_run_id": None,
+                        "last_run_status": None,
+                        "last_error": None,
+                        "last_checked_at": None,
+                        "last_fingerprint": None,
+                        "last_change_summary": None,
+                    }
+                )
+                candidate = candidate.model_copy(update=updates)
+            else:
+                candidate = candidate.model_copy(update=updates)
+            self.watchlist_store.save_watchlist(candidate)
+        self.diagnostics.log(
+            "info",
+            "watchlist_updated",
+            watchlist_id=candidate.id,
+            fields=sorted(patch),
+            target_changed=target_changed,
+        )
+        return candidate
+
+    def delete_watchlist(self, watchlist_id: str) -> dict[str, Any]:
+        with self._watchlist_lock:
+            self.watchlist_store.delete_watchlist(watchlist_id)
+        self.diagnostics.log("info", "watchlist_deleted", watchlist_id=watchlist_id)
+        return {"removed": watchlist_id}
+
+    def list_watchlist_changes(
+        self, watchlist_id: str, *, limit: int | None = None
+    ) -> list[WatchlistChangeRecord]:
+        self.watchlist_store.get_watchlist(watchlist_id)
+        return self.watchlist_store.list_changes(watchlist_id, limit=limit)
+
+    def list_watchlist_runs(
+        self, watchlist_id: str, *, limit: int | None = None
+    ) -> list[WatchlistRunRecord]:
+        self.watchlist_store.get_watchlist(watchlist_id)
+        return self.watchlist_store.list_runs(watchlist_id, limit=limit)
+
+    def _latest_active_watchlist_run(self, watchlist_id: str) -> WatchlistRunRecord | None:
+        runs = self.watchlist_store.list_runs(watchlist_id, limit=1)
+        if not runs:
+            return None
+        latest = runs[0]
+        if latest.status not in {
+            RunStatus.RUNNING,
+            RunStatus.AWAITING_APPROVAL,
+            RunStatus.PAUSED,
+        }:
+            return None
+        try:
+            run = self.manager.get_store(latest.case_id).get_run(latest.run_id)
+        except KeyError:
+            run = None
+        if run is not None and run.status in {
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }:
+            try:
+                self._finalize_watchlist_for_run(latest.run_id)
+            except Exception:
+                return latest
+            refreshed = self.watchlist_store.list_runs(watchlist_id, limit=1)
+            if not refreshed:
+                return None
+            latest = refreshed[0]
+            if latest.status not in {
+                RunStatus.RUNNING,
+                RunStatus.AWAITING_APPROVAL,
+                RunStatus.PAUSED,
+            }:
+                return None
+        return latest
+
+    def _watchlist_run_payload(
+        self,
+        watchlist_id: str,
+        watchlist_run_id: str,
+        *,
+        skipped: bool = False,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        watchlist = self.watchlist_store.get_watchlist(watchlist_id)
+        watchlist_run = self.watchlist_store.get_run(watchlist_run_id)
+        run_record: RunRecord | None = None
+        try:
+            run_record = self.manager.get_store(watchlist_run.case_id).get_run(watchlist_run.run_id)
+        except KeyError:
+            run_record = None
+        change: WatchlistChangeRecord | None = None
+        if watchlist_run.change_id is not None:
+            try:
+                change = self.watchlist_store.get_change(watchlist_run.change_id)
+            except KeyError:
+                change = None
+        if change is None:
+            change = self.watchlist_store.find_change_by_run_id(watchlist_run.run_id)
+        payload: dict[str, Any] = {
+            "watchlist": watchlist.model_dump(mode="json"),
+            "watchlist_run": watchlist_run.model_dump(mode="json"),
+            "run": run_record.model_dump(mode="json") if run_record is not None else None,
+            "change": change.model_dump(mode="json") if change is not None else None,
+            "skipped": skipped,
+        }
+        if reason is not None:
+            payload["skip_reason"] = reason
+        return payload
+
+    def run_watchlist(self, watchlist_id: str, *, background: bool = False) -> dict[str, Any]:
+        with self._watchlist_lock:
+            watchlist = self.watchlist_store.get_watchlist(watchlist_id)
+            active = self._latest_active_watchlist_run(watchlist_id)
+            if active is not None:
+                self.diagnostics.log(
+                    "info",
+                    "watchlist_run_skipped",
+                    watchlist_id=watchlist_id,
+                    watchlist_run_id=active.id,
+                    status=active.status.value,
+                )
+                return self._watchlist_run_payload(
+                    watchlist_id,
+                    active.id,
+                    skipped=True,
+                    reason="active_run",
+                )
+            case_id = watchlist.last_case_id
+            if case_id is not None:
+                try:
+                    self.manager.get_store(case_id)
+                except KeyError:
+                    case_id = None
+            if case_id is None:
+                case = self.create_case(
+                    title=f"Watchlist: {watchlist.name}",
+                    question=watchlist.question,
+                    selector=watchlist.selector,
+                    scope=watchlist.scope or f"Local watchlist monitoring for {watchlist.selector}",
+                    authorization=watchlist.authorization
+                    or "Local analyst-authorized watchlist monitoring",
+                )
+                case_id = case.id
+                watchlist = watchlist.model_copy(
+                    update={"last_case_id": case_id, "updated_at": utc_now()}
+                )
+                self.watchlist_store.save_watchlist(watchlist)
+            run = self.create_run_record(
+                case_id,
+                mode=watchlist.mode,
+                playbook=watchlist.playbook,
+                max_steps=watchlist.max_steps,
+                budget=watchlist.budget,
+                provider_profile=watchlist.provider_profile,
+                model=watchlist.model,
+            )
+            now = utc_now()
+            watchlist_run = WatchlistRunRecord(
+                id=new_id("wrun"),
+                watchlist_id=watchlist.id,
+                case_id=case_id,
+                run_id=run.id,
+                status=RunStatus.RUNNING,
+                created_at=now,
+                updated_at=now,
+                started_at=now,
+            )
+            self.watchlist_store.save_run(watchlist_run)
+            watchlist = watchlist.model_copy(
+                update={
+                    "last_run_id": run.id,
+                    "last_case_id": case_id,
+                    "last_checked_at": now,
+                    "last_run_status": RunStatus.RUNNING,
+                    "last_error": None,
+                    "updated_at": now,
+                }
+            )
+            self.watchlist_store.save_watchlist(watchlist)
+            log_run_id = run.id
+            log_watchlist_run_id = watchlist_run.id
+        self.diagnostics.log(
+            "info",
+            "watchlist_run_started",
+            watchlist_id=watchlist_id,
+            case_id=case_id,
+            run_id=log_run_id,
+            watchlist_run_id=log_watchlist_run_id,
+            background=background,
+        )
+        if background:
+            self._spawn(
+                f"watchlist:{watchlist_id}:{log_watchlist_run_id}",
+                lambda cid=case_id, rid=log_run_id: self._safe_execute(cid, rid),
+            )
+            return self._watchlist_run_payload(watchlist_id, log_watchlist_run_id)
+        self._safe_execute(case_id, log_run_id)
+        return self._watchlist_run_payload(watchlist_id, log_watchlist_run_id)
+
+    def _finalize_watchlist_for_run(self, run_id: str) -> None:
+        watchlist_run = self.watchlist_store.find_run_by_run_id(run_id)
+        if watchlist_run is None:
+            return
+        try:
+            store = self.manager.get_store(watchlist_run.case_id)
+            run = store.get_run(run_id)
+        except KeyError:
+            store = None
+            run = None
+        if run is None:
+            if watchlist_run.status is RunStatus.RUNNING:
+                now = utc_now()
+                updated = watchlist_run.model_copy(
+                    update={
+                        "status": RunStatus.FAILED,
+                        "error": "run not found",
+                        "updated_at": now,
+                        "finished_at": now,
+                    }
+                )
+                with self._watchlist_lock:
+                    self.watchlist_store.save_run(updated)
+                    try:
+                        watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
+                    except KeyError:
+                        return
+                    if watchlist.last_run_id == run_id:
+                        self.watchlist_store.save_watchlist(
+                            watchlist.model_copy(
+                                update={
+                                    "last_run_status": RunStatus.FAILED,
+                                    "last_error": "run not found",
+                                    "updated_at": now,
+                                }
+                            )
+                        )
+            return
+        assert store is not None
+        if run.status is RunStatus.RUNNING:
+            return
+        with self._watchlist_lock:
+            current = self.watchlist_store.get_run(watchlist_run.id)
+            if current.status is run.status:
+                return
+            try:
+                watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
+            except KeyError:
+                return
+            now = utc_now()
+            if run.status is RunStatus.COMPLETED:
+                snapshot, fingerprint = build_watchlist_snapshot(store, watchlist_run.case_id)
+                previous = self.watchlist_store.previous_completed_run(
+                    watchlist.id,
+                    exclude_run_record_id=watchlist_run.id,
+                    case_id=watchlist_run.case_id,
+                )
+                previous_snapshot = (
+                    cast(dict[str, Any], dict(previous.snapshot))
+                    if previous is not None and previous.snapshot
+                    else None
+                )
+                previous_fingerprint = previous.fingerprint if previous is not None else None
+                baseline = previous_snapshot is None or previous_fingerprint is None
+                diff = diff_watchlist_snapshots(
+                    previous_snapshot,
+                    snapshot,
+                    baseline=baseline,
+                )
+                baseline = bool(diff["baseline"])
+                changed = bool(diff["changed"])
+                summary = str(diff["summary"])
+                change_record: WatchlistChangeRecord | None = None
+                if baseline or changed:
+                    change_record = WatchlistChangeRecord(
+                        id=new_id("wchg"),
+                        watchlist_id=watchlist.id,
+                        run_id=run.id,
+                        case_id=watchlist_run.case_id,
+                        previous_fingerprint=previous_fingerprint,
+                        fingerprint=fingerprint,
+                        baseline=baseline,
+                        changed=changed,
+                        added_evidence=cast(list[dict[str, JsonValue]], diff["added_evidence"]),
+                        changed_evidence=cast(list[dict[str, JsonValue]], diff["changed_evidence"]),
+                        removed_evidence=cast(list[dict[str, JsonValue]], diff["removed_evidence"]),
+                        added_findings=cast(list[dict[str, JsonValue]], diff["added_findings"]),
+                        changed_findings=cast(list[dict[str, JsonValue]], diff["changed_findings"]),
+                        removed_findings=cast(list[dict[str, JsonValue]], diff["removed_findings"]),
+                        added_entities=cast(list[dict[str, JsonValue]], diff["added_entities"]),
+                        changed_entities=cast(list[dict[str, JsonValue]], diff["changed_entities"]),
+                        removed_entities=cast(list[dict[str, JsonValue]], diff["removed_entities"]),
+                        summary=summary,
+                        created_at=now,
+                    )
+                    self.watchlist_store.save_change(change_record)
+                change_summary: dict[str, JsonValue] = {
+                    "summary": summary,
+                    "baseline": baseline,
+                    "changed": changed,
+                    "added_evidence": len(cast(list[Any], diff["added_evidence"])),
+                    "changed_evidence": len(cast(list[Any], diff["changed_evidence"])),
+                    "removed_evidence": len(cast(list[Any], diff["removed_evidence"])),
+                    "added_findings": len(cast(list[Any], diff["added_findings"])),
+                    "changed_findings": len(cast(list[Any], diff["changed_findings"])),
+                    "removed_findings": len(cast(list[Any], diff["removed_findings"])),
+                    "added_entities": len(cast(list[Any], diff["added_entities"])),
+                    "changed_entities": len(cast(list[Any], diff["changed_entities"])),
+                    "removed_entities": len(cast(list[Any], diff["removed_entities"])),
+                }
+                updated_run = current.model_copy(
+                    update={
+                        "status": RunStatus.COMPLETED,
+                        "fingerprint": fingerprint,
+                        "snapshot": snapshot,
+                        "changed": changed,
+                        "baseline": baseline,
+                        "change_id": change_record.id if change_record is not None else None,
+                        "change_summary": change_summary,
+                        "error": None,
+                        "updated_at": now,
+                        "finished_at": now,
+                    }
+                )
+                self.watchlist_store.save_run(updated_run)
+                updates: dict[str, Any] = {
+                    "last_checked_at": now,
+                    "last_run_id": run.id,
+                    "last_case_id": watchlist_run.case_id,
+                    "last_run_status": RunStatus.COMPLETED,
+                    "last_error": None,
+                    "last_fingerprint": fingerprint,
+                    "updated_at": now,
+                }
+                if change_record is not None:
+                    updates["last_change_summary"] = summary
+                if changed:
+                    updates["last_change_at"] = now
+                    updates["change_count"] = watchlist.change_count + 1
+                self.watchlist_store.save_watchlist(watchlist.model_copy(update=updates))
+                store.append_event(
+                    EventType.WATCHLIST_RUN,
+                    Actor.SYSTEM,
+                    cast(
+                        dict[str, JsonValue],
+                        {
+                            "watchlist_id": watchlist.id,
+                            "watchlist_run_id": current.id,
+                            "run_id": run.id,
+                            "case_id": watchlist_run.case_id,
+                            "status": run.status.value,
+                            "fingerprint": fingerprint,
+                            "baseline": baseline,
+                            "changed": changed,
+                            "change_id": change_record.id if change_record is not None else None,
+                            "summary": summary,
+                        },
+                    ),
+                    run_id=run.id,
+                )
+                if changed:
+                    store.append_event(
+                        EventType.WATCHLIST_CHANGE,
+                        Actor.SYSTEM,
+                        cast(
+                            dict[str, JsonValue],
+                            {
+                                "watchlist_id": watchlist.id,
+                                "watchlist_run_id": current.id,
+                                "change_id": (
+                                    change_record.id if change_record is not None else None
+                                ),
+                                "run_id": run.id,
+                                "fingerprint": fingerprint,
+                                "previous_fingerprint": previous_fingerprint,
+                                "summary": summary,
+                            },
+                        ),
+                        run_id=run.id,
+                    )
+                self.diagnostics.log(
+                    "info" if not changed else "warning",
+                    "watchlist_run_completed",
+                    watchlist_id=watchlist.id,
+                    run_id=run.id,
+                    watchlist_run_id=current.id,
+                    changed=changed,
+                    baseline=baseline,
+                    summary=summary,
+                )
+                return
+            terminal = run.status in {RunStatus.FAILED, RunStatus.CANCELLED}
+            updated_run = current.model_copy(
+                update={
+                    "status": run.status,
+                    "error": run.error,
+                    "updated_at": now,
+                    "finished_at": now if terminal else None,
+                }
+            )
+            self.watchlist_store.save_run(updated_run)
+            self.watchlist_store.save_watchlist(
+                watchlist.model_copy(
+                    update={
+                        "last_checked_at": now,
+                        "last_run_id": run.id,
+                        "last_case_id": watchlist_run.case_id,
+                        "last_run_status": run.status,
+                        "last_error": run.error,
+                        "updated_at": now,
+                    }
+                )
+            )
+            store.append_event(
+                EventType.WATCHLIST_RUN,
+                Actor.SYSTEM,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "watchlist_id": watchlist.id,
+                        "watchlist_run_id": current.id,
+                        "run_id": run.id,
+                        "case_id": watchlist_run.case_id,
+                        "status": run.status.value,
+                        "error": run.error,
+                    },
+                ),
+                run_id=run.id,
+            )
+            self.diagnostics.log(
+                "warning" if run.status is not RunStatus.AWAITING_APPROVAL else "info",
+                "watchlist_run_settled",
+                watchlist_id=watchlist.id,
+                run_id=run.id,
+                watchlist_run_id=current.id,
+                status=run.status.value,
+                error=run.error,
+            )
+
+    def _recover_watchlist_runs(self) -> None:
+        for watchlist_run in self.watchlist_store.list_runs():
+            if watchlist_run.status is not RunStatus.RUNNING:
+                continue
+            try:
+                self._finalize_watchlist_for_run(watchlist_run.run_id)
+            except Exception:
+                continue
+
+    @staticmethod
+    def _watchlist_is_due(watchlist: WatchlistRecord, now: datetime) -> bool:
+        if watchlist.last_checked_at is None:
+            return True
+        if watchlist.interval_seconds is None:
+            return False
+        return (now - watchlist.last_checked_at).total_seconds() >= watchlist.interval_seconds
+
+    def run_due_watchlists(self, *, now: datetime | None = None) -> dict[str, Any]:
+        current = now or utc_now()
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        due_ids: list[str] = []
+        ran_ids: list[str] = []
+        skipped: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
+        for watchlist in self.watchlist_store.list_watchlists():
+            if not watchlist.enabled:
+                continue
+            if not self._watchlist_is_due(watchlist, current):
+                continue
+            due_ids.append(watchlist.id)
+            with self._watchlist_lock:
+                active = self._latest_active_watchlist_run(watchlist.id)
+            if active is not None:
+                skipped.append(
+                    {
+                        "watchlist_id": watchlist.id,
+                        "reason": "active_run",
+                        "status": active.status.value,
+                        "watchlist_run_id": active.id,
+                        "run_id": active.run_id,
+                    }
+                )
+                continue
+            try:
+                outcome = self.run_watchlist(watchlist.id, background=False)
+                if outcome.get("skipped"):
+                    skipped.append(
+                        {
+                            "watchlist_id": watchlist.id,
+                            "reason": outcome.get("skip_reason") or "skipped",
+                        }
+                    )
+                    continue
+                ran_ids.append(watchlist.id)
+                results.append(outcome)
+            except Exception as exc:
+                errors.append({"watchlist_id": watchlist.id, "error": str(exc)})
+                self.diagnostics.log(
+                    "error",
+                    "watchlist_scheduler_error",
+                    watchlist_id=watchlist.id,
+                    error=str(exc),
+                )
+        return {
+            "checked_at": current.isoformat(),
+            "due": due_ids,
+            "ran": ran_ids,
+            "skipped": skipped,
+            "errors": errors,
+            "results": results,
+        }
+
+    def start_watchlist_scheduler(self, interval_seconds: float | None = None) -> None:
+        interval = (
+            interval_seconds if interval_seconds is not None else self.watchlist_scheduler_interval
+        )
+        if interval is None or not math.isfinite(interval) or interval <= 0:
+            return
+        with self._watchlist_scheduler_lock:
+            existing = self._watchlist_scheduler_thread
+            if existing is not None and existing.is_alive():
+                return
+            self.watchlist_scheduler_interval = interval
+            self._watchlist_scheduler_stop.clear()
+            thread = threading.Thread(
+                target=self._watchlist_scheduler_loop,
+                args=(interval,),
+                daemon=True,
+                name="scout-watchlist-scheduler",
+            )
+            self._watchlist_scheduler_thread = thread
+            thread.start()
+        self.diagnostics.log(
+            "info",
+            "watchlist_scheduler_started",
+            interval_seconds=interval,
+        )
+
+    def stop_watchlist_scheduler(self) -> None:
+        self._watchlist_scheduler_stop.set()
+        with self._watchlist_scheduler_lock:
+            thread = self._watchlist_scheduler_thread
+            self._watchlist_scheduler_thread = None
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+        if thread is not None:
+            self.diagnostics.log("info", "watchlist_scheduler_stopped")
+
+    def _watchlist_scheduler_loop(self, interval: float) -> None:
+        while not self._watchlist_scheduler_stop.wait(interval):
+            if self._watchlist_scheduler_stop.is_set():
+                break
+            try:
+                self.run_due_watchlists()
+            except Exception as exc:
+                try:
+                    self.diagnostics.log(
+                        "error",
+                        "watchlist_scheduler_error",
+                        error=str(exc),
+                    )
+                except Exception:
+                    pass
 
     # --------------------------------------------------------------- diagnostics
 
