@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
@@ -340,6 +341,35 @@ def test_provider_api_run_uses_selected_profile_and_model_override(tmp_path: Pat
         config = client.get("/api/config", headers=HEADERS).json()
         config_profiles = {item["id"]: item for item in config["provider_profiles"]}
         assert config_profiles["local-finish"]["provider_label"] == "OpenCode"
+
+
+def test_opencode_models_api_uses_cli_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with make_client(tmp_path) as (client, _service):
+        monkeypatch.setattr(
+            "scout.runtime.service.list_opencode_cli_models",
+            lambda: [
+                {"id": "opencode/deepseek-v4.1-flash-free", "name": "DeepSeek Flash Free"},
+                {"id": "opencode-go/deepseek-v4-pro", "name": "DeepSeek V4 Pro"},
+            ],
+        )
+        response = client.get("/api/opencode/models", headers=HEADERS)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["source"] == "opencode-cli"
+        assert body["error"] is None
+        assert [item["id"] for item in body["models"]] == [
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode-go/deepseek-v4-pro",
+        ]
+        assert client.get("/api/opencode/models").status_code == 401
+
+        monkeypatch.setattr("scout.runtime.service.list_opencode_cli_models", lambda: [])
+        missing = client.get("/api/opencode/models", headers=HEADERS)
+        assert missing.status_code == 200
+        assert missing.json()["models"] == []
+        assert missing.json()["error"]
 
 
 def test_provider_api_role_enforcement(tmp_path: Path) -> None:

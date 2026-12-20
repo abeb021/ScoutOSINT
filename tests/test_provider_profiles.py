@@ -4,11 +4,14 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from scout.domain.policy import AutonomyMode
+from scout.providers.command import OpenCodeProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.openai_compatible import OpenAICompatibleProvider
 from scout.providers.profiles import (
@@ -16,6 +19,7 @@ from scout.providers.profiles import (
     ProviderProfile,
     build_provider_for_profile,
     fetch_provider_models,
+    list_opencode_cli_models,
     load_provider_profiles,
 )
 from scout.providers.scripted import ScriptedProvider
@@ -211,4 +215,42 @@ def test_fetch_provider_models_extracts_remote_ids_and_names() -> None:
     assert result["models"] == [
         {"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash"},
         {"id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro"},
+    ]
+
+
+def test_list_opencode_cli_models_and_legacy_command_upgrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Completed:
+        returncode = 0
+        stdout = "opencode/deepseek-v4.1-flash-free\nopencode-go/deepseek-v4-pro\n"
+
+    def fake_run(args: list[str], **kwargs: Any) -> Completed:
+        assert args == ["opencode", "models"]
+        assert kwargs["timeout"] == 8.0
+        return Completed()
+
+    monkeypatch.setattr("scout.providers.profiles.subprocess.run", fake_run)
+    assert list_opencode_cli_models() == [
+        {"id": "opencode/deepseek-v4.1-flash-free", "name": "opencode/deepseek-v4.1-flash-free"},
+        {"id": "opencode-go/deepseek-v4-pro", "name": "opencode-go/deepseek-v4-pro"},
+    ]
+    legacy = ProviderProfile(
+        id="legacy-oc",
+        label="Legacy OpenCode",
+        kind="opencode",
+        model="opencode/deepseek-v4.1-flash-free",
+        command="opencode run {prompt}",
+    )
+    provider = build_provider_for_profile(legacy)
+    assert isinstance(provider, OpenCodeProvider)
+    assert provider.name == "opencode"
+    assert provider.command == [
+        "opencode",
+        "run",
+        "--model",
+        "{model}",
+        "--format",
+        "json",
+        "{prompt}",
     ]

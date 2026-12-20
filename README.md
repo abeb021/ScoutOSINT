@@ -45,7 +45,7 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
 - **LLM providers:** capability-aware adapter interface with:
   - OpenAI-compatible adapter (DeepSeek API, OpenRouter, Ollama, vLLM, etc. via env), including JSON Schema structured outputs with automatic fallback
   - Native Anthropic Messages API adapter with forced tool calling (`emit_planner_action`) for structured planner actions
-  - OpenCode / generic command provider bridge (configurable argv, `{prompt}` placeholder or stdin)
+  - OpenCode / generic command provider bridge (configurable argv, `{prompt}` and `{model}` placeholders or stdin); OpenCode preset uses `opencode run --model {model} --format json {prompt}`, discovers models from `opencode models`, parses JSON events, and uses the locally signed-in OpenCode account (no extra API key stored in Scout)
   - Deterministic `web-local` fallback planner for no-key runs and `ScriptedProvider` for tests
   - **Connect Your AI** UI + `/api/providers` + SDK: add/edit/test/delete provider profiles (OpenAI-compatible, Anthropic, OpenCode, presets for DeepSeek/Ollama), write-only API keys stored locally in `provider_secrets.json` (0600) never returned by API/logs, env-var references, choose and persist default provider profile.
 
@@ -143,7 +143,7 @@ with ScoutClient() as client:
 | `SCOUT_LLM_PROVIDER` | `openai` (default/OpenAI-compatible), `anthropic`, or `opencode`. Unset with no base URL/model uses the deterministic local fallback planner (or `web-local` when public-web tools are configured). |
 | `SCOUT_LLM_BASE_URL` / `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` | OpenAI-compatible provider configuration (e.g. `https://api.deepseek.com/v1`, `deepseek-chat`). Keys can also come from `DEEPSEEK_API_KEY`/`OPENAI_API_KEY`. |
 | `SCOUT_ANTHROPIC_BASE_URL` / `SCOUT_ANTHROPIC_MAX_TOKENS` | Anthropic adapter overrides (uses `SCOUT_LLM_MODEL` / `SCOUT_LLM_API_KEY` or `ANTHROPIC_API_KEY`). |
-| `SCOUT_OPENCODE_COMMAND` | Command argv for OpenCode bridge (default `opencode run {prompt}`; `{prompt}` substituted as an argv element, else prompt passed on stdin). |
+| `SCOUT_OPENCODE_COMMAND` | Command argv for OpenCode bridge (default `opencode run --model {model} --format json {prompt}`; `{prompt}`/`{model}` substituted as argv elements, else prompt passed on stdin). |
 | `SCOUT_LLM_TIMEOUT` | Provider request timeout seconds. |
 | `SCOUT_LLM_INPUT_COST_PER_1M` / `SCOUT_LLM_OUTPUT_COST_PER_1M` | Optional rates for usage cost accounting. |
 | `SCOUT_MCP_CONFIG` | Optional JSON file listing MCP server configs. Defaults to the built-in local MCP server configuration; add public-web/DNS servers via the MCP manager or `scout connect`. |

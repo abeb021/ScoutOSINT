@@ -111,21 +111,20 @@ const PROVIDER_PRESETS = [
   },
   {
     key: "opencode",
-    name: "Local CLI bridge",
+    name: "OpenCode",
     tag: "cli",
-    description: "Local CLI command bridge (no API key; advanced)",
+    description: "Local OpenCode CLI using your OpenCode account",
     needsKey: false,
-    menuHidden: true,
     showBaseUrlMain: false,
-    models: ["opencode"],
+    models: ["opencode/deepseek-v4.1-flash-free"],
     profile: {
       id: "opencode",
-      label: "OpenCode CLI",
+      label: "OpenCode",
       kind: "opencode",
-      model: "opencode",
+      model: "opencode/deepseek-v4.1-flash-free",
       base_url: "",
       api_key_env: "",
-      command: "opencode run {prompt}",
+      command: "opencode run --model {model} --format json {prompt}",
       timeout: 120,
       json_mode: false,
       input_cost_per_million: 0,
@@ -203,6 +202,50 @@ function providerModelValue() {
   if (select && select.value === CUSTOM_MODEL_VALUE) return (custom?.value || "").trim();
   if (select) return (select.value || "").trim();
   return (custom?.value || "").trim();
+}
+
+let _openCodeCatalog = null;
+
+async function loadOpenCodeCatalog() {
+  if (Array.isArray(_openCodeCatalog)) return _openCodeCatalog;
+  try {
+    const payload = await api("/api/opencode/models");
+    _openCodeCatalog = Array.isArray(payload?.models) ? payload.models : [];
+  } catch (_) {
+    _openCodeCatalog = [];
+  }
+  return _openCodeCatalog;
+}
+
+function applyOpenCodeCatalogOptions(models) {
+  const select = document.getElementById("provider-model");
+  if (!select) return;
+  const custom = document.getElementById("provider-model-custom");
+  const unique = [];
+  for (const item of Array.isArray(models) ? models : []) {
+    const raw = typeof item === "string" ? item : (item && (item.id || item.model)) || "";
+    const id = String(raw || "").trim();
+    if (id && !unique.includes(id)) unique.push(id);
+  }
+  if (!unique.length) return;
+  const customValue = custom ? String(custom.value || "").trim() : "";
+  const current = select.value === CUSTOM_MODEL_VALUE
+    ? customValue
+    : String(select.value || "").trim();
+  select.innerHTML = [
+    ...unique.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`),
+    `<option value="${CUSTOM_MODEL_VALUE}">Custom model…</option>`,
+  ].join("");
+  if (current && unique.includes(current)) {
+    select.value = current;
+    if (custom) custom.value = "";
+  } else if (customValue) {
+    select.value = CUSTOM_MODEL_VALUE;
+  } else {
+    select.value = unique[0];
+    if (custom) custom.value = "";
+  }
+  syncProviderFormState();
 }
 
 function presetKeyForProfile(profile) {
@@ -784,7 +827,7 @@ function syncProviderFormState() {
 
   const command = document.getElementById("provider-command");
   if (kind === "opencode" && command && !command.value.trim()) {
-    command.value = "opencode run {prompt}";
+    command.value = "opencode run --model {model} --format json {prompt}";
   }
 
   const editing = providerEditingProfile();
@@ -1145,7 +1188,7 @@ function renderProvidersModal() {
       </div>
     `
     : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
-      ? "Uses local OpenCode CLI — no API key needed."
+      ? "Uses local OpenCode CLI — sign in with opencode auth login; no API key needed in Scout."
       : selectedKind === "env"
         ? "Uses environment variables."
         : "Local endpoint — no key needed."}</p>`;
@@ -1230,6 +1273,14 @@ function renderProvidersModal() {
   `;
   fillProviderForm(editing || selectedPreset.profile);
   renderProviderTestResult();
+  if (selectedKind === "opencode") {
+    void loadOpenCodeCatalog().then((models) => {
+      if (state.modalMode !== "providers") return;
+      const kindInput = document.getElementById("provider-kind");
+      if (!kindInput || kindInput.value !== "opencode") return;
+      applyOpenCodeCatalogOptions(models);
+    });
+  }
   document.querySelectorAll("[data-provider-preset]").forEach((button) => {
     button.addEventListener("click", () => {
       const presetKey = button.dataset.providerPreset;

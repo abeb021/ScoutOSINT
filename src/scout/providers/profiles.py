@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -294,6 +296,51 @@ def fetch_provider_models(
     return result
 
 
+def list_opencode_cli_models(
+    command: str | None = None,
+    *,
+    timeout: float = 8.0,
+) -> list[dict[str, str]]:
+    """Discover models available to the local OpenCode CLI (``opencode models``)."""
+
+    executable = "opencode"
+    if command:
+        try:
+            parts = shlex.split(command)
+        except ValueError:
+            parts = []
+        if parts and Path(parts[0]).name == "opencode":
+            executable = parts[0]
+    try:
+        completed = subprocess.run(
+            [executable, "models"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if completed.returncode != 0:
+        return []
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_line in completed.stdout.splitlines():
+        model_id = raw_line.strip()
+        if (
+            not model_id
+            or len(model_id) > 200
+            or any(ch.isspace() for ch in model_id)
+            or model_id in seen
+        ):
+            continue
+        seen.add(model_id)
+        entries.append({"id": model_id, "name": model_id})
+        if len(entries) >= 500:
+            break
+    return entries
+
+
 def build_provider_for_profile(
     profile: ProviderProfile,
     *,
@@ -330,11 +377,14 @@ def build_provider_for_profile(
         )
     if profile.kind == "opencode":
         command = profile.command or os.environ.get(
-            "SCOUT_OPENCODE_COMMAND", "opencode run {prompt}"
+            "SCOUT_OPENCODE_COMMAND",
+            "opencode run --model {model} --format json {prompt}",
         )
+        if command.strip() == "opencode run {prompt}":
+            command = "opencode run --model {model} --format json {prompt}"
         return OpenCodeProvider(
             command=command,
-            model=selected_model or "opencode",
+            model=selected_model or "opencode/deepseek-v4.1-flash-free",
             timeout=profile.timeout or float(os.environ.get("SCOUT_LLM_TIMEOUT", "120")),
         )
     raise ValueError(f"unsupported provider profile kind: {profile.kind}")
@@ -566,12 +616,16 @@ class ProviderConfigStore:
         profile = self.get_profile(profile_id)
         label = provider_label_for_profile(profile, default_provider=default_provider)
         if profile.kind == "opencode":
-            model = (profile.model or "opencode").strip()
+            models = list_opencode_cli_models(profile.command)
+            source = "opencode-cli" if models else "profile"
+            if not models:
+                model = (profile.model or "opencode/deepseek-v4.1-flash-free").strip()
+                models = [{"id": model, "name": model}]
             return {
                 "profile_id": profile.id,
                 "provider_label": label,
-                "models": [{"id": model, "name": model}],
-                "source": "profile",
+                "models": models,
+                "source": source,
                 "error": None,
             }
         if profile.kind == "env":

@@ -59,6 +59,7 @@ from ..providers.factory import provider_from_env
 from ..providers.profiles import (
     ProviderConfigStore,
     ProviderProfile,
+    list_opencode_cli_models,
     provider_label_from_provider,
 )
 from ..store.case_store import SCHEMA_VERSION, StoreManager
@@ -399,6 +400,17 @@ class ScoutService:
         return _skill_payload(skill)
 
     # ---------------------------------------------------------------- providers
+
+    def list_opencode_models(self) -> dict[str, Any]:
+        models = list_opencode_cli_models()
+        error = None if models else "OpenCode CLI unavailable or returned no models"
+        self.diagnostics.log(
+            "info" if models else "warning",
+            "opencode_models_listed",
+            count=len(models),
+            error=error,
+        )
+        return {"source": "opencode-cli", "models": models, "error": error}
 
     def list_provider_profiles(self) -> dict[str, Any]:
         return {

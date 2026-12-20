@@ -141,3 +141,31 @@ def test_opencode_provider_and_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SCOUT_LLM_PROVIDER", "mystery")
     with pytest.raises(ValueError, match="unknown SCOUT_LLM_PROVIDER"):
         provider_from_env()
+
+
+def test_opencode_provider_parses_json_events_and_model_placeholder() -> None:
+    script = (
+        "import json, sys\n"
+        "assert sys.argv[1] == 'provider/model'\n"
+        "assert 'USER' in sys.argv[2]\n"
+        "print(json.dumps({'type': 'step_start'}))\n"
+        "print(json.dumps({'type': 'text', 'part': {'type': 'text', "
+        '\'text\': \'{"action":"finish","summary":"ok"}\'}}))\n'
+        "print(json.dumps({'type': 'step_finish'}))\n"
+    )
+    provider = OpenCodeProvider(
+        command=[sys.executable, "-c", script, "{model}", "{prompt}"],
+        model="provider/model",
+    )
+    response = provider.complete([{"role": "user", "content": "hello"}])
+    assert response.content == '{"action":"finish","summary":"ok"}'
+    assert response.provider == "opencode"
+    assert response.model == "provider/model"
+
+    error_script = "import json\nprint(json.dumps({'type': 'error', 'message': 'auth required'}))\n"
+    error_provider = OpenCodeProvider(
+        command=[sys.executable, "-c", error_script, "{prompt}"],
+        model="provider/model",
+    )
+    with pytest.raises(ProviderError, match="auth required"):
+        error_provider.complete([{"role": "user", "content": "hello"}])
