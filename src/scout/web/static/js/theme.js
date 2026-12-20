@@ -1,3 +1,8 @@
+import { state, toast } from "./core.js";
+import { renderDiagram } from "./diagram.js";
+import { renderEvidenceCompare } from "./evidence.js";
+import { renderMap } from "./map.js";
+
 const THEME_STORAGE_KEY = "scout-theme";
 
 function currentTheme() {
@@ -63,3 +68,5 @@ function initThemeToggle() {
   if (button) button.addEventListener("click", toggleTheme);
   updateThemeToggleUi();
 }
+
+export { THEME_STORAGE_KEY, currentTheme, updateThemeToggleUi, applyTheme, toggleTheme, initThemeToggle };

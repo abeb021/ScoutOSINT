@@ -609,7 +609,7 @@
 .link-chart-svg { display: block; min-width: 720px; max-width: 100%; height: auto; }
 .lc-node { cursor: grab; touch-action: none; outline: none; }
 .lc-node:active { cursor: grabbing; }
-.lc-node:hover rect:first-of-type, .lc-node:focus-visible rect:first-of-type { filter: brightness(1.16); }
+.lc-node:hover rect:first-of-type, .lc-node:focus-visible rect:first-of-type { stroke-width: 2; }
 .lc-node:focus-visible rect:first-of-type { stroke-width: 2.2; }
 .lc-edge { cursor: pointer; }
 .lc-edge:hover path { stroke: var(--accent); stroke-width: 2.1; }

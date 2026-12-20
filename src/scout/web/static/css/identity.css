@@ -202,13 +202,14 @@
 }
 .lc-node:active { cursor: grabbing; }
 .lc-node .lc-card {
-  transition: fill 0.12s ease, stroke-width 0.12s ease, filter 0.12s ease;
+  transition:
+    fill var(--motion-instant) var(--ease-standard),
+    stroke-width var(--motion-instant) var(--ease-standard);
 }
 .lc-node:hover .lc-card,
 .lc-node.is-hovered .lc-card {
   fill: var(--diagram-card-hover, #1b1d21);
   stroke-width: 2;
-  filter: drop-shadow(0 6px 12px var(--diagram-shadow, rgba(0, 0, 0, 0.35)));
 }
 .lc-node:focus-visible .lc-card {
   stroke: var(--accent);
@@ -218,7 +219,6 @@
   fill: var(--diagram-card-selected, #1f2125);
   stroke: var(--accent);
   stroke-width: 2.4;
-  filter: drop-shadow(0 6px 14px var(--diagram-shadow-strong, rgba(0, 0, 0, 0.4)));
 }
 .lc-node.is-connected .lc-card { fill: var(--diagram-card-connected, #191b1f); stroke-width: 1.9; }
 .lc-node.is-hover-neighbor .lc-card { stroke-width: 2; fill: var(--diagram-card-neighbor, #1a1c20); }
@@ -229,7 +229,7 @@
 .lc-avatar-photo { pointer-events: none; }
 .lc-edge { cursor: pointer; outline: none; }
 .lc-edge .lc-edge-path {
-  transition: stroke 0.12s ease, stroke-width 0.12s ease;
+  transition: stroke var(--motion-instant) var(--ease-standard), stroke-width var(--motion-instant) var(--ease-standard);
 }
 .lc-edge:hover .lc-edge-path,
 .lc-edge:focus-visible .lc-edge-path,
@@ -661,7 +661,7 @@
 .lc-hatch { pointer-events: none; }
 .lc-status-ring {
   pointer-events: none;
-  transition: stroke-width 0.12s ease, opacity 0.12s ease;
+  transition: stroke-width var(--motion-instant) var(--ease-standard), opacity var(--motion-instant) var(--ease-standard);
 }
 .lc-node:hover .lc-status-ring,
 .lc-node.is-hovered .lc-status-ring { stroke-width: 2.8; }

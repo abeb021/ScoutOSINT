@@ -1,0 +1,12 @@
+{
+  "name": "scout-web-ui",
+  "private": true,
+  "type": "module",
+  "description": "Zero-build browser UI for ScoutOSINT; Node is used only for local checks and unit tests.",
+  "scripts": {
+    "test:js": "node --test tests/js/*.test.mjs",
+    "check:modules": "node scripts/check_js_modules.mjs",
+    "check:syntax": "node --check src/scout/web/static/js/*.js",
+    "typecheck": "tsc -p jsconfig.json"
+  }
+}

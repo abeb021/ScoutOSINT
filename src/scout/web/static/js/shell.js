@@ -1,3 +1,20 @@
+import { loadReport } from "./actions.js";
+import { loadBenchmark } from "./benchmark.js";
+import { closeDeliveryMenu, processQueuedMessages, renderChat, resetToNewChat, updateComposerState } from "./chat.js";
+import { api, esc, fmtTime, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
+import { renderDiagram } from "./diagram.js";
+import { renderDossier } from "./dossier.js";
+import { renderEvidenceCompare, renderEvidenceDetail, renderEvidenceList, selectEvidence } from "./evidence.js";
+import { renderMap } from "./map.js";
+import { renderComposerModelSelectors } from "./providers.js";
+import { renderReport } from "./report.js";
+import { renderReview } from "./review.js";
+import { inspectRun, renderRuns } from "./runs.js";
+import { closeSearchOverlay, openSearchOverlay } from "./search.js";
+import { ensureLiveStream, stopLiveUpdates } from "./stream.js";
+import { loadTeam } from "./team.js";
+import { leaveWatchlistsView, openWatchlistsView, updateWatchlistsNavState } from "./watchlists.js";
+
 function renderCaseList() {
   const container = document.getElementById("case-list");
   const count = document.getElementById("case-count");
@@ -392,7 +409,13 @@ async function selectCase(caseId, options = {}) {
   const caseChanged = state.activeCaseId !== caseId;
   state.activeCaseId = caseId;
   state.forcedArtifactsTab = null;
-  if (caseChanged) state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
+  resetRenderCache();
+  state._chatRenderedNodes = null;
+  state._chatOpenActivity = new Set();
+  if (caseChanged) {
+    state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
+    state.activeCase = null;
+  }
   const bulkResultBox = document.getElementById("bulk-review-result");
   if (caseChanged && bulkResultBox) {
     bulkResultBox.classList.add("hidden");
@@ -435,6 +458,7 @@ async function selectCase(caseId, options = {}) {
   renderCaseList();
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
+  if (typeof renderChat === "function") renderChat({ force: true });
   const topbarLabel = document.getElementById("topbar-case-label");
   if (topbarLabel) {
     const known = state.cases.find((item) => item.id === caseId);
@@ -893,3 +917,5 @@ function openNewCaseModal() {
     }
   });
 }
+
+export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };

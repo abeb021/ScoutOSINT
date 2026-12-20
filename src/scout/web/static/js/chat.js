@@ -1,3 +1,12 @@
+import { loadReport, resolveApproval } from "./actions.js";
+import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, state, syncRoute, toast } from "./core.js";
+import { renderEvidenceDetail } from "./evidence.js";
+import { renderMarkdown } from "./markdown.js";
+import { composerModelOptions, providerLabelForRun, selectedComposerModel } from "./providers.js";
+import { closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
+import { stopLiveUpdates } from "./stream.js";
+import { leaveWatchlistsView, updateWatchlistsNavState } from "./watchlists.js";
+
 function payloadOf(event) {
   return event && typeof event.payload === "object" && event.payload ? event.payload : {};
 }
@@ -281,9 +290,15 @@ let deliveryMenuTrigger = null;
 function closeDeliveryMenu(returnFocus = false) {
   const menu = document.getElementById("delivery-menu");
   if (!menu) return;
-  menu.classList.add("hidden");
   const send = document.getElementById("chat-message-send-btn");
   const trigger = document.getElementById("composer-delivery-btn");
+  if (menu.classList.contains("hidden")) {
+    send?.setAttribute("aria-expanded", "false");
+    trigger?.setAttribute("aria-expanded", "false");
+    deliveryMenuTrigger = null;
+    return;
+  }
+  menu.classList.add("hidden");
   send?.setAttribute("aria-expanded", "false");
   trigger?.setAttribute("aria-expanded", "false");
   if (returnFocus) {
@@ -310,10 +325,17 @@ function openDeliveryMenu(clientX, clientY, trigger = null) {
     left = anchorRect.left;
     top = anchorRect.bottom + 6;
   }
-  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-  left = Math.max(8, Math.min(left, maxLeft));
-  top = Math.max(8, Math.min(top, maxTop));
+  const viewport = window.visualViewport;
+  const viewWidth = viewport && viewport.width ? viewport.width : window.innerWidth;
+  const viewHeight = viewport && viewport.height ? viewport.height : window.innerHeight;
+  const offsetLeft = viewport && Number.isFinite(viewport.offsetLeft) ? viewport.offsetLeft : 0;
+  const offsetTop = viewport && Number.isFinite(viewport.offsetTop) ? viewport.offsetTop : 0;
+  const minLeft = offsetLeft + 8;
+  const minTop = offsetTop + 8;
+  const maxLeft = Math.max(minLeft, offsetLeft + viewWidth - rect.width - 8);
+  const maxTop = Math.max(minTop, offsetTop + viewHeight - rect.height - 8);
+  left = Math.max(minLeft, Math.min(left, maxLeft));
+  top = Math.max(minTop, Math.min(top, maxTop));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   send?.setAttribute("aria-expanded", "true");
@@ -409,8 +431,10 @@ function initComposerDeliveryMenu() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !menu.classList.contains("hidden")) closeDeliveryMenu(true);
   });
-  window.addEventListener("resize", () => closeDeliveryMenu(false));
-  window.addEventListener("scroll", () => closeDeliveryMenu(false), true);
+  window.addEventListener("resize", () => closeDeliveryMenu(false), { passive: true });
+  window.addEventListener("scroll", () => {
+    if (!menu.classList.contains("hidden")) closeDeliveryMenu(false);
+  }, { capture: true, passive: true });
   updateDeliveryMenuSelection();
 }
 
@@ -928,9 +952,43 @@ function renderChat(options = {}) {
     `);
   }
 
-  thread.innerHTML = parts.join("");
+  const previousNodes = state._chatRenderedNodes instanceof Map ? state._chatRenderedNodes : new Map();
+  const nextNodes = new Map();
+  const template = document.createElement("template");
+  const occurrences = new Map();
+  const orderedNodes = [];
+  const createdNodes = [];
+  for (const html of parts) {
+    if (!html) continue;
+    const occurrence = occurrences.get(html) || 0;
+    occurrences.set(html, occurrence + 1);
+    const key = `${occurrence}\u0000${html}`;
+    let node = previousNodes.get(key);
+    if (!node || !node.isConnected) {
+      template.innerHTML = html;
+      node = template.content.firstElementChild;
+      if (!node) continue;
+      createdNodes.push(node);
+    }
+    nextNodes.set(key, node);
+    orderedNodes.push(node);
+  }
+  let cursor = thread.firstElementChild;
+  for (const node of orderedNodes) {
+    if (node === cursor) {
+      cursor = cursor.nextElementSibling;
+      continue;
+    }
+    thread.insertBefore(node, cursor);
+  }
+  while (cursor) {
+    const next = cursor.nextElementSibling;
+    cursor.remove();
+    cursor = next;
+  }
+  state._chatRenderedNodes = nextNodes;
+  for (const node of createdNodes) bindChatEvents(node);
   markNewChatChildren(thread, state.activeCaseId);
-  bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
   updateChatJumpLatest();
   const activeNow = typeof hasActiveRun === "function" && hasActiveRun();
@@ -960,7 +1018,16 @@ function initChatJumpLatest() {
   const thread = document.getElementById("chat-thread");
   const button = document.getElementById("chat-jump-latest");
   if (!thread || !button) return;
-  thread.addEventListener("scroll", updateChatJumpLatest, { passive: true });
+  let jumpFrame = 0;
+  const scheduleJumpUpdate = () => {
+    if (jumpFrame) return;
+    jumpFrame = requestAnimationFrame(() => {
+      jumpFrame = 0;
+      updateChatJumpLatest();
+    });
+  };
+  thread.addEventListener("scroll", scheduleJumpUpdate, { passive: true });
+  window.addEventListener("resize", scheduleJumpUpdate, { passive: true });
   button.addEventListener("click", () => {
     const reduce = typeof prefersReducedMotion === "function" && prefersReducedMotion();
     thread.scrollTo({ top: thread.scrollHeight, behavior: reduce ? "auto" : "smooth" });
@@ -1122,6 +1189,9 @@ function resetToNewChat(options = {}) {
   state.chatSignature = "";
   state._chatSeenKeys = null;
   state._chatSeenCaseId = null;
+  state._chatRenderedNodes = null;
+  state._chatOpenActivity = new Set();
+  resetRenderCache();
   state.activeTab = "dossier";
   state.forcedArtifactsTab = null;
   state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
@@ -1273,3 +1343,5 @@ async function sendChatMessage() {
     updateComposerState();
   }
 }
+
+export { payloadOf, toolErrorText, shortText, deriveTitleFromMessage, deriveSelectorFromMessage, runBudgetDefaults, selectedRunModelOptions, readRunOptions, chatStepHtml, runStatsFromEvents, chatUserBubble, chatSteerBubble, chatQueuedBubble, queuedMessagesFor, DELIVERY_MODE_STORAGE_KEY, composerDeliveryMode, updateDeliveryMenuSelection, deliveryMenuTrigger, closeDeliveryMenu, openDeliveryMenu, setDeliveryMode, initComposerDeliveryMenu, queueChatMessage, removeQueuedMessage, steerActiveRunFromComposer, processQueuedMessages, handleComposerSend, summarizeToolArgs, activityItemsFromEvents, renderActivityItem, renderRunActivity, chatAssistantRun, chatChildKey, markNewChatChildren, renderChat, updateChatJumpLatest, initChatJumpLatest, bindChatEvents, updateComposerState, autoResizeTextarea, resetToNewChat, sendNewChat, stopActiveRun, sendChatMessage };

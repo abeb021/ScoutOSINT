@@ -1,7 +1,10 @@
+import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+
 function renderBenchmark() {
   const container = document.getElementById("benchmark-body");
   if (!container) return;
   container.removeAttribute("aria-busy");
+  if (isRenderUnchanged("benchmark", JSON.stringify([state.benchmarkAvailable, state.benchmark]))) return;
   if (!state.benchmarkAvailable || !state.benchmark) {
     container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run hermetic benchmark” to execute the local starter suite against the tool suite.</div>`;
     return;
@@ -133,3 +136,5 @@ async function runLiveBenchmark() {
 }
 
 // ------------------------------------------------------------------ UI plumbing
+
+export { renderBenchmark, loadBenchmark, runBenchmark, runLiveBenchmark };

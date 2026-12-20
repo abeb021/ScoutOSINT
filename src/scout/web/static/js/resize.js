@@ -65,15 +65,25 @@ function initSidebarResize() {
   sidebarResetHandler = () => applyWidth(LAYOUT_DEFAULTS.sidebarWidth);
 
   let dragging = false;
+  let dragFrame = 0;
+  let latestX = 0;
+  const flushDrag = () => {
+    if (!dragFrame) return;
+    cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    applyWidth(latestX);
+  };
   const stopDragging = () => {
     if (!dragging) return;
     dragging = false;
+    flushDrag();
     handle.classList.remove("is-dragging");
     document.body.classList.remove("is-resizing");
   };
 
   handle.addEventListener("pointerdown", (event) => {
     if (window.matchMedia("(max-width: 1100px)").matches) return;
+    if (event.pointerType && event.pointerType !== "mouse") return;
     if (event.button !== 0 && event.pointerType === "mouse") return;
     dragging = true;
     event.preventDefault();
@@ -86,8 +96,13 @@ function initSidebarResize() {
 
   handle.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    applyWidth(event.clientX);
-  });
+    latestX = event.clientX;
+    if (dragFrame) return;
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      applyWidth(latestX);
+    });
+  }, { passive: true });
 
   handle.addEventListener("pointerup", stopDragging);
   handle.addEventListener("pointercancel", stopDragging);
@@ -135,15 +150,29 @@ function initWorkspaceResize() {
     window.matchMedia("(min-width: 1101px)").matches && workspace.classList.contains("artifacts-visible");
 
   let dragging = false;
+  let dragFrame = 0;
+  let latestX = 0;
+  const applyDrag = () => {
+    dragFrame = 0;
+    const rect = workspace.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    applyPercent(((latestX - rect.left) / rect.width) * 100);
+  };
   const stopDragging = () => {
     if (!dragging) return;
     dragging = false;
+    if (dragFrame) {
+      cancelAnimationFrame(dragFrame);
+      dragFrame = 0;
+      applyDrag();
+    }
     handle.classList.remove("is-dragging");
     document.body.classList.remove("is-resizing");
   };
 
   handle.addEventListener("pointerdown", (event) => {
     if (!isDesktopSplit()) return;
+    if (event.pointerType && event.pointerType !== "mouse") return;
     if (event.button !== 0 && event.pointerType === "mouse") return;
     dragging = true;
     event.preventDefault();
@@ -156,10 +185,13 @@ function initWorkspaceResize() {
 
   handle.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    const rect = workspace.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    applyPercent(((event.clientX - rect.left) / rect.width) * 100);
-  });
+    latestX = event.clientX;
+    if (dragFrame) return;
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      applyDrag();
+    });
+  }, { passive: true });
 
   handle.addEventListener("pointerup", stopDragging);
   handle.addEventListener("pointercancel", stopDragging);
@@ -216,10 +248,10 @@ function initSidebarToggle() {
     if (backdrop) backdrop.classList.remove("hidden");
     button.setAttribute("aria-expanded", "true");
     setDrawerBackgroundInert(true);
-    window.setTimeout(() => {
+    window.requestAnimationFrame(() => {
       const target = document.getElementById("case-search");
       if (target && shell.classList.contains("sidebar-open")) target.focus({ preventScroll: true });
-    }, 0);
+    });
   };
 
   if (isNarrow()) {
@@ -271,17 +303,22 @@ function initSidebarToggle() {
       first.focus({ preventScroll: true });
     }
   });
+  let resizeFrame = 0;
   window.addEventListener("resize", () => {
-    if (isNarrow()) {
-      shell.classList.remove("sidebar-hidden");
-      setDrawerBackgroundInert(shell.classList.contains("sidebar-open"));
-    } else {
-      shell.classList.remove("sidebar-open");
-      if (backdrop) backdrop.classList.add("hidden");
-      setDrawerBackgroundInert(false);
-      button.setAttribute("aria-expanded", String(!shell.classList.contains("sidebar-hidden")));
-    }
-  });
+    if (resizeFrame) return;
+    resizeFrame = window.requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (isNarrow()) {
+        shell.classList.remove("sidebar-hidden");
+        setDrawerBackgroundInert(shell.classList.contains("sidebar-open"));
+      } else {
+        shell.classList.remove("sidebar-open");
+        if (backdrop) backdrop.classList.add("hidden");
+        setDrawerBackgroundInert(false);
+        button.setAttribute("aria-expanded", String(!shell.classList.contains("sidebar-hidden")));
+      }
+    });
+  }, { passive: true });
 }
 
 function resetResizableLayout() {
@@ -314,8 +351,42 @@ function resetResizableLayout() {
   }
 }
 
+function initViewportHeight() {
+  const root = document.documentElement;
+  let frame = 0;
+  const apply = () => {
+    frame = 0;
+    const narrow = window.matchMedia("(max-width: 1100px)").matches;
+    const viewport = window.visualViewport;
+    if (
+      !narrow
+      || !viewport
+      || !viewport.height
+      || (typeof viewport.scale === "number" && Math.abs(viewport.scale - 1) > 0.01)
+    ) {
+      root.style.removeProperty("--app-height");
+      return;
+    }
+    root.style.setProperty("--app-height", `${Math.max(240, Math.round(viewport.height))}px`);
+  };
+  const schedule = () => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(apply);
+  };
+  window.addEventListener("resize", schedule, { passive: true });
+  window.addEventListener("orientationchange", schedule, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", schedule, { passive: true });
+    window.visualViewport.addEventListener("scroll", schedule, { passive: true });
+  }
+  schedule();
+}
+
 function initResizableLayout() {
+  initViewportHeight();
   initSidebarResize();
   initWorkspaceResize();
   initSidebarToggle();
 }
+
+export { LAYOUT_STORAGE, LAYOUT_DEFAULTS, LAYOUT_LIMITS, clampNumber, readLayoutNumber, writeLayoutNumber, initSidebarResize, initWorkspaceResize, sidebarResetHandler, workspaceResetHandler, initSidebarToggle, resetResizableLayout, initResizableLayout };

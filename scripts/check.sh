@@ -39,12 +39,22 @@ echo "[check] mypy src tests"
 "$MYPY_BIN" src tests
 
 if command -v node >/dev/null 2>&1; then
-  echo "[check] node --check static JavaScript"
+  echo "[check] node --check static JavaScript (ES modules)"
   while IFS= read -r -d '' file; do
     node --check "$file"
   done < <(find src/scout/web/static -type f -name '*.js' -print0)
+  echo "[check] ES module graph validation"
+  node scripts/check_js_modules.mjs
+  echo "[check] JS unit tests (node --test)"
+  node --test tests/js/*.test.mjs
+  if command -v tsc >/dev/null 2>&1; then
+    echo "[check] optional TypeScript JSDoc check (tsc -p jsconfig.json)"
+    tsc -p jsconfig.json
+  else
+    echo "[check] tsc not installed; skipping optional JSDoc typecheck (see jsconfig.json)"
+  fi
 else
-  echo "[check] node not found; skipping JavaScript syntax checks"
+  echo "[check] node not found; skipping JavaScript syntax/module/unit checks"
 fi
 
 if [[ "${1:-}" == "--release" ]]; then

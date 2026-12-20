@@ -1,3 +1,8 @@
+import { NODE_COLORS, NODE_KINDS, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, themeColor } from "./core.js";
+import { openDeleteEntityModal, openDiagramNode, openEditEntityModal, openMergeEntityModal, relationshipKindLabel } from "./diagram.js";
+import { selectEvidence } from "./evidence.js";
+import { closeModal, openModal, switchTab } from "./shell.js";
+
 function nodeTitle(node) {
   switch (node.kind) {
     case "question": return node.question;
@@ -261,6 +266,8 @@ function bindMapNodeActivation(root) {
 
 function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  if (isRenderUnchanged("map", JSON.stringify([state.mapView, theme, map, state.evidence]))) return;
   document.getElementById("map-stats").textContent = `${map.nodes.length} nodes · ${map.edges.length} edges`;
   const hint = document.getElementById("map-hint");
   if (hint) hint.textContent = MAP_VIEW_HINTS[state.mapView] || MAP_VIEW_HINTS.board;
@@ -583,7 +590,12 @@ function bindTimelineFilters(board, map) {
   const list = () => document.getElementById("timeline-list");
   const statusLine = () => document.getElementById("timeline-filter-status");
   const clearButton = () => document.getElementById("timeline-filter-clear-btn");
+  let updateFrame = 0;
   const update = () => {
+    if (updateFrame) {
+      cancelAnimationFrame(updateFrame);
+      updateFrame = 0;
+    }
     const target = list();
     const filtered = filterTimelineEntries(entries);
     if (target) target.innerHTML = renderTimelineEntries(filtered);
@@ -595,11 +607,18 @@ function bindTimelineFilters(board, map) {
       clearBtn.disabled = !(filters.query || filters.type !== "all" || filters.from || filters.to);
     }
   };
+  const scheduleUpdate = () => {
+    if (updateFrame) return;
+    updateFrame = requestAnimationFrame(() => {
+      updateFrame = 0;
+      update();
+    });
+  };
   const search = document.getElementById("timeline-search");
   if (search) {
     search.addEventListener("input", () => {
       state.mapTimelineFilters.query = search.value || "";
-      update();
+      scheduleUpdate();
     });
   }
   const typeFilter = document.getElementById("timeline-type-filter");
@@ -848,3 +867,5 @@ function handleNodeClick(nodeId) {
     <pre class="raw">${esc(JSON.stringify(node, null, 2))}</pre>
   `);
 }
+
+export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, MAP_VIEW_HINTS, bindMapNodeActivation, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };

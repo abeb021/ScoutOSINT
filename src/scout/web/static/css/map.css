@@ -35,6 +35,8 @@
   overflow-x: auto;
   padding-bottom: 6px;
   scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .lane {
   background: color-mix(in srgb, var(--surface-2) 55%, transparent);

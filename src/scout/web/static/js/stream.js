@@ -1,3 +1,9 @@
+import { loadReport } from "./actions.js";
+import { TOKEN, api, state } from "./core.js";
+import { renderDossier } from "./dossier.js";
+import { renderReplay } from "./runs.js";
+import { hasActiveRun, loadCases, refreshCaseData, startPollTimer, stopPollTimer } from "./shell.js";
+
 // Live updates: authenticated fetch SSE stream with automatic reconnect and
 // graceful fallback to the existing polling loop when streaming is unavailable.
 
@@ -289,3 +295,5 @@ function scheduleStreamRefresh(caseId) {
     }
   }, 120);
 }
+
+export { latestCaseEventSeq, stopStreamRetryWait, waitStreamRetry, stopEventStream, stopLiveUpdates, ensureLiveStream, startStreamPollingFallback, activeStreamRunId, runEventStreamLoop, handleSseFrame, onStreamEvent, scheduleStreamRefresh };

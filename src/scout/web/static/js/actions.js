@@ -1,3 +1,7 @@
+import { TOKEN, api, esc, state, toast } from "./core.js";
+import { renderReport } from "./report.js";
+import { loadCases, refreshCaseData, schedulePoll, selectCase } from "./shell.js";
+
 async function resolveApproval(approvalId, approved, explicitNote) {
   let note = typeof explicitNote === "string" ? explicitNote.trim() : "";
   if (typeof explicitNote !== "string") {
@@ -159,3 +163,5 @@ async function importCaseBundle(file) {
     toast(error.message, true);
   }
 }
+
+export { resolveApproval, decideFinding, loadReport, generateReport, downloadReport, exportCase, steerActiveRun, importCaseBundle };

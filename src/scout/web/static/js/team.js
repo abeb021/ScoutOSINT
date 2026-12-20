@@ -1,3 +1,5 @@
+import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+
 async function loadMe() {
   try {
     state.actor = await api("/api/me");
@@ -34,6 +36,7 @@ async function loadTeam() {
 function renderTeam() {
   const box = document.getElementById("team-body");
   if (!box) return;
+  if (isRenderUnchanged("team", JSON.stringify([state.team, state.actor, state.newMemberToken]))) return;
   if (!state.team) {
     box.innerHTML = `<div class="empty-note" role="status">Loading team…</div>`;
     return;
@@ -183,3 +186,5 @@ async function removeTeamMember(memberId) {
     toast(error.message, true);
   }
 }
+
+export { loadMe, loadTeam, renderTeam, addTeamMember, updateTeamMember, removeTeamMember };

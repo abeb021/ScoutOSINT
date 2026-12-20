@@ -1,5 +1,22 @@
+import { loadReport } from "./actions.js";
+import { readRunOptions, updateComposerState } from "./chat.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+import { providerLabelForRun } from "./providers.js";
+import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
+
 function renderRuns() {
   const list = document.getElementById("run-list");
+  const listSignature = JSON.stringify([
+    state.runs,
+    state.config?.provider?.name || "",
+    state.config?.provider?.model || "",
+    state.providersDefault || "",
+  ]);
+  if (isRenderUnchanged("runs-list", listSignature)) {
+    renderReplay();
+    renderBranchMergePanel();
+    return;
+  }
   if (!state.runs.length) {
     list.innerHTML = `<div class="empty-note">No runs yet. Start a run from the case header.</div>`;
   } else {
@@ -47,6 +64,7 @@ function renderRuns() {
 
 function renderReplay() {
   const panel = document.getElementById("replay-panel");
+  if (isRenderUnchanged("runs-replay", state.replay ? JSON.stringify(state.replay) : "")) return;
   if (!state.replay) {
     panel.classList.add("hidden");
     return;
@@ -243,6 +261,7 @@ function renderBranchMergePanel() {
   if (!panel) return;
   const bd = state.branchDiff;
   if (!bd) {
+    if (panel.classList.contains("hidden") && !panel.innerHTML) return;
     panel.classList.add("hidden");
     panel.innerHTML = "";
     return;
@@ -559,3 +578,5 @@ async function inspectRun(runId, options = {}) {
     toast(error.message, true);
   }
 }
+
+export { renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };

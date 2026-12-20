@@ -1,8 +1,16 @@
+import { esc, safeUrl } from "./core.js";
+
 /* Small, safe Markdown renderer for assistant messages.
    Raw HTML is escaped; links are restricted to http(s) via safeUrl(). */
 
+/**
+ * Render a single line of inline Markdown with raw HTML escaped.
+ * @param {unknown} raw
+ * @returns {string}
+ */
 function renderMarkdownInline(raw) {
   if (!raw) return "";
+  /** @type {string[]} */
   const tokens = [];
   const stash = (html) => {
     const key = `\u0000MD${tokens.length}\u0000`;
@@ -25,15 +33,26 @@ function renderMarkdownInline(raw) {
   return text;
 }
 
+/**
+ * Render a safe subset of Markdown to HTML.
+ * @param {unknown} source
+ * @returns {string}
+ */
 function renderMarkdown(source) {
   const input = String(source ?? "").replace(/\r\n?/g, "\n").trim();
   if (!input) return "";
   const lines = input.split("\n");
+  /** @type {string[]} */
   const out = [];
+  /** @type {string[]} */
   let paragraph = [];
+  /** @type {"ul" | "ol" | null} */
   let listType = null;
+  /** @type {string[]} */
   let listItems = [];
+  /** @type {string[]} */
   let quoteLines = [];
+  /** @type {string[]} */
   let codeLines = [];
   let inCode = false;
 
@@ -132,3 +151,5 @@ function renderMarkdown(source) {
   flushAll();
   return out.join("");
 }
+
+export { renderMarkdownInline, renderMarkdown };

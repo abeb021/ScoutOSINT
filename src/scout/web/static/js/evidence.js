@@ -1,3 +1,5 @@
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+
 function renderEvidenceList() {
   const container = document.getElementById("evidence-list");
   const knownIds = new Set(state.evidence.map((item) => item.id));
@@ -9,6 +11,11 @@ function renderEvidenceList() {
     });
     if (state.evidenceCompareIds.length < 2) state.evidenceCompareOpen = false;
   }
+  if (isRenderUnchanged("evidence-list", JSON.stringify([
+    state.evidence,
+    state.selectedEvidenceId,
+    state.evidenceCompareIds,
+  ]))) return;
   if (!state.evidence.length) {
     container.innerHTML = `<div class="empty-note">No evidence retained yet. Start a run with a passive tool.</div>`;
     updateEvidenceCompareBar();
@@ -172,6 +179,13 @@ function renderEvidenceCompare() {
   const panel = document.getElementById("evidence-compare-panel");
   if (!panel) return;
   const ids = state.evidenceCompareIds;
+  if (isRenderUnchanged("evidence-compare", JSON.stringify([
+    state.evidenceCompareOpen,
+    ids,
+    state.evidenceCompareLoading,
+    state.evidenceCompareError,
+    state.evidenceCompareData,
+  ]))) return;
   if (!state.evidenceCompareOpen || ids.length < 2) {
     panel.classList.add("hidden");
     panel.innerHTML = "";
@@ -336,3 +350,5 @@ function renderEvidenceDetail() {
     <pre class="raw">${esc(detail.raw_text)}</pre>
   `, renderKey);
 }
+
+export { renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };

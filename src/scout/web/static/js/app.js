@@ -1,3 +1,23 @@
+import { downloadReport, exportCase, generateReport, importCaseBundle, loadReport, steerActiveRun } from "./actions.js";
+import { loadBenchmark, runBenchmark, runLiveBenchmark } from "./benchmark.js";
+import { autoResizeTextarea, handleComposerSend, initChatJumpLatest, initComposerDeliveryMenu, resetToNewChat, sendNewChat, updateComposerState } from "./chat.js";
+import { parseAppRoute, state, syncRoute, toast } from "./core.js";
+import { initDiagramControls } from "./diagram.js";
+import { initEvidenceCompare } from "./evidence.js";
+import { renderGraphView, renderMap } from "./map.js";
+import { openConfigModal, openMCPModal } from "./modals.js";
+import { initComposerModelSelectors, loadProviders, openProvidersModal } from "./providers.js";
+import { initResizableLayout, resetResizableLayout } from "./resize.js";
+import { decideEdge, initBulkReview } from "./review.js";
+import { renderReplay, startRun } from "./runs.js";
+import { initGlobalSearch } from "./search.js";
+import { applyAppRoute, closeModal, loadCases, loadConfig, openNewCaseModal, refreshCaseData, renderCaseList, switchTab, toggleArtifactsPane } from "./shell.js";
+import { initKeyboardShortcuts } from "./shortcuts.js";
+import { stopLiveUpdates } from "./stream.js";
+import { loadMe, renderTeam } from "./team.js";
+import { initThemeToggle } from "./theme.js";
+import { initWatchlists } from "./watchlists.js";
+
 async function init() {
   initResizableLayout();
   initDiagramControls();
@@ -359,3 +379,5 @@ window.scoutLegacyHooks = {
   importCaseBundle,
   decideEdge,
 };
+
+export { init };
