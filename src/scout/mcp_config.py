@@ -157,12 +157,12 @@ def mcp_templates() -> list[MCPTemplate]:
             name="Open-source OSINT ecosystem tools (passive APIs + optional CLIs)",
             description=(
                 "Built-in OSINT ecosystem server, passive by default: RDAP WHOIS, Shodan, "
-                "VirusTotal v3, IP2Location.io, ipinfo.io, psbdmp.ws, HaveIBeenPwned, "
-                "AbuseIPDB, Censys Platform v3 (legacy v2 fallback), URLScan, GDELT news, "
-                "GitHub, local dork/reverse-image links, and bounded image EXIF/GPS "
-                "metadata. Active CLIs (Holehe, Sherlock, Sublist3r, PhoneInfoga) stay "
-                "hidden/refused until --allow-active or SCOUT_OSINT_ALLOW_ACTIVE=1. "
-                "Keys use env placeholders; discovery needs none."
+                "VirusTotal, IP2Location, ipinfo, psbdmp, HIBP, AbuseIPDB, Censys, URLScan, "
+                "GDELT, GitHub, dorks/reverse-image links, image metadata, local "
+                "OpenSanctions screening, OCCRP Aleph public search, website profile, HTTPS "
+                "posture, offline phone parsing, and bounded RSS/Atom. Active CLIs use "
+                "--allow-active; onchain_lookup uses --allow-onchain (env flags also). "
+                "Keys/paths use env placeholders; discovery needs none."
             ),
             category="osint",
             config=MCPServerConfig(
@@ -182,7 +182,14 @@ def mcp_templates() -> list[MCPTemplate]:
                     "URLSCAN_API_KEY": "${URLSCAN_API_KEY:-}",
                     "IPINFO_TOKEN": "${IPINFO_TOKEN:-}",
                     "GITHUB_TOKEN": "${GITHUB_TOKEN:-}",
+                    "ALEPH_API_KEY": "${ALEPH_API_KEY:-}",
+                    "ETHERSCAN_API_KEY": "${ETHERSCAN_API_KEY:-}",
+                    "ETH_RPC_URL": "${ETH_RPC_URL:-}",
+                    "SCOUT_OPENSANCTIONS_CSV": "${SCOUT_OPENSANCTIONS_CSV:-}",
+                    "SCOUT_ONCHAIN_LABELS_FILE": "${SCOUT_ONCHAIN_LABELS_FILE:-}",
+                    "SCOUT_OSINT_ALLOW_ONCHAIN": "${SCOUT_OSINT_ALLOW_ONCHAIN:-}",
                     "SCOUT_OSINT_ALLOW_ACTIVE": "${SCOUT_OSINT_ALLOW_ACTIVE:-}",
+                    "PYTHONPATH": "${PYTHONPATH:-}",
                     "SCOUT_HOLEHE_BIN": "${SCOUT_HOLEHE_BIN:-}",
                     "SCOUT_SHERLOCK_BIN": "${SCOUT_SHERLOCK_BIN:-}",
                     "SCOUT_SUBLIST3R_BIN": "${SCOUT_SUBLIST3R_BIN:-}",
@@ -299,6 +306,43 @@ def mcp_templates() -> list[MCPTemplate]:
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
                     ),
+                    "sanctions_screen": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "aleph_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                        auth_requirements=["ALEPH_API_KEY"],
+                    ),
+                    "onchain_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                        auth_requirements=["ETHERSCAN_API_KEY", "ETH_RPC_URL"],
+                    ),
+                    "website_profile": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "security_posture": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "phone_intel_offline": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=60, per_seconds=60),
+                    ),
+                    "rss_feed": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
                 },
             ),
             requires_env=[
@@ -308,6 +352,9 @@ def mcp_templates() -> list[MCPTemplate]:
                 "HIBP_API_KEY",
                 "ABUSEIPDB_API_KEY",
                 "CENSYS_API_TOKEN",
+                "ALEPH_API_KEY",
+                "ETHERSCAN_API_KEY",
+                "ETH_RPC_URL",
             ],
         ),
         MCPTemplate(
