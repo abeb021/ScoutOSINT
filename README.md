@@ -72,7 +72,6 @@ Open <http://127.0.0.1:8765>. The container runs as a non-root user, binds only 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — component map, runtime topology, data flow, storage layout, security boundaries.
 - [SECURITY.md](SECURITY.md) — local-first threat model, secret handling, supported scope, private vulnerability reporting, residual risks.
 - [BENCHMARK.md](BENCHMARK.md) — hermetic and live-web benchmark methodology, metrics, baselines, task contribution rules.
-- [VALIDATION.md](VALIDATION.md) — local pilot results, hands-on OpenOSINT comparison, and what still requires user credentials/interviews.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, checks, worktree conventions, MCP/provider/UI/benchmark contribution rules.
 - [CHANGELOG.md](CHANGELOG.md) — release history and notable changes.
 - [RELEASING.md](RELEASING.md) — versioning, artifact verification, container and release checklist.
@@ -427,7 +426,7 @@ validation/      # redacted local pilot results artifact
 
 Scout is independent and does not fork, vendor, or depend on other OSINT agents. We study public prior art and adapt safe patterns where useful:
 
-- [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) — reference for passive-by-default OSINT MCP tool coverage/labeling; Scout keeps its own schemas, policy/evidence model, and does not include OpenOSINT's agent runtime. See [VALIDATION.md](VALIDATION.md) for the hands-on keyless CLI comparison.
+- [OpenOSINT](https://github.com/OpenOSINT/OpenOSINT) — reference for passive-by-default OSINT MCP tool coverage/labeling; Scout keeps its own schemas, policy/evidence model, and does not include OpenOSINT's agent runtime. See [BENCHMARK.md](BENCHMARK.md) for evaluation methodology.
 - [Aether](https://github.com/fknMega/Aether) — reference for identity-centric graph encoding (selector shapes, status rings, neighborhood focus, inspector UX); Scout keeps its own dark/light chat workspace, evidence model, and does not auto-fetch remote images/favicons.
 - [Frangelbarrera/osint-agent-skills](https://github.com/Frangelbarrera/osint-agent-skills) — source of curated MIT-attributed OSINT tradecraft distilled into Scout's built-in skills pack.
 
@@ -439,7 +438,7 @@ Scout is independent and does not fork, vendor, or depend on other OSINT agents.
 - **Local-only:** no hosted backend, accounts, telemetry, or server-side user-data storage.
 - **Naming:** working names are **Scout AI** and **ScoutOSINT**; the final product name is still open.
 - **Help and contributions:** open an issue or pull request in the [ScoutOSINT repository](https://github.com/abeb021/ScoutOSINT). See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-- **Validation scope:** see [VALIDATION.md](VALIDATION.md). Local hermetic/fixture validation and a keyless OpenOSINT comparison were run; real paid-provider/competitor-account benchmarks, buyer interviews, and rendered browser E2E checks still require user credentials/accounts or a browser-equipped environment.
+- **Validation scope:** local hermetic/fixture validation was run; real paid-provider/competitor-account benchmarks, buyer interviews, and rendered browser E2E checks still require user credentials/accounts or a browser-equipped environment.
 - **Responsible use:** use Scout only for lawful, authorized investigations. Search/API providers see your queries; Scout is not an anonymity tool.
 
 ## License

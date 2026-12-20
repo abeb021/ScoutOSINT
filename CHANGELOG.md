@@ -44,9 +44,9 @@ include breaking changes).
   workflows, SHA-pinned actions, `scripts/check.sh --release`,
   `scripts/check_release.py` wheel/sdist verification, `CONTRIBUTING.md`,
   `SECURITY.md`, `CODE_OF_CONDUCT.md`, `RELEASING.md`, `BENCHMARK.md`,
-  `ARCHITECTURE.md`, `VALIDATION.md`, root issue/PR templates, Dependabot,
+  `ARCHITECTURE.md`, root issue/PR templates, Dependabot,
   provenance-tagged external benchmark task files (`scout benchmark --tasks`),
-  and focused local validation pilot results in `validation/`.
+  and local validation pilot artifacts in `validation/`.
 - **Benchmarks/checks:** expanded hermetic suite (9 tasks) with adversarial
   identity false-match guard and metric, plus live fixture-fallback baseline
   documentation and 430 passing tests / 15 opt-in skips.

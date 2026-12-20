@@ -21,7 +21,7 @@ tab.
 > work; it is **not** evidence of real-world OSINT accuracy, model quality, or
 > superiority over other tools. Real-world validation requires properly
 > authorized live tasks, real providers/tools, and analyst review. See
-> [VALIDATION.md](VALIDATION.md).
+> [README.md](README.md) for current validation status and limitations.
 
 ## How to run
 
