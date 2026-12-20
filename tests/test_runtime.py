@@ -14,6 +14,7 @@ from scout.domain.policy import AutonomyMode
 from scout.domain.research_map import (
     EdgeKind,
     EntityNode,
+    EntityStatus,
     EntityType,
     EvidenceNode,
     FindingConfidence,
@@ -24,6 +25,7 @@ from scout.domain.research_map import (
 from scout.providers.base import LLMProvider, LLMResponse, ProviderUsage
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
+from scout.runtime.prompts import PLANNER_ACTION_SCHEMA
 from scout.runtime.report import ReportBuilder
 from scout.runtime.service import ScoutService
 from scout.store.models import ApprovalStatus, RunBudget, RunStatus
@@ -451,6 +453,140 @@ def test_add_entity_action_creates_entity_node(tmp_path: Path) -> None:
         assert entities[0].name == "@demo"
         assert entities[0].entity_type is EntityType.USERNAME
         assert entities[0].identifiers == ["@demo"]
+
+
+def test_add_entity_action_supports_identity_fields_evidence_and_new_relationships(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "add_entity",
+                "entity_type": "profile",
+                "name": "Alice GitHub",
+                "identifiers": ["github:alice"],
+                "username": "alice",
+                "email": "alice@example.org",
+                "phone": "+15550100",
+                "organization": "Example Org",
+                "location": "Berlin, DE",
+                "profile_url": "https://github.com/alice",
+                "photo_url": "https://cdn.example.org/alice.png",
+                "platforms": ["GitHub", "Mastodon"],
+                "status": "confirmed",
+                "confidence": 0.9,
+                "evidence_ids": ["evi_identity"],
+                "attributes": {"source": "manual"},
+                "notes": "Observed public profile",
+            },
+            {
+                "action": "add_entity",
+                "entity_type": "email",
+                "name": "alice@example.org",
+                "email": "alice@example.org",
+            },
+            {
+                "action": "add_relationship",
+                "source_id": "Alice GitHub",
+                "target_id": "alice@example.org",
+                "kind": "has_email",
+                "note": "Email published on profile",
+                "evidence_ids": ["evi_identity"],
+                "confidence": 0.85,
+            },
+            {"action": "finish", "summary": "Identity graph updated."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        store = service.manager.get_store(case_id)
+        evidence = EvidenceNode(
+            id="evi_identity",
+            evidence_id="evi_identity",
+            case_id=case_id,
+            created_by=Actor.ANALYST,
+            kind="evidence",
+            summary="Retained profile snapshot",
+        )
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.ANALYST,
+            {"node": evidence.model_dump(mode="json")},
+        )
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=8, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        research_map = service.get_map(case_id)
+        entities = [node for node in research_map.nodes if isinstance(node, EntityNode)]
+        assert len(entities) == 2
+        profile = next(node for node in entities if node.entity_type is EntityType.PROFILE)
+        assert profile.name == "Alice GitHub"
+        assert profile.username == "alice"
+        assert profile.email == "alice@example.org"
+        assert profile.phone == "+15550100"
+        assert profile.organization == "Example Org"
+        assert profile.location == "Berlin, DE"
+        assert profile.profile_url == "https://github.com/alice"
+        assert profile.photo_url == "https://cdn.example.org/alice.png"
+        assert profile.platforms == ["GitHub", "Mastodon"]
+        assert profile.status is EntityStatus.CONFIRMED
+        assert profile.confidence == 0.9
+        assert profile.evidence_ids == ["evi_identity"]
+        assert profile.attributes == {"source": "manual"}
+        edge = next(edge for edge in research_map.edges if edge.kind is EdgeKind.HAS_EMAIL)
+        assert edge.source_id == profile.id
+        assert edge.evidence_ids == ["evi_identity"]
+        assert edge.confidence == 0.85
+
+
+def test_add_entity_action_rejects_unsafe_url_and_unknown_evidence(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "add_entity",
+                "entity_type": "person",
+                "name": "Unsafe Photo",
+                "photo_url": "javascript:alert(1)",
+            },
+            {
+                "action": "add_entity",
+                "entity_type": "person",
+                "name": "Missing Evidence",
+                "evidence_ids": ["evi_missing"],
+            },
+            {"action": "finish", "summary": "Handled rejected identity actions."},
+        ]
+    )
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=8, background=False
+        )
+        assert run.status is RunStatus.COMPLETED
+        entities = [node for node in service.get_map(case_id).nodes if isinstance(node, EntityNode)]
+        assert entities == []
+
+
+def test_planner_action_schema_covers_identity_fields_and_types() -> None:
+    properties = PLANNER_ACTION_SCHEMA["properties"]
+    for key in (
+        "username",
+        "email",
+        "phone",
+        "organization",
+        "location",
+        "profile_url",
+        "photo_url",
+        "avatar_url",
+        "platforms",
+        "status",
+        "evidence_ids",
+        "attributes",
+    ):
+        assert key in properties
+    assert "add_entity" in properties["action"]["enum"]
+    assert "add_relationship" in properties["action"]["enum"]
 
 
 def test_add_relationship_action_connects_entities_with_evidence(tmp_path: Path) -> None:

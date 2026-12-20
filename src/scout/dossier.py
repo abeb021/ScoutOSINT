@@ -723,24 +723,33 @@ def build_dossier(
 
     entities_nodes = [node for node in research_map.nodes if isinstance(node, EntityNode)]
     target_node = _resolve_target(case, entities_nodes)
-    target = (
-        {
-            "name": target_node.name,
-            "entity_type": target_node.entity_type.value,
-            "identifiers": list(target_node.identifiers),
-            "notes": target_node.notes,
-        }
-        if target_node is not None
-        else None
-    )
-    entities = [
-        {
-            "id": node.id,
+
+    def _identity_payload(node: EntityNode) -> dict[str, Any]:
+        return {
             "name": node.name,
             "entity_type": node.entity_type.value,
             "identifiers": list(node.identifiers),
-            "attributes": dict(node.attributes),
+            "username": node.username,
+            "email": node.email,
+            "phone": node.phone,
+            "organization": node.organization,
+            "location": node.location,
+            "profile_url": node.profile_url,
+            "photo_url": node.photo_url,
+            "platforms": list(node.platforms),
+            "status": node.status.value if node.status is not None else None,
+            "confidence": node.confidence,
+            "evidence_ids": list(node.evidence_ids),
+            "evidence_count": len(node.evidence_ids),
             "notes": node.notes,
+        }
+
+    target = _identity_payload(target_node) if target_node is not None else None
+    entities = [
+        {
+            "id": node.id,
+            **_identity_payload(node),
+            "attributes": dict(node.attributes),
             "created_at": node.created_at.isoformat(),
             "created_by": node.created_by.value,
         }
@@ -872,6 +881,35 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
         identifiers = target.get("identifiers")
         if isinstance(identifiers, list) and identifiers:
             lines.append("- **Identifiers:** " + ", ".join(f"`{item}`" for item in identifiers))
+        target_bits: list[str] = []
+        for key in ("username", "email", "phone", "organization", "location"):
+            value = target.get(key)
+            if isinstance(value, str) and value.strip():
+                target_bits.append(f"**{key.title()}:** `{value.strip()}`")
+        target_platforms = [
+            str(item) for item in target.get("platforms") or [] if str(item).strip()
+        ]
+        if target_platforms:
+            target_bits.append(
+                "**Platforms:** " + ", ".join(f"`{item}`" for item in target_platforms)
+            )
+        if isinstance(target.get("profile_url"), str) and target["profile_url"]:
+            target_bits.append(f"**Profile:** {target['profile_url']}")
+        if isinstance(target.get("photo_url"), str) and target["photo_url"]:
+            target_bits.append(f"**Photo:** {target['photo_url']}")
+        if target.get("status"):
+            target_bits.append(f"**Status:** `{target['status']}`")
+        if target.get("confidence") is not None:
+            target_bits.append(f"**Confidence:** {target['confidence']}")
+        target_evidence = [
+            str(item) for item in target.get("evidence_ids") or [] if str(item).strip()
+        ]
+        if target_evidence:
+            target_bits.append(
+                "**Evidence:** " + ", ".join(f"`{item}`" for item in target_evidence)
+            )
+        if target_bits:
+            lines.append("- " + " · ".join(target_bits))
         if target.get("notes"):
             lines.append(f"- **Notes:** {target.get('notes')}")
     lines.append("")
@@ -881,6 +919,49 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
         lines += ["## Summary", ""]
         for key, value in summary.items():
             lines.append(f"- **{str(key).replace('_', ' ')}:** {value}")
+        lines.append("")
+
+    entities = [item for item in (dossier.get("entities") or []) if isinstance(item, dict)]
+    if entities:
+        lines += ["## Entities", ""]
+        for entity in entities:
+            line = (
+                f"- **{entity.get('name', '')}** — `{entity.get('entity_type', 'other')}` "
+                f"— id `{entity.get('id', '')}`"
+            )
+            identifiers = [
+                str(item) for item in entity.get("identifiers") or [] if str(item).strip()
+            ]
+            if identifiers:
+                line += " — identifiers: " + ", ".join(f"`{item}`" for item in identifiers)
+            identity_bits: list[str] = []
+            for key in ("username", "email", "phone", "organization", "location"):
+                value = entity.get(key)
+                if isinstance(value, str) and value.strip():
+                    identity_bits.append(f"{key}: `{value.strip()}`")
+            platforms = [str(item) for item in entity.get("platforms") or [] if str(item).strip()]
+            if platforms:
+                identity_bits.append("platforms: " + ", ".join(f"`{item}`" for item in platforms))
+            profile_url = entity.get("profile_url")
+            if isinstance(profile_url, str) and profile_url:
+                identity_bits.append(f"profile: {profile_url}")
+            photo_url = entity.get("photo_url")
+            if isinstance(photo_url, str) and photo_url:
+                identity_bits.append(f"photo: {photo_url}")
+            if entity.get("status"):
+                identity_bits.append(f"status: `{entity['status']}`")
+            if entity.get("confidence") is not None:
+                identity_bits.append(f"confidence: {entity['confidence']}")
+            evidence_ids = [
+                str(item) for item in entity.get("evidence_ids") or [] if str(item).strip()
+            ]
+            if evidence_ids:
+                identity_bits.append("evidence: " + ", ".join(f"`{item}`" for item in evidence_ids))
+            if identity_bits:
+                line += " — " + "; ".join(identity_bits)
+            if entity.get("notes"):
+                line += f" — notes: {entity['notes']}"
+            lines.append(line)
         lines.append("")
 
     methodology = _as_dict(dossier.get("methodology"))

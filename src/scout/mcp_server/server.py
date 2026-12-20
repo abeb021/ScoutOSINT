@@ -13,7 +13,11 @@ from typing import Any
 
 from ..domain.policy import AutonomyMode
 from ..dossier import format_dossier_markdown
-from ..runtime.diagram import render_link_chart_markdown, render_link_chart_mermaid
+from ..runtime.diagram import (
+    render_link_chart_markdown,
+    render_link_chart_mermaid,
+    render_link_chart_svg,
+)
 from ..runtime.playbooks import list_playbooks
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
@@ -211,13 +215,14 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "scout_get_diagram",
         "description": (
-            "Get the entity relationship link chart (relationship graph) as structured "
-            "JSON, Markdown brief, or Mermaid diagram source."
+            "Get the identity link chart (relationship graph) with identity cards and "
+            "typed relationship edges as structured JSON, Markdown brief, Mermaid diagram "
+            "source, or standalone SVG."
         ),
         "inputSchema": _schema(
             {
                 "case_id": _STR,
-                "format": {"type": "string", "enum": ["json", "markdown", "mermaid"]},
+                "format": {"type": "string", "enum": ["json", "markdown", "mermaid", "svg"]},
             },
             ["case_id"],
         ),
@@ -226,8 +231,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "scout_add_entity",
         "description": (
-            "Add an entity node (person, username, email, phone, organization, domain, other) "
-            "to a case link chart."
+            "Add an identity node (person, username, profile, email, phone, organization, "
+            "domain, url, ip, photo, location, other) to a case link chart. Optional "
+            "identity fields: username, email, phone, organization, location, profile_url, "
+            "photo_url/avatar_url, platforms, status, confidence, evidence_ids."
         ),
         "inputSchema": _schema(
             {
@@ -238,15 +245,36 @@ TOOLS: list[dict[str, Any]] = [
                     "enum": [
                         "person",
                         "username",
+                        "profile",
                         "email",
                         "phone",
                         "organization",
                         "domain",
+                        "url",
+                        "ip",
+                        "photo",
+                        "location",
                         "other",
                     ],
                 },
                 "identifiers": {"type": "array", "items": _STR},
                 "notes": {"type": "string"},
+                "username": {"type": "string"},
+                "email": {"type": "string"},
+                "phone": {"type": "string"},
+                "organization": {"type": "string"},
+                "location": {"type": "string"},
+                "profile_url": {"type": "string"},
+                "photo_url": {"type": "string"},
+                "avatar_url": {"type": "string"},
+                "platforms": {"type": "array", "items": _STR},
+                "status": {
+                    "type": "string",
+                    "enum": ["confirmed", "probable", "candidate", "open", "excluded"],
+                },
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "evidence_ids": {"type": "array", "items": _STR},
+                "attributes": {"type": "object"},
             },
             ["case_id", "name"],
         ),
@@ -255,9 +283,11 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "scout_add_relationship",
         "description": (
-            "Create an evidence-linkable relationship edge between two nodes in a case. "
-            "Kinds include same_as, associated_with, owns, operates, uses, works_at, "
-            "member_of, contacted_via, located_in, related_to, alias_of and others."
+            "Create an evidence-linkable relationship edge between two identity nodes in a "
+            "case. Kinds include same_as, alias_of, related_to, associated_with, owns, "
+            "operates, uses, works_at, member_of, located_in, contacted_via, "
+            "communicates_with, has_account, has_profile, has_username, has_email, "
+            "has_phone, has_photo, resides_at, registered_with and others."
         ),
         "inputSchema": _schema(
             {
@@ -391,15 +421,53 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 payload = {"format": "markdown", "content": render_link_chart_markdown(chart)}
             elif fmt == "mermaid":
                 payload = {"format": "mermaid", "content": render_link_chart_mermaid(chart)}
+            elif fmt == "svg":
+                payload = {"format": "svg", "content": render_link_chart_svg(chart)}
             else:
                 payload = {"diagram": chart}
         elif name == "scout_add_entity":
+            raw_attributes = arguments.get("attributes")
             payload = service.add_entity(
                 str(arguments["case_id"]),
                 name=str(arguments["name"]),
                 entity_type=str(arguments.get("entity_type", "other")),
                 identifiers=[str(item) for item in arguments.get("identifiers") or []],
                 notes=str(arguments["notes"]) if arguments.get("notes") is not None else None,
+                attributes=dict(raw_attributes) if isinstance(raw_attributes, dict) else {},
+                username=(
+                    str(arguments["username"]) if arguments.get("username") is not None else None
+                ),
+                email=str(arguments["email"]) if arguments.get("email") is not None else None,
+                phone=str(arguments["phone"]) if arguments.get("phone") is not None else None,
+                organization=(
+                    str(arguments["organization"])
+                    if arguments.get("organization") is not None
+                    else None
+                ),
+                location=(
+                    str(arguments["location"]) if arguments.get("location") is not None else None
+                ),
+                profile_url=(
+                    str(arguments["profile_url"])
+                    if arguments.get("profile_url") is not None
+                    else None
+                ),
+                photo_url=(
+                    str(arguments["photo_url"]) if arguments.get("photo_url") is not None else None
+                ),
+                avatar_url=(
+                    str(arguments["avatar_url"])
+                    if arguments.get("avatar_url") is not None
+                    else None
+                ),
+                platforms=[str(item) for item in arguments.get("platforms") or []],
+                status=(str(arguments["status"]) if arguments.get("status") is not None else None),
+                confidence=(
+                    float(arguments["confidence"])
+                    if arguments.get("confidence") is not None
+                    else None
+                ),
+                evidence_ids=[str(item) for item in arguments.get("evidence_ids") or []],
                 operator="mcp-client",
             )
         elif name == "scout_add_relationship":

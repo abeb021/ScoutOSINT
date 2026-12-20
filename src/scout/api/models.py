@@ -8,7 +8,7 @@ from pydantic import Field, JsonValue
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.policy import AutonomyMode, ToolPolicyRule
-from ..domain.research_map import EdgeKind, EntityType
+from ..domain.research_map import EdgeKind, EntityStatus, EntityType
 from ..providers.profiles import ProviderProfile
 from ..store.models import RunBudget
 from ..team import Role
@@ -114,6 +114,18 @@ class EntityCreateRequest(ScoutModel):
     identifiers: list[NonEmptyStr] = Field(default_factory=list)
     notes: str | None = None
     attributes: dict[str, JsonValue] = Field(default_factory=dict)
+    username: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    organization: str | None = None
+    location: str | None = None
+    profile_url: str | None = None
+    photo_url: str | None = None
+    avatar_url: str | None = None
+    platforms: list[str] = Field(default_factory=list)
+    status: EntityStatus | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
 
 
 class RelationshipCreateRequest(ScoutModel):

@@ -492,6 +492,18 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             identifiers=list(body.identifiers),
             notes=body.notes,
             attributes=dict(body.attributes),
+            username=body.username,
+            email=body.email,
+            phone=body.phone,
+            organization=body.organization,
+            location=body.location,
+            profile_url=body.profile_url,
+            photo_url=body.photo_url,
+            avatar_url=body.avatar_url,
+            platforms=list(body.platforms),
+            status=body.status,
+            confidence=body.confidence,
+            evidence_ids=list(body.evidence_ids),
             operator=actor.id,
         )
 

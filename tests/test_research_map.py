@@ -5,8 +5,10 @@ from pydantic import ValidationError
 
 from scout.domain.base import Actor
 from scout.domain.research_map import (
+    RELATIONSHIP_EDGE_KINDS,
     EdgeKind,
     EntityNode,
+    EntityStatus,
     EntityType,
     EvidenceNode,
     FindingConfidence,
@@ -213,6 +215,226 @@ def test_map_rejects_duplicate_node_ids() -> None:
                     question="Second",
                 ),
             ],
+        )
+
+
+def test_entity_identity_fields_round_trip_and_legacy_payload_defaults() -> None:
+    case_id = "case_identity"
+    evidence = evidence_node(case_id=case_id, node_id="evi_identity")
+    entity = EntityNode(
+        id="ent_identity",
+        case_id=case_id,
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PROFILE,
+        name="Alice on GitHub",
+        identifiers=["github:alice", "https://github.com/alice"],
+        username="alice",
+        email="alice@example.org",
+        phone="+15550100",
+        organization="Example Org",
+        location="Berlin, DE",
+        profile_url="https://github.com/alice",
+        photo_url="https://cdn.example.org/alice.png",
+        platforms=["GitHub", "Mastodon"],
+        status=EntityStatus.CONFIRMED,
+        confidence=0.87,
+        evidence_ids=["evi_identity"],
+        notes="Observed public profile",
+        attributes={"source": "manual"},
+    )
+    research_map = ResearchMap(case_id=case_id, nodes=[evidence, entity])
+    restored = ResearchMap.model_validate_json(research_map.model_dump_json())
+    node = restored.nodes[1]
+    assert isinstance(node, EntityNode)
+    assert node.entity_type is EntityType.PROFILE
+    assert node.username == "alice"
+    assert node.email == "alice@example.org"
+    assert node.phone == "+15550100"
+    assert node.organization == "Example Org"
+    assert node.location == "Berlin, DE"
+    assert node.profile_url == "https://github.com/alice"
+    assert node.photo_url == "https://cdn.example.org/alice.png"
+    assert node.platforms == ["GitHub", "Mastodon"]
+    assert node.status is EntityStatus.CONFIRMED
+    assert node.confidence == 0.87
+    assert node.evidence_ids == ["evi_identity"]
+
+    legacy_payload = entity.model_dump(mode="json")
+    for field in (
+        "username",
+        "email",
+        "phone",
+        "organization",
+        "location",
+        "profile_url",
+        "photo_url",
+        "platforms",
+        "status",
+        "confidence",
+        "evidence_ids",
+    ):
+        legacy_payload.pop(field)
+    legacy = EntityNode.model_validate(legacy_payload)
+    assert legacy.username is None
+    assert legacy.email is None
+    assert legacy.phone is None
+    assert legacy.organization is None
+    assert legacy.location is None
+    assert legacy.profile_url is None
+    assert legacy.photo_url is None
+    assert legacy.platforms == []
+    assert legacy.status is None
+    assert legacy.confidence is None
+    assert legacy.evidence_ids == []
+
+
+def test_entity_identity_fields_normalize_blank_values() -> None:
+    entity = EntityNode(
+        id="ent_blank",
+        case_id="case_1",
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PHOTO,
+        name="Photo node",
+        username="   ",
+        email="",
+        phone=" ",
+        organization="",
+        location="  ",
+        profile_url=" ",
+        photo_url="",
+    )
+    assert entity.username is None
+    assert entity.email is None
+    assert entity.phone is None
+    assert entity.organization is None
+    assert entity.location is None
+    assert entity.profile_url is None
+    assert entity.photo_url is None
+
+
+@pytest.mark.parametrize(
+    ("field_name", "bad_url"),
+    [
+        ("photo_url", "javascript:alert(1)"),
+        ("photo_url", "data:image/png;base64,AAAA"),
+        ("photo_url", "ftp://example.org/avatar.png"),
+        ("photo_url", "https://user:secret@example.org/avatar.png"),
+        ("photo_url", "https://example.org/avatar image.png"),
+        ("profile_url", "not-a-url"),
+        ("profile_url", "file:///etc/passwd"),
+    ],
+)
+def test_entity_rejects_unsafe_identity_urls(field_name: str, bad_url: str) -> None:
+    payload: dict[str, object] = {
+        "id": "ent_url",
+        "case_id": "case_1",
+        "created_by": Actor.ANALYST,
+        "kind": "entity",
+        "entity_type": EntityType.PERSON,
+        "name": "Alice",
+        field_name: bad_url,
+    }
+    with pytest.raises(ValidationError):
+        EntityNode.model_validate(payload)
+
+
+def test_entity_new_selector_types_and_relationship_kinds_are_available() -> None:
+    assert {
+        "profile",
+        "url",
+        "ip",
+        "photo",
+        "location",
+    } <= {item.value for item in EntityType}
+    assert {"confirmed", "probable", "candidate", "open", "excluded"} <= {
+        item.value for item in EntityStatus
+    }
+    assert {
+        "has_account",
+        "has_profile",
+        "has_username",
+        "has_email",
+        "has_phone",
+        "has_photo",
+        "resides_at",
+        "registered_with",
+    } <= {item.value for item in RELATIONSHIP_EDGE_KINDS}
+    case_id = "case_edges"
+    left = EntityNode(
+        id="ent_a",
+        case_id=case_id,
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PERSON,
+        name="Alice",
+    )
+    right = EntityNode(
+        id="ent_b",
+        case_id=case_id,
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.EMAIL,
+        name="alice@example.org",
+        email="alice@example.org",
+    )
+    edge = ResearchEdge(
+        id="edge_email",
+        case_id=case_id,
+        created_by=Actor.ANALYST,
+        kind=EdgeKind.HAS_EMAIL,
+        source_id=left.id,
+        target_id=right.id,
+        confidence=0.8,
+    )
+    restored = ResearchMap(case_id=case_id, nodes=[left, right], edges=[edge])
+    assert restored.edges[0].kind is EdgeKind.HAS_EMAIL
+
+
+def test_map_rejects_entity_evidence_linked_to_missing_or_non_evidence_node() -> None:
+    entity = EntityNode(
+        id="ent_bad_evidence",
+        case_id="case_1",
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PERSON,
+        name="Alice",
+        evidence_ids=["evi_missing"],
+    )
+    with pytest.raises(ValidationError, match="missing Evidence node"):
+        ResearchMap(case_id="case_1", nodes=[entity])
+
+    question = QuestionNode(
+        id="q_not_evidence",
+        case_id="case_1",
+        created_by=Actor.ANALYST,
+        kind="question",
+        question="Not evidence",
+    )
+    entity_wrong = EntityNode(
+        id="ent_wrong_evidence",
+        case_id="case_1",
+        created_by=Actor.ANALYST,
+        kind="entity",
+        entity_type=EntityType.PERSON,
+        name="Alice",
+        evidence_ids=["q_not_evidence"],
+    )
+    with pytest.raises(ValidationError, match="missing Evidence node"):
+        ResearchMap(case_id="case_1", nodes=[question, entity_wrong])
+
+
+def test_map_rejects_duplicate_entity_evidence_ids() -> None:
+    with pytest.raises(ValidationError):
+        EntityNode(
+            id="ent_dup",
+            case_id="case_1",
+            created_by=Actor.ANALYST,
+            kind="entity",
+            entity_type=EntityType.PERSON,
+            name="Alice",
+            evidence_ids=["evi_1", "evi_1"],
         )
 
 

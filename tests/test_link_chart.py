@@ -64,6 +64,200 @@ def _wait_run(client: TestClient, case_id: str, run_id: str) -> dict[str, Any]:
     raise AssertionError(f"run did not settle: {last}")
 
 
+def test_link_chart_identity_fields_validation_exports_and_dossier(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        case_payload = {
+            **CASE_PAYLOAD,
+            "question": "Which profiles belong to @alice?",
+            "selector": "@alice",
+        }
+        created = client.post("/api/cases", headers=HEADERS, json=case_payload)
+        assert created.status_code == 200
+        case_id = created.json()["id"]
+        run = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 4},
+        ).json()
+        assert _wait_run(client, case_id, run["id"])["status"] == "completed"
+        evidence = client.get(f"/api/cases/{case_id}/evidence", headers=HEADERS).json()
+        evidence_id = evidence[0]["id"]
+
+        bad_url = client.post(
+            f"/api/cases/{case_id}/entities",
+            headers=HEADERS,
+            json={
+                "name": "Unsafe Photo",
+                "entity_type": "person",
+                "photo_url": "javascript:alert(1)",
+            },
+        )
+        assert bad_url.status_code == 400
+        assert "http" in bad_url.json()["detail"].lower()
+
+        bad_evidence = client.post(
+            f"/api/cases/{case_id}/entities",
+            headers=HEADERS,
+            json={
+                "name": "Missing evidence",
+                "entity_type": "person",
+                "evidence_ids": ["evi_missing"],
+            },
+        )
+        assert bad_evidence.status_code == 400
+
+        first = client.post(
+            f"/api/cases/{case_id}/entities",
+            headers=HEADERS,
+            json={
+                "name": "Alice Profile",
+                "entity_type": "profile",
+                "identifiers": ["@alice", "github:alice"],
+                "username": "alice",
+                "email": "alice@example.org",
+                "phone": "+15550100",
+                "organization": "Example Org",
+                "location": "Berlin, DE",
+                "profile_url": "https://github.com/alice",
+                "avatar_url": "https://cdn.example.org/alice.png",
+                "platforms": ["GitHub", "Mastodon", "GitHub"],
+                "status": "confirmed",
+                "confidence": 0.87,
+                "evidence_ids": [evidence_id],
+                "attributes": {"source": "manual"},
+                "notes": "Observed public profile",
+            },
+        )
+        assert first.status_code == 200
+        node = first.json()["node"]
+        assert node["entity_type"] == "profile"
+        assert node["username"] == "alice"
+        assert node["email"] == "alice@example.org"
+        assert node["phone"] == "+15550100"
+        assert node["organization"] == "Example Org"
+        assert node["location"] == "Berlin, DE"
+        assert node["profile_url"] == "https://github.com/alice"
+        assert node["photo_url"] == "https://cdn.example.org/alice.png"
+        assert node["platforms"] == ["GitHub", "Mastodon"]
+        assert node["status"] == "confirmed"
+        assert node["confidence"] == 0.87
+        assert node["evidence_ids"] == [evidence_id]
+        assert node["attributes"] == {"source": "manual"}
+
+        photo = client.post(
+            f"/api/cases/{case_id}/entities",
+            headers=HEADERS,
+            json={
+                "name": "alice-avatar.png",
+                "entity_type": "photo",
+                "photo_url": "https://cdn.example.org/alice.png",
+            },
+        )
+        assert photo.status_code == 200
+        photo_node = photo.json()["node"]
+        assert photo_node["entity_type"] == "photo"
+
+        relationship = client.post(
+            f"/api/cases/{case_id}/relationships",
+            headers=HEADERS,
+            json={
+                "source_id": node["id"],
+                "target_id": photo_node["id"],
+                "kind": "has_photo",
+                "note": "Profile avatar matches photo node",
+                "evidence_ids": [evidence_id],
+                "confidence": 0.8,
+            },
+        )
+        assert relationship.status_code == 200
+        assert relationship.json()["edge"]["kind"] == "has_photo"
+
+        chart = client.get(f"/api/cases/{case_id}/diagram", headers=HEADERS).json()
+        assert chart["summary"]["entities"] == 2
+        assert chart["summary"]["entity_evidence_links"] == 1
+        assert chart["summary"]["entity_types"]["profile"] == 1
+        assert chart["summary"]["entity_types"]["photo"] == 1
+        chart_node = next(item for item in chart["nodes"] if item["id"] == node["id"])
+        assert chart_node["photo_url"] == "https://cdn.example.org/alice.png"
+        assert chart_node["username"] == "alice"
+        assert chart_node["email"] == "alice@example.org"
+        assert chart_node["status"] == "confirmed"
+        assert chart_node["evidence_ids"] == [evidence_id]
+        assert chart_node["evidence"][0]["id"] == evidence_id
+        chart_edge = next(item for item in chart["edges"] if item["kind"] == "has_photo")
+        assert chart_edge["evidence_ids"] == [evidence_id]
+        assert chart_edge["label"] == "has photo"
+
+        markdown = client.get(f"/api/cases/{case_id}/diagram?format=markdown", headers=HEADERS).text
+        assert "## Identities" in markdown
+        assert "username: `alice`" in markdown
+        assert "email: `alice@example.org`" in markdown
+        assert "photo: https://cdn.example.org/alice.png" in markdown
+        assert "status: `confirmed`" in markdown
+        assert evidence_id in markdown
+        assert "`has_photo`" in markdown
+
+        mermaid = client.get(f"/api/cases/{case_id}/diagram?format=mermaid", headers=HEADERS).text
+        assert "flowchart LR" in mermaid
+        assert "classDef profile" in mermaid
+        assert "classDef photo" in mermaid
+        assert "Alice Profile (profile) · alice" in mermaid
+        assert "has photo" in mermaid
+        assert evidence_id in mermaid
+
+        svg = client.get(f"/api/cases/{case_id}/diagram?format=svg", headers=HEADERS)
+        assert svg.status_code == 200
+        assert "<svg" in svg.text
+        assert "Alice Profile" in svg.text
+        assert "alice@example.org" in svg.text
+        assert 'href="https://cdn.example.org/alice.png"' in svg.text
+        assert "<image" in svg.text
+        assert "lc-status-confirmed" in svg.text
+        assert "confirmed" in svg.text
+
+        dossier = client.get(f"/api/cases/{case_id}/dossier", headers=HEADERS).json()
+        assert dossier["target"]["name"] == "Alice Profile"
+        assert dossier["target"]["username"] == "alice"
+        assert dossier["target"]["email"] == "alice@example.org"
+        assert dossier["target"]["photo_url"] == "https://cdn.example.org/alice.png"
+        assert dossier["target"]["status"] == "confirmed"
+        assert dossier["target"]["evidence_ids"] == [evidence_id]
+        dossier_entity = next(item for item in dossier["entities"] if item["id"] == node["id"])
+        assert dossier_entity["photo_url"] == "https://cdn.example.org/alice.png"
+        assert dossier_entity["platforms"] == ["GitHub", "Mastodon"]
+        assert dossier["relationships"][0]["kind"] == "has_photo"
+        dossier_md = client.get(
+            f"/api/cases/{case_id}/dossier?format=markdown", headers=HEADERS
+        ).text
+        assert "## Entities" in dossier_md
+        assert "**Photo:** https://cdn.example.org/alice.png" in dossier_md
+        assert "**Username:** `alice`" in dossier_md
+        assert "username: `alice`" in dossier_md
+        assert "email: `alice@example.org`" in dossier_md
+
+        sdk = ScoutClient(client=client, token="test-token")
+        sdk_identity = sdk.add_entity(
+            case_id,
+            name="Bob Email",
+            entity_type="email",
+            identifiers=["bob@example.org"],
+            email="bob@example.org",
+            username="bob",
+            profile_url="https://example.org/bob",
+            photo_url="https://cdn.example.org/bob.png",
+            platforms=["Mastodon"],
+            status="probable",
+            confidence=0.6,
+            evidence_ids=[evidence_id],
+        )
+        assert sdk_identity["node"]["email"] == "bob@example.org"
+        assert sdk_identity["node"]["photo_url"] == "https://cdn.example.org/bob.png"
+        assert sdk_identity["node"]["evidence_ids"] == [evidence_id]
+        sdk_chart = sdk.get_diagram(case_id)
+        assert any(item["name"] == "Bob Email" for item in sdk_chart["nodes"])
+        assert isinstance(sdk.get_diagram(case_id, format="markdown"), str)
+
+
 def test_link_chart_entities_relationships_diagram_formats_and_sdk(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         created = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD)

@@ -41,6 +41,16 @@ PLANNER_ACTION_SCHEMA: dict[str, Any] = {
         "name": _PERMISSIVE_FIELD,
         "identifiers": _PERMISSIVE_FIELD,
         "attributes": _PERMISSIVE_FIELD,
+        "username": _PERMISSIVE_FIELD,
+        "email": _PERMISSIVE_FIELD,
+        "phone": _PERMISSIVE_FIELD,
+        "organization": _PERMISSIVE_FIELD,
+        "location": _PERMISSIVE_FIELD,
+        "profile_url": _PERMISSIVE_FIELD,
+        "photo_url": _PERMISSIVE_FIELD,
+        "avatar_url": _PERMISSIVE_FIELD,
+        "platforms": _PERMISSIVE_FIELD,
+        "status": _PERMISSIVE_FIELD,
         "notes": _PERMISSIVE_FIELD,
         "source_id": _PERMISSIVE_FIELD,
         "target_id": _PERMISSIVE_FIELD,
@@ -126,14 +136,18 @@ Efficiency and stopping:
   procedural review status. Findings are optional; do not add entities, hypotheses or
   relationships unless needed to answer or the user explicitly asks to build/update the
   relationship graph.
-- The Link chart / relationship graph / detective diagram is derived directly from
-  state.map: entity nodes (kind="entity") are cards and relationship edges are connections.
-  There is no separate diagram object or image. Do not ask the user to paste the diagram or
-  its nodes/edges.
-- To connect entities on the Link chart: create entities with `add_entity` (its observation
-  returns the new entity id), then call `add_relationship` with existing entity node ids
-  from state.map.nodes (or the add_entity observation). Link evidence ids from existing
-  evidence nodes when available. Never invent node ids.
+- The Link chart / identity relationship graph is derived directly from
+  state.map: entity nodes (kind="entity") are identity cards carrying typed fields
+  (name, username, email, phone, organization, location, profile_url, photo_url,
+  platforms, status, confidence, evidence_ids) and relationship edges are verified
+  connections. There is no separate diagram object or image. Do not ask the user
+  to paste the diagram or its nodes/edges.
+- To connect identities on the Link chart: create entities with `add_entity` (its
+  observation returns the new entity id), include observed identity fields and
+  link entity evidence ids when available, then call `add_relationship` with
+  existing entity node ids from state.map.nodes (or the add_entity observation).
+  Link evidence ids from existing evidence nodes when available. Never invent node
+  ids, handles, emails, phone numbers, photo URLs or evidence ids.
 - Output ONE JSON object matching the schema, no prose or markdown.
 
 Allowed actions:
@@ -141,10 +155,15 @@ Allowed actions:
 2. {"action":"propose_finding","claim":"...","evidence_ids":["evi_..."],
     "confidence":"confirmed|probable|unverified|inferred|speculative","rationale":"..."}
 3. {"action":"add_hypothesis","statement":"...","rationale":"..."}
-4. {"action":"add_entity","entity_type":"username|person|organization|domain|email|phone|other",
-    "name":"...","identifiers":["..."],"notes":"..."}
+4. {"action":"add_entity",
+    "entity_type":"person|username|profile|organization|domain|email|phone|url|ip|photo|location|other",
+    "name":"...","identifiers":["..."],"username":"...","email":"...","phone":"...",
+    "organization":"...","location":"...","profile_url":"https://...",
+    "photo_url":"https://...","platforms":["..."],
+    "status":"confirmed|probable|candidate|open|excluded","confidence":0.8,
+    "evidence_ids":["evi_..."],"notes":"..."}
 5. {"action":"add_relationship","source_id":"<entity id>","target_id":"<entity id>",
-    "kind":"owns|operates|controls|uses|works_at|member_of|located_in|contacted_via|communicates_with|related_to|associated_with|alias_of|founded|led_by|same_as",
+    "kind":"owns|operates|controls|uses|works_at|member_of|located_in|contacted_via|communicates_with|related_to|associated_with|alias_of|founded|led_by|same_as|has_account|has_profile|has_username|has_email|has_phone|has_photo|resides_at|registered_with",
     "note":"...","evidence_ids":["evi_..."],"confidence":0.8}
 6. {"action":"propose_same_as","source_id":"<entity id>","target_id":"<entity id>",
     "rationale":"..."}

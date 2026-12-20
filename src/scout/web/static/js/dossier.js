@@ -65,6 +65,91 @@ function dossierInitials(value) {
   return text.slice(0, 2).toUpperCase();
 }
 
+function dossierPhotoUrl(item) {
+  return safeUrl(item?.photo_url || item?.avatar_url || "");
+}
+
+function dossierHeroAvatarMarkup(name, item) {
+  const photo = dossierPhotoUrl(item);
+  return `
+    <div class="dossier-avatar ${photo ? "has-photo" : ""}" aria-hidden="true">
+      <span>${esc(dossierInitials(name))}</span>
+      ${photo ? `<img data-identity-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+    </div>
+  `;
+}
+
+function dossierIdentityAvatarMarkup(name, item, extraClass = "") {
+  const photo = dossierPhotoUrl(item);
+  return `
+    <div class="identity-avatar ${esc(extraClass)}" aria-hidden="true">
+      <span class="identity-avatar-initials">${esc(dossierInitials(name))}</span>
+      ${photo ? `<img data-identity-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+    </div>
+  `;
+}
+
+function dossierIdentityFields(item) {
+  const pairs = [];
+  const add = (label, value, url = false) => {
+    const text = String(value ?? "").trim();
+    if (text) pairs.push({ label, value: text, url });
+  };
+  if (item?.username) {
+    const handle = String(item.username).trim();
+    add("Username", handle.startsWith("@") ? handle : `@${handle}`);
+  }
+  add("Email", item?.email);
+  add("Phone", item?.phone);
+  add("Organization", item?.organization);
+  add("Location", item?.location);
+  const platforms = Array.isArray(item?.platforms) ? item.platforms.filter(Boolean) : [];
+  if (platforms.length) add("Platforms", platforms.join(" · "));
+  const profileUrl = safeUrl(item?.profile_url);
+  if (profileUrl) add("Profile URL", profileUrl, true);
+  return pairs;
+}
+
+function dossierIdentityStatusPills(item) {
+  const bits = [];
+  const status = String(item?.status || "").toLowerCase();
+  if (status) {
+    bits.push(`<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>`);
+  }
+  if (item?.confidence !== null && item?.confidence !== undefined) {
+    bits.push(`<span class="pill">confidence ${esc(item.confidence)}</span>`);
+  }
+  return bits.join("");
+}
+
+function dossierIdentityEvidenceChips(item) {
+  const evidenceIds = Array.isArray(item?.evidence_ids)
+    ? item.evidence_ids.filter(Boolean)
+    : dossierIdentifierList(item?.evidence_ids);
+  if (!evidenceIds.length) return "";
+  return `
+    <div class="row wrap gap-sm entity-evidence-row">
+      <span class="eyebrow">EVIDENCE</span>
+      ${evidenceIds.map((evidenceId) => `<button type="button" class="chip-link" data-open-evidence="${esc(evidenceId)}">${esc(evidenceId)}</button>`).join("")}
+    </div>
+  `;
+}
+
+function dossierIdentityFieldRows(item) {
+  const pairs = dossierIdentityFields(item);
+  if (!pairs.length) return "";
+  return `
+    <div class="entity-identity-fields">
+      ${pairs.map((pair) => `
+        <div class="entity-identity-field">
+          <span class="lbl">${esc(pair.label)}</span>
+          <span class="val">${pair.url ? externalAnchor(pair.value, pair.value, "identity-fact-link") : esc(pair.value)}</span>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
 function dossierEmptyMarkup() {
   return `
     <div class="dossier-empty">
@@ -167,6 +252,7 @@ function renderDossier() {
   const sources = Array.isArray(dossier.sources) ? dossier.sources : [];
   const gaps = Array.isArray(dossier.gaps) ? dossier.gaps : [];
   const identities = Array.isArray(dossier.identities) ? dossier.identities : [];
+  const relationships = Array.isArray(dossier.relationships) ? dossier.relationships : [];
   const navigation = dossier.navigation && typeof dossier.navigation === "object" ? dossier.navigation : {};
   const openQuestions = Array.isArray(navigation.open_questions) ? navigation.open_questions : [];
   const hypotheses = Array.isArray(navigation.hypotheses) ? navigation.hypotheses : [];
@@ -175,7 +261,7 @@ function renderDossier() {
     .some((key) => Number(summary[key] || 0) > 0);
   const hasAny = Boolean(target) || summaryHasData || entities.length || profiles.length || queries.length
     || confirmed.length || needsReview.length || rejected.length || timeline.length || sources.length
-    || gaps.length || identities.length || openQuestions.length || hypotheses.length || contradictions.length;
+    || gaps.length || identities.length || relationships.length || openQuestions.length || hypotheses.length || contradictions.length;
   if (generated) {
     generated.textContent = dossier.generated_at ? `Generated ${fmtTime(dossier.generated_at)}` : "";
   }
@@ -192,6 +278,9 @@ function renderDossier() {
   const notes = target?.notes || "";
   const caseId = caseInfo.id || dossier.case_id || state.activeCaseId || "";
   const domainCount = new Set(sources.map((item) => item?.domain).filter(Boolean)).size;
+  const heroTargetRows = dossierIdentityFieldRows(target);
+  const heroTargetPills = dossierIdentityStatusPills(target);
+  const heroTargetEvidence = dossierIdentityEvidenceChips(target);
 
   const statChip = (label, value, tone = "") => `
     <div class="dossier-stat ${esc(tone)}">
@@ -204,14 +293,17 @@ function renderDossier() {
     <div class="dossier-hero">
       <div class="dossier-hero-top">
         <div class="dossier-hero-main">
-          <div class="dossier-avatar" aria-hidden="true">${esc(dossierInitials(targetName))}</div>
+          ${dossierHeroAvatarMarkup(targetName, target)}
           <div class="dossier-identity">
             <div class="eyebrow accent">${esc(caseId)}</div>
             <h3 class="dossier-target-name">${esc(targetName)}</h3>
             <div class="row wrap gap-sm dossier-target-meta">
               <span class="pill">${esc(targetType)}</span>
+              ${heroTargetPills}
               ${identifiers.map((item) => `<span class="pill dossier-identifier">${esc(item)}</span>`).join("")}
             </div>
+            ${heroTargetRows}
+            ${heroTargetEvidence}
             ${aliases.length ? `<div class="dossier-alias-line"><span class="eyebrow">ALIASES</span> ${aliases.map((item) => `<span class="pill">${esc(item)}</span>`).join(" ")}</div>` : ""}
             ${notes ? `<p class="dossier-notes">${esc(notes)}</p>` : ""}
           </div>
@@ -310,14 +402,25 @@ function renderDossier() {
       ${entities.map((entity) => {
         const entIdentifiers = dossierIdentifierList(entity?.identifiers);
         const attrEntries = dossierAttrEntries(entity?.attributes);
+        const identityRows = dossierIdentityFieldRows(entity);
+        const statusPills = dossierIdentityStatusPills(entity);
+        const evidenceChips = dossierIdentityEvidenceChips(entity);
         return `
-          <article class="entity-card">
-            <div class="row wrap gap-sm">
-              <span class="pill">${esc(entity?.entity_type || "entity")}</span>
-              ${entity?.id ? `<span class="mono muted small">${esc(entity.id)}</span>` : ""}
+          <article class="entity-card entity-identity-card">
+            <div class="entity-card-head">
+              ${dossierIdentityAvatarMarkup(entity?.name, entity, "identity-avatar-md")}
+              <div class="entity-card-title-wrap">
+                <div class="row wrap gap-sm">
+                  <span class="pill">${esc(entity?.entity_type || "entity")}</span>
+                  ${statusPills}
+                  ${entity?.id ? `<span class="mono muted small">${esc(entity.id)}</span>` : ""}
+                </div>
+                <div class="entity-name">${esc(entity?.name || "Unnamed entity")}</div>
+              </div>
             </div>
-            <div class="entity-name">${esc(entity?.name || "Unnamed entity")}</div>
+            ${identityRows}
             ${entIdentifiers.length ? `<div class="row wrap gap-sm">${entIdentifiers.map((item) => `<span class="pill">${esc(item)}</span>`).join("")}</div>` : ""}
+            ${evidenceChips}
             ${attrEntries.length ? `
               <div class="entity-attrs">
                 ${attrEntries.map(([key, value]) => `
@@ -329,6 +432,33 @@ function renderDossier() {
             <div class="entity-meta mono muted small">
               ${entity?.created_by ? `by ${esc(entity.created_by)} · ` : ""}${esc(fmtTime(entity?.created_at))}
             </div>
+          </article>
+        `;
+      }).join("")}
+    </div>
+  `;
+
+  const relationshipsBody = `
+    <div class="dossier-card-grid identity-rel-grid">
+      ${relationships.map((edge) => {
+        const evidenceIds = Array.isArray(edge?.evidence_ids) ? edge.evidence_ids.filter(Boolean) : [];
+        const status = String(edge?.status || "").toLowerCase();
+        return `
+          <article class="identity-dossier-rel">
+            <div class="row wrap gap-sm identity-rel-head">
+              <span class="identity-rel-endpoints">${esc(edge?.source_name || edge?.source_id || "?")} <span class="accent">→</span> ${esc(edge?.target_name || edge?.target_id || "?")}</span>
+              <span class="pill">${esc(edge?.label || String(edge?.kind || "related").replace(/_/g, " "))}</span>
+              ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+              ${edge?.confidence !== null && edge?.confidence !== undefined ? `<span class="pill">confidence ${esc(edge.confidence)}</span>` : ""}
+            </div>
+            ${edge?.note ? `<p class="muted small">${esc(edge.note)}</p>` : ""}
+            ${evidenceIds.length ? `
+              <div class="row wrap gap-sm entity-evidence-row">
+                <span class="eyebrow">EVIDENCE</span>
+                ${evidenceIds.map((evidenceId) => `<button type="button" class="chip-link" data-open-evidence="${esc(evidenceId)}">${esc(evidenceId)}</button>`).join("")}
+              </div>
+            ` : ""}
+            ${edge?.id ? `<div class="mono muted small">${esc(edge.id)}</div>` : ""}
           </article>
         `;
       }).join("")}
@@ -505,7 +635,8 @@ function renderDossier() {
       ${hero}
       ${dossierSection("profiles", "ACCOUNTS & PROFILES", "Accounts & profiles / web hits", profiles.length, profilesBody, "No public profiles or web hits recorded yet. Run an investigation to discover accounts linked to this subject.")}
       ${dossierSection("findings", "EVIDENCE-BACKED CLAIMS", "Findings", findingsCount, findingsBody, "No findings yet. Scout links each claim to retained evidence and queues uncertain findings for review.")}
-      ${dossierSection("entities", "LINKED ENTITIES", "Linked entities", entities.length, entitiesBody, "No linked entities yet. Entities appear as tools resolve people, handles, domains and organizations.")}
+      ${dossierSection("entities", "LINKED IDENTITIES", "Linked identities", entities.length, entitiesBody, "No linked identities yet. Add identities in the Link chart as tools resolve people, handles, emails, domains and organizations.")}
+      ${dossierSection("relationships", "IDENTITY RELATIONSHIPS", "Relationships", relationships.length, relationshipsBody, "No identity relationships recorded yet. Connect identities with typed, evidence-linked relationships in the Link chart.")}
       ${dossierSection("queries", "SEARCH TRAIL", "Search trail / queries", queries.length, queriesBody, "No queries recorded yet. Each planner search and tool call will appear here with its arguments.")}
       ${dossierSection("sources", "RETAINED SOURCES", "Sources", sources.length, sourcesBody, "No retained sources yet. Fetched pages are content-addressed and stored locally as evidence.")}
       ${dossierSection("timeline", "CHRONOLOGICAL ACTIVITY", "Timeline", timeline.length, timelineBody, "No timeline events yet. Queries, sources, findings and decisions will populate this timeline.")}
@@ -516,6 +647,11 @@ function renderDossier() {
 }
 
 function bindDossierEvents(container) {
+  container.querySelectorAll("img[data-identity-photo]").forEach((image) => {
+    if (image.dataset.fallbackBound === "1") return;
+    image.dataset.fallbackBound = "1";
+    image.addEventListener("error", () => image.remove());
+  });
   container.querySelectorAll("[data-open-evidence]").forEach((link) => {
     link.addEventListener("click", (event) => {
       event.preventDefault();

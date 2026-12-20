@@ -206,20 +206,40 @@
                 <section id="tab-diagram" class="tab-panel card hidden">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow accent">DETECTIVE LINK CHART</div>
-                      <h2>Relationship graph</h2>
-                      <p class="hint">Build an evidence-linked relationship graph: add entities, connect them with typed relationships, inspect evidence, and export SVG / Mermaid / AI-ready Markdown.</p>
+                      <div class="eyebrow accent">IDENTITY LINK CHART</div>
+                      <h2>Identity graph</h2>
+                      <p class="hint">Map identities (name, username, email, phone, photo, profile, organization, location) and their evidence-linked relationships. Filter, drag, zoom, inspect evidence, and export SVG / Mermaid / JSON / Markdown.</p>
                     </div>
                     <div class="row wrap gap-sm diagram-toolbar">
-                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">+ Entity</button>
+                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">+ Identity</button>
                       <button class="btn btn-primary btn-sm" id="diagram-add-relationship-btn" type="button">+ Relationship</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-copy-ai-btn" type="button">Copy AI brief</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-download-svg-btn" type="button">SVG</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-download-mermaid-btn" type="button">Mermaid</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-markdown-btn" type="button">Markdown</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-download-json-btn" type="button">JSON</button>
                     </div>
                   </div>
-                  <div id="diagram-stats" class="muted small"></div>
+                  <div class="identity-toolbar" id="diagram-controls" role="search" aria-label="Filter and navigate the identity graph">
+                    <label class="identity-search-wrap" for="diagram-search-input">
+                      <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
+                      <input id="diagram-search-input" type="search" placeholder="Search identities, handles, emails, domains…" autocomplete="off">
+                    </label>
+                    <select id="diagram-type-filter" aria-label="Filter by identity type"></select>
+                    <select id="diagram-status-filter" aria-label="Filter by identity status"></select>
+                    <div class="identity-toolbar-spacer"></div>
+                    <div class="identity-zoom-group" role="group" aria-label="Zoom controls">
+                      <button class="icon-btn identity-tool-btn" id="diagram-zoom-out-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+                      <span id="diagram-zoom-label" class="mono small">100%</span>
+                      <button class="icon-btn identity-tool-btn" id="diagram-zoom-in-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="diagram-fit-btn" type="button" title="Fit graph to width">Fit</button>
+                    <button class="btn btn-ghost btn-sm" id="diagram-layout-btn" type="button" title="Reset saved card positions">Auto layout</button>
+                  </div>
+                  <div class="row wrap identity-meta-row">
+                    <div id="diagram-stats" class="muted small"></div>
+                    <div id="diagram-legend" class="identity-legend"></div>
+                  </div>
                   <div id="diagram-body"></div>
                 </section>
 

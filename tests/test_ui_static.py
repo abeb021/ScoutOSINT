@@ -39,6 +39,15 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="tab-diagram"' in text
         assert 'id="diagram-body"' in text
         assert 'id="diagram-add-entity-btn"' in text
+        assert 'id="diagram-controls"' in text
+        assert 'id="diagram-search-input"' in text
+        assert 'id="diagram-type-filter"' in text
+        assert 'id="diagram-status-filter"' in text
+        assert 'id="diagram-fit-btn"' in text
+        assert 'id="diagram-layout-btn"' in text
+        assert 'id="diagram-zoom-label"' in text
+        assert 'id="diagram-download-markdown-btn"' in text
+        assert 'id="diagram-legend"' in text
         assert 'id="dossier-copy-ai-btn"' in text
         assert "/static/js/diagram.js" in text
         assert text.index("/static/js/diagram.js") < text.index("/static/js/app.js")
@@ -67,6 +76,32 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         for asset in assets:
             response = client.get(asset)
             assert response.status_code == 200, asset
+
+        assert client.get("/static/css/identity.css").status_code == 200
+        assert "css/identity.css" in client.get("/static/styles.css").text
+
+        diagram_js = client.get("/static/js/diagram.js").text
+        for marker in (
+            "DIAGRAM_ENTITY_TYPES",
+            "photo_url",
+            "renderDiagramInspector",
+            "applyDiagramFilters",
+            "applyDiagramZoom",
+            "bindIdentityPhotoFallbacks",
+            "diagram-download-markdown-btn",
+        ):
+            assert marker in diagram_js
+        map_js = client.get("/static/js/map.js").text
+        for marker in ("openMapEntityModal", "mapEntityPairs", "mapEntityPhoto", "g-node-entity"):
+            assert marker in map_js
+        dossier_js = client.get("/static/js/dossier.js").text
+        for marker in (
+            "dossierIdentityFieldRows",
+            "dossierPhotoUrl",
+            "dossierIdentityStatusPills",
+            "relationshipsBody",
+        ):
+            assert marker in dossier_js
 
         # Product-facing UI must not advertise demo/fixture/synthetic content.
         static_text = "\n".join(client.get(asset).text for asset in assets) + text

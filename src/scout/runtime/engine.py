@@ -1101,10 +1101,58 @@ class RunEngine:
             if isinstance(raw_identifiers, list)
             else []
         )
+        raw_platforms = action.get("platforms")
+        platforms = (
+            [_clip_text(str(item).strip()) for item in raw_platforms if str(item).strip()]
+            if isinstance(raw_platforms, list)
+            else []
+        )
         raw_attributes = action.get("attributes")
         attributes: dict[str, Any] = (
             dict(raw_attributes) if isinstance(raw_attributes, dict) else {}
         )
+
+        def _optional_text(key: str) -> str | None:
+            value = action.get(key)
+            if isinstance(value, str) and value.strip():
+                return _clip_text(value.strip())
+            return None
+
+        evidence_ids: list[str] = []
+        raw_evidence_ids = action.get("evidence_ids")
+        if isinstance(raw_evidence_ids, list):
+            research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
+            nodes_by_id = {node.id: node for node in research_map.nodes}
+            for item in raw_evidence_ids:
+                value = str(item).strip()
+                if not value or value in evidence_ids:
+                    continue
+                target = nodes_by_id.get(value)
+                if not isinstance(target, EvidenceNode):
+                    observations.append(
+                        {
+                            "tool_id": "internal.add_entity",
+                            "tool_name": "add_entity",
+                            "evidence_id": None,
+                            "result_text": (
+                                f"Unknown evidence node id {value!r} on entity. "
+                                "Use evidence node ids present in state.map.nodes."
+                            ),
+                            "status": "error",
+                        }
+                    )
+                    return
+                evidence_ids.append(value)
+        raw_status = action.get("status")
+        status_value = (
+            str(raw_status).strip().lower()
+            if isinstance(raw_status, str) and raw_status.strip()
+            else None
+        )
+        photo_value = action.get("photo_url")
+        if not isinstance(photo_value, str) or not photo_value.strip():
+            photo_value = action.get("avatar_url")
+        confidence_value = action.get("confidence")
         try:
             entity = EntityNode(
                 id=new_id("ent"),
@@ -1115,7 +1163,18 @@ class RunEngine:
                 name=name,
                 identifiers=identifiers,
                 attributes=attributes,
-                notes=str(action.get("notes") or "") or None,
+                notes=_optional_text("notes"),
+                username=_optional_text("username"),
+                email=_optional_text("email"),
+                phone=_optional_text("phone"),
+                organization=_optional_text("organization"),
+                location=_optional_text("location"),
+                profile_url=_optional_text("profile_url"),
+                photo_url=photo_value if isinstance(photo_value, str) else None,
+                platforms=platforms,
+                status=status_value,
+                confidence=confidence_value,
+                evidence_ids=evidence_ids,
             )
         except Exception as exc:
             observations.append(

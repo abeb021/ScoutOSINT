@@ -13,7 +13,10 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         id="scout",
         command=sys.executable,
         args=["-m", "scout.mcp_server.server"],
-        env={"SCOUT_DATA_DIR": str(tmp_path / "data")},
+        env={
+            "SCOUT_DATA_DIR": str(tmp_path / "data"),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        },
     )
     with MCPGateway([config], timeout=20) as gateway:
         tools = {manifest.name for manifest in gateway.list_manifests()}
@@ -103,11 +106,72 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         )
         assert isinstance(relation.parsed_json, dict)
         assert relation.parsed_json["edge"]["kind"] == "uses"
+        evidence = gateway.call_tool("scout.scout_list_evidence", {"case_id": case_id})
+        assert isinstance(evidence.parsed_json, dict)
+        evidence_id = evidence.parsed_json["evidence"][0]["id"]
+        identity = gateway.call_tool(
+            "scout.scout_add_entity",
+            {
+                "case_id": case_id,
+                "name": "Alice GitHub",
+                "entity_type": "profile",
+                "username": "alice",
+                "email": "alice@example.org",
+                "profile_url": "https://github.com/alice",
+                "photo_url": "https://cdn.example.org/alice.png",
+                "platforms": ["GitHub", "Mastodon"],
+                "status": "confirmed",
+                "confidence": 0.9,
+                "evidence_ids": [evidence_id],
+                "attributes": {"source": "manual"},
+            },
+        )
+        assert isinstance(identity.parsed_json, dict)
+        identity_node = identity.parsed_json["node"]
+        assert identity_node["entity_type"] == "profile"
+        assert identity_node["username"] == "alice"
+        assert identity_node["email"] == "alice@example.org"
+        assert identity_node["photo_url"] == "https://cdn.example.org/alice.png"
+        assert identity_node["platforms"] == ["GitHub", "Mastodon"]
+        assert identity_node["status"] == "confirmed"
+        assert identity_node["confidence"] == 0.9
+        assert identity_node["evidence_ids"] == [evidence_id]
+        assert identity_node["attributes"] == {"source": "manual"}
+        identity_rel = gateway.call_tool(
+            "scout.scout_add_relationship",
+            {
+                "case_id": case_id,
+                "source_id": identity_node["id"],
+                "target_id": entity_b.parsed_json["node"]["id"],
+                "kind": "has_account",
+                "evidence_ids": [evidence_id],
+                "confidence": 0.75,
+            },
+        )
+        assert isinstance(identity_rel.parsed_json, dict)
+        assert identity_rel.parsed_json["edge"]["kind"] == "has_account"
         diagram = gateway.call_tool(
             "scout.scout_get_diagram", {"case_id": case_id, "format": "mermaid"}
         )
         assert isinstance(diagram.parsed_json, dict)
         assert "flowchart LR" in diagram.parsed_json["content"]
+        chart = gateway.call_tool("scout.scout_get_diagram", {"case_id": case_id})
+        assert isinstance(chart.parsed_json, dict)
+        diagram_node = next(
+            node
+            for node in chart.parsed_json["diagram"]["nodes"]
+            if node["id"] == identity_node["id"]
+        )
+        assert diagram_node["photo_url"] == "https://cdn.example.org/alice.png"
+        assert diagram_node["username"] == "alice"
+        assert diagram_node["evidence"][0]["id"] == evidence_id
+        chart_svg = gateway.call_tool(
+            "scout.scout_get_diagram", {"case_id": case_id, "format": "svg"}
+        )
+        assert isinstance(chart_svg.parsed_json, dict)
+        assert "<svg" in chart_svg.parsed_json["content"]
+        assert "Alice GitHub" in chart_svg.parsed_json["content"]
+        assert "https://cdn.example.org/alice.png" in chart_svg.parsed_json["content"]
 
         with pytest.raises(ToolGatewayError, match="case_missing"):
             gateway.call_tool("scout.scout_get_case", {"case_id": "case_missing"})

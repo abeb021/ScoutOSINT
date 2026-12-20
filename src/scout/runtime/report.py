@@ -96,6 +96,18 @@ class ReportBuilder:
                 "name": n.name,
                 "entity_type": n.entity_type.value,
                 "identifiers": n.identifiers,
+                "username": n.username,
+                "email": n.email,
+                "phone": n.phone,
+                "organization": n.organization,
+                "location": n.location,
+                "profile_url": n.profile_url,
+                "photo_url": n.photo_url,
+                "platforms": list(n.platforms),
+                "status": n.status.value if n.status is not None else None,
+                "confidence": n.confidence,
+                "evidence_ids": list(n.evidence_ids),
+                "notes": n.notes,
             }
             for n in research_map.nodes
             if isinstance(n, EntityNode)
@@ -399,6 +411,51 @@ class ReportBuilder:
             for item in report["contradictions"]:
                 lines.append(f"- {item['description']}")
             lines.append("")
+        if report.get("entities"):
+            lines += ["## Entities and identities", ""]
+            for entity in report["entities"]:
+                line = (
+                    f"- **{entity.get('name', '')}** — `{entity.get('entity_type', 'other')}` "
+                    f"— id `{entity.get('id', '')}`"
+                )
+                identifiers = [
+                    str(item) for item in entity.get("identifiers") or [] if str(item).strip()
+                ]
+                if identifiers:
+                    line += " — identifiers: " + ", ".join(f"`{item}`" for item in identifiers)
+                fields = [
+                    f"{key}: `{entity[key]}`"
+                    for key in (
+                        "username",
+                        "email",
+                        "phone",
+                        "organization",
+                        "location",
+                        "profile_url",
+                        "photo_url",
+                        "status",
+                    )
+                    if entity.get(key)
+                ]
+                if entity.get("confidence") is not None:
+                    fields.append(f"confidence: {entity['confidence']}")
+                platforms = [
+                    str(item) for item in entity.get("platforms") or [] if str(item).strip()
+                ]
+                if platforms:
+                    fields.append("platforms: " + ", ".join(f"`{item}`" for item in platforms))
+                evidence_ids = [
+                    str(item) for item in entity.get("evidence_ids") or [] if str(item).strip()
+                ]
+                if evidence_ids:
+                    fields.append("evidence: " + ", ".join(f"`{item}`" for item in evidence_ids))
+                if fields:
+                    line += " — " + "; ".join(fields)
+                if entity.get("notes"):
+                    line += f" — notes: {entity['notes']}"
+                lines.append(line)
+            lines.append("")
+
         if report.get("relationships"):
             lines += ["## Relationships", ""]
             for edge in report["relationships"]:

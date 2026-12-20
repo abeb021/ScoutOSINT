@@ -296,14 +296,44 @@ class ScoutClient:
         entity_type: str = "other",
         identifiers: list[str] | None = None,
         notes: str | None = None,
+        attributes: dict[str, Any] | None = None,
+        username: str | None = None,
+        email: str | None = None,
+        phone: str | None = None,
+        organization: str | None = None,
+        location: str | None = None,
+        profile_url: str | None = None,
+        photo_url: str | None = None,
+        avatar_url: str | None = None,
+        platforms: list[str] | None = None,
+        status: str | None = None,
+        confidence: float | None = None,
+        evidence_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "name": name,
             "entity_type": entity_type,
             "identifiers": identifiers or [],
         }
-        if notes is not None:
-            body["notes"] = notes
+        optional_fields: dict[str, Any] = {
+            "notes": notes,
+            "attributes": attributes,
+            "username": username,
+            "email": email,
+            "phone": phone,
+            "organization": organization,
+            "location": location,
+            "profile_url": profile_url,
+            "photo_url": photo_url,
+            "avatar_url": avatar_url,
+            "platforms": platforms,
+            "status": status,
+            "confidence": confidence,
+            "evidence_ids": evidence_ids,
+        }
+        for key, value in optional_fields.items():
+            if value is not None:
+                body[key] = value
         return cast(
             dict[str, Any],
             self._request("POST", f"/api/cases/{case_id}/entities", json_body=body),
