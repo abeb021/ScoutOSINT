@@ -341,6 +341,8 @@ async function selectCase(caseId) {
   state.dossierLoading = false;
   state.chatEvents = [];
   state.chatSignature = "";
+  state._chatSeenKeys = null;
+  state._chatSeenCaseId = null;
   state.activeTab = "dossier";
   resetArtifactVisibility();
   renderCaseList();
@@ -485,20 +487,24 @@ function switchTab(tab) {
 }
 
 let modalLastFocused = null;
+let modalCloseTimer = null;
 
 function openModal(eyebrow, title, html) {
   const active = document.activeElement;
   if (active && active instanceof HTMLElement && !document.getElementById("modal-overlay").contains(active)) {
     modalLastFocused = active;
   }
+  clearTimeout(modalCloseTimer);
+  modalCloseTimer = null;
+  const overlay = document.getElementById("modal-overlay");
+  overlay.classList.remove("hidden", "is-closing");
   document.getElementById("modal").classList.remove("modal-wide");
   document.getElementById("modal-eyebrow").textContent = eyebrow;
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-content").innerHTML = html;
-  document.getElementById("modal-overlay").classList.remove("hidden");
   window.requestAnimationFrame(() => {
     const modal = document.getElementById("modal");
-    if (!modal || document.getElementById("modal-overlay").classList.contains("hidden")) return;
+    if (!modal || overlay.classList.contains("hidden")) return;
     const first = modal.querySelector(
       "input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href]"
     );
@@ -508,15 +514,34 @@ function openModal(eyebrow, title, html) {
 
 function closeModal() {
   const overlay = document.getElementById("modal-overlay");
-  overlay.classList.add("hidden");
-  document.getElementById("modal-content").innerHTML = "";
-  const modal = document.getElementById("modal");
-  if (modal) modal.classList.remove("modal-wide");
+  if (!overlay) return;
+  if (overlay.classList.contains("is-closing")) return;
+  clearTimeout(modalCloseTimer);
+  modalCloseTimer = null;
   state.modalMode = null;
-  if (modalLastFocused && modalLastFocused.isConnected) {
-    modalLastFocused.focus();
+
+  const restoreFocus = () => {
+    if (modalLastFocused && modalLastFocused.isConnected) {
+      modalLastFocused.focus();
+    }
+    modalLastFocused = null;
+  };
+  const finish = () => {
+    overlay.classList.add("hidden");
+    overlay.classList.remove("is-closing");
+    const content = document.getElementById("modal-content");
+    if (content) content.innerHTML = "";
+    const modal = document.getElementById("modal");
+    if (modal) modal.classList.remove("modal-wide");
+    restoreFocus();
+  };
+
+  if (overlay.classList.contains("hidden") || prefersReducedMotion()) {
+    finish();
+    return;
   }
-  modalLastFocused = null;
+  overlay.classList.add("is-closing");
+  modalCloseTimer = setTimeout(finish, 170);
 }
 
 function openNewCaseModal() {

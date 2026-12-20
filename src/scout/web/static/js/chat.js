@@ -229,7 +229,7 @@ function chatQueuedBubble(entry) {
   if (!text) return "";
   const id = String(entry.id || "");
   return `
-    <div class="chat-msg user chat-queued-msg" data-queued-id="${esc(id)}">
+    <div class="chat-msg user chat-queued-msg" data-queued-id="${esc(id)}" data-chat-key="queued:${esc(id)}">
       <div class="chat-msg-stack">
         <div class="chat-bubble user-bubble queued-bubble"><span class="chat-message-tag">Queued</span>${esc(text)}</div>
         <div class="chat-msg-meta">
@@ -633,7 +633,7 @@ function renderRunActivity(run, runEvents, status) {
     ? items.map(renderActivityItem).join("")
     : `<div class="activity-wait">Thinking…</div>`;
   return `
-    <div class="chat-activity-wrap">
+    <div class="chat-activity-wrap" data-chat-key="activity:${esc(key)}">
       <details class="chat-activity" data-activity-key="${esc(key)}" ${isOpen ? "open" : ""}>
         <summary>
           ${spinner}
@@ -665,13 +665,48 @@ function chatAssistantRun(run, runEvents) {
   if (!body) return "";
   const providerSource = typeof providerLabelForRun === "function" ? providerLabelForRun(run) : "";
   return `
-    <div class="chat-msg assistant">
+    <div class="chat-msg assistant" data-chat-key="assistant:${esc(run.id || "run")}">
       <div class="chat-msg-stack">
         <div class="chat-bubble assistant-bubble">${body}</div>
         ${providerSource ? `<div class="chat-msg-meta" title="LLM provider and model used for this response">${esc(providerSource)}</div>` : ""}
       </div>
     </div>
   `;
+}
+
+function chatChildKey(node) {
+  if (node.dataset && node.dataset.chatKey) return node.dataset.chatKey;
+  const queued = node.querySelector("[data-queued-id]");
+  if (queued) return `queued:${queued.dataset.queuedId}`;
+  const approval = node.querySelector("[data-chat-approve]");
+  if (approval) return `approval:${approval.dataset.chatApprove}`;
+  const activity = node.querySelector(".chat-activity");
+  if (activity && activity.dataset.activityKey) return `activity:${activity.dataset.activityKey}`;
+  const role = node.classList.contains("user") ? "user" : (node.classList.contains("assistant") ? "assistant" : "node");
+  return `${role}:${(node.textContent || "").trim()}`;
+}
+
+function markNewChatChildren(thread, caseId) {
+  const sameCase = state._chatSeenCaseId === caseId && state._chatSeenKeys instanceof Set;
+  const seen = sameCase ? state._chatSeenKeys : new Set();
+  const nextSeen = new Set();
+  const counts = new Map();
+  const reduce = typeof prefersReducedMotion === "function" && prefersReducedMotion();
+  let newIndex = 0;
+  Array.from(thread.children).forEach((child) => {
+    const base = chatChildKey(child);
+    const count = (counts.get(base) || 0) + 1;
+    counts.set(base, count);
+    const key = `${base}#${count}`;
+    nextSeen.add(key);
+    if (!seen.has(key) && !reduce) {
+      child.classList.add("scout-enter");
+      child.style.setProperty("--scout-enter-index", String(Math.min(newIndex, 5)));
+      newIndex += 1;
+    }
+  });
+  state._chatSeenCaseId = caseId;
+  state._chatSeenKeys = nextSeen;
 }
 
 function renderChat(options = {}) {
@@ -796,7 +831,7 @@ function renderChat(options = {}) {
   for (const item of pendingApprovals) {
     const toolName = item.tool_name || item.tool_id || "tool";
     parts.push(`
-      <div class="chat-approval-wrap">
+      <div class="chat-approval-wrap" data-chat-key="approval:${esc(item.id)}">
         <div class="chat-approval">
           <div class="chat-approval-head">
             <span class="chat-approval-title">Approve ${esc(toolName)}?</span>
@@ -811,6 +846,7 @@ function renderChat(options = {}) {
   }
 
   thread.innerHTML = parts.join("");
+  markNewChatChildren(thread, state.activeCaseId);
   bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
   updateArtifactVisibility();
@@ -928,6 +964,8 @@ function resetToNewChat() {
   state.identityCandidates = [];
   state.chatEvents = [];
   state.chatSignature = "";
+  state._chatSeenKeys = null;
+  state._chatSeenCaseId = null;
   state.activeTab = "dossier";
   resetArtifactVisibility();
   updateArtifactVisibility();

@@ -1,0 +1,668 @@
+/* Scout motion & interaction polish — restrained graphite workspace.
+   Uses the motion tokens in tokens.css; every effect degrades under reduced motion. */
+
+@keyframes scout-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes scout-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-enter-msg {
+  from { opacity: 0; transform: translateY(9px) scale(0.994); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-enter-user {
+  from { opacity: 0; transform: translateX(12px) translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-artifacts-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes scout-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes scout-modal-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.975); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-modal-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(8px) scale(0.985); }
+}
+
+@keyframes scout-menu-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-toast-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-toast-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(0.985); }
+}
+
+@keyframes scout-swap-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Surfaces ---------------------------------------------------------------- */
+.workspace {
+  background:
+    radial-gradient(900px 420px at 82% -10%, rgba(242, 163, 92, 0.055), transparent 62%),
+    radial-gradient(720px 360px at 8% 112%, rgba(134, 177, 244, 0.028), transparent 64%),
+    var(--bg);
+}
+
+.brand-mark {
+  transition:
+    transform var(--motion-medium) var(--ease-decelerate),
+    box-shadow var(--motion-medium) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+.sidebar-brand:hover .brand-mark {
+  transform: translateY(-1px) rotate(-4deg);
+  color: var(--accent-hover);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input,
+select,
+textarea {
+  caret-color: var(--accent);
+}
+
+/* Sidebar drawer/collapse ------------------------------------------------- */
+.case-search-wrap input {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-medium) var(--ease-standard);
+}
+
+.case-item {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    transform var(--motion-instant) var(--ease-standard);
+}
+.case-item::before {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.case-item:hover { transform: translateX(1px); }
+.case-item:active { transform: scale(0.99); }
+.case-item.active {
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.case-item.active::before {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  color: var(--accent);
+}
+
+@media (min-width: 1101px) {
+  .app-shell {
+    transition: grid-template-columns var(--motion-slow) var(--ease-decelerate);
+  }
+  body.is-resizing .app-shell { transition: none; }
+
+  .app-shell .sidebar {
+    transition:
+      opacity var(--motion-fast) var(--ease-standard),
+      transform var(--motion-slow) var(--ease-decelerate),
+      visibility 0s linear 0s;
+  }
+  .app-shell.sidebar-hidden {
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+  .app-shell.sidebar-hidden .sidebar {
+    display: flex;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateX(-12px);
+    pointer-events: none;
+    border-right-color: transparent;
+    transition:
+      opacity var(--motion-fast) var(--ease-standard),
+      transform var(--motion-slow) var(--ease-decelerate),
+      visibility 0s linear var(--motion-slow);
+  }
+  .app-shell.sidebar-hidden .sidebar-resizer { display: none; }
+}
+
+@media (max-width: 1100px) {
+  body .sidebar {
+    transition: transform var(--motion-slow) var(--ease-decelerate);
+    will-change: transform;
+  }
+  body .app-shell.sidebar-open .sidebar {
+    box-shadow: 18px 0 48px rgba(0, 0, 0, 0.45);
+  }
+  body .app-shell.sidebar-open .sidebar-backdrop {
+    animation: scout-fade-in var(--motion-medium) var(--ease-standard) both;
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+  }
+}
+
+/* Resize handles ---------------------------------------------------------- */
+.sidebar-resizer::before,
+.workspace-resizer::before {
+  transition: background var(--motion-fast) var(--ease-standard);
+}
+.sidebar-resizer::after,
+.workspace-resizer::after {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    opacity var(--motion-fast) var(--ease-standard),
+    height var(--motion-medium) var(--ease-decelerate),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+.sidebar-resizer.is-dragging::after,
+.workspace-resizer.is-dragging::after {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+/* Topbar, menus, tabs ----------------------------------------------------- */
+.icon-btn,
+.menu-item,
+.tab,
+.view-btn,
+.provider-pill,
+.artifact-more-btn,
+.chip-link,
+.starter-card,
+.preset-card {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    transform var(--motion-instant) var(--ease-standard);
+}
+
+.icon-btn:hover { transform: translateY(-1px); }
+.icon-btn:active { transform: scale(0.93); }
+
+.topbar-menu > summary { transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), transform var(--motion-instant) var(--ease-standard); }
+.topbar-menu[open] > summary {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.topbar-menu-pop {
+  transform-origin: top right;
+  animation: scout-menu-in var(--motion-fast) var(--ease-decelerate) both;
+}
+.artifact-more-menu:not(.hidden),
+.delivery-menu:not(.hidden) {
+  animation: scout-menu-in var(--motion-fast) var(--ease-decelerate) both;
+  transform-origin: top right;
+}
+.delivery-menu:not(.hidden) { transform-origin: top left; }
+
+.menu-item:hover:not(:disabled) {
+  background: var(--surface-2);
+  transform: translateX(1px);
+}
+.menu-item:active:not(:disabled) { transform: scale(0.985); }
+.menu-item .icon { transition: color var(--motion-fast) var(--ease-standard); }
+.menu-item:hover:not(:disabled) .icon,
+.menu-item.is-open .icon { color: var(--accent); }
+
+.artifact-more-btn:active { transform: scale(0.96); }
+.artifact-more-btn .icon { transition: transform var(--motion-fast) var(--ease-decelerate); }
+.artifact-more-btn[aria-expanded="true"] .icon { transform: rotate(180deg); }
+
+.tab:active,
+.view-btn:active,
+.provider-pill:active,
+.chip-link:active { transform: scale(0.97); }
+.view-btn.active {
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+}
+
+.artifacts-pane .tab { position: relative; }
+.artifacts-pane .tab::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -5px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transform-origin: center;
+  transition:
+    transform var(--motion-medium) var(--ease-decelerate),
+    opacity var(--motion-fast) var(--ease-standard);
+  pointer-events: none;
+}
+.artifacts-pane .tab.active::after {
+  opacity: 0.9;
+  transform: scaleX(1);
+}
+.artifacts-pane .tab.active {
+  background: color-mix(in srgb, var(--surface-2) 88%, var(--accent) 12%);
+}
+
+.tab-panel:not(.hidden) {
+  animation: scout-panel-in var(--motion-medium) var(--ease-decelerate) both;
+}
+
+.artifacts-pane:not(.hidden) {
+  animation: scout-artifacts-in var(--motion-slow) var(--ease-decelerate) both;
+}
+@media (max-width: 1100px) {
+  body .artifacts-pane:not(.hidden) {
+    animation-name: scout-panel-in;
+  }
+}
+
+.replay-panel:not(.hidden) {
+  animation: scout-panel-in var(--motion-medium) var(--ease-decelerate) both;
+}
+
+/* Empty state / case entrance --------------------------------------------- */
+#empty-state:not(.hidden) .chat-hero {
+  animation: scout-rise var(--motion-slow) var(--ease-decelerate) both;
+}
+#case-view:not(.hidden) .chat-pane {
+  animation: scout-fade-in var(--motion-slow) var(--ease-decelerate) both;
+}
+.empty-hero-mark {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent);
+  transition:
+    transform var(--motion-medium) var(--ease-decelerate),
+    box-shadow var(--motion-medium) var(--ease-standard);
+}
+
+/* Buttons & controls ------------------------------------------------------ */
+.btn {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    transform var(--motion-instant) var(--ease-standard);
+}
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn-primary {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.12) inset,
+    0 4px 14px rgba(242, 163, 92, 0.12);
+}
+.btn-primary:hover:not(:disabled) {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.16) inset,
+    0 6px 18px rgba(242, 163, 92, 0.2);
+}
+.chat-send-btn.is-stop { box-shadow: none; }
+.chat-send-btn.is-stop:hover:not(:disabled) {
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+.chat-send-btn {
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    transform var(--motion-instant) var(--ease-standard);
+}
+.chat-send-btn:hover:not(:disabled) { transform: translateY(-1px); }
+.chat-send-btn:active:not(:disabled) { transform: scale(0.92); }
+.chat-send-btn .icon { transition: transform var(--motion-fast) var(--ease-decelerate); }
+.chat-send-btn.is-stop:hover:not(:disabled) .icon { transform: scale(0.92); }
+
+.mode-select,
+.model-select,
+.composer-select,
+.steer-row input,
+.field select,
+.field input,
+.field textarea,
+.mcp-grid select,
+.mcp-grid input,
+.mcp-grid textarea,
+.team-member select,
+.item-card input,
+.item-card select,
+.item-card textarea {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-medium) var(--ease-standard);
+}
+
+/* Composer ---------------------------------------------------------------- */
+.chat-composer,
+.chat-new-composer {
+  transition:
+    border-color var(--motion-medium) var(--ease-standard),
+    box-shadow var(--motion-medium) var(--ease-standard),
+    background var(--motion-medium) var(--ease-standard);
+}
+.chat-composer:focus-within,
+.chat-new-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--border-strong));
+  box-shadow:
+    0 0 0 2px var(--accent-soft),
+    0 10px 30px rgba(0, 0, 0, 0.18);
+}
+
+.composer-details > summary,
+.provider-advanced > summary {
+  border-radius: 6px;
+  transition:
+    color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+.composer-details > summary:hover,
+.provider-advanced > summary:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+.composer-details[open] .composer-details-body,
+.provider-advanced[open] .provider-advanced-body {
+  animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;
+}
+
+/* Chat thread ------------------------------------------------------------- */
+.chat-thread > .scout-enter {
+  animation: scout-enter-msg var(--motion-slow) var(--ease-decelerate) both;
+  animation-delay: calc(var(--scout-enter-index, 0) * 34ms);
+}
+.chat-thread > .chat-msg.user.scout-enter {
+  animation-name: scout-enter-user;
+}
+.user-bubble {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+
+.activity-chevron {
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.chat-activity > summary {
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+.chat-activity > summary:hover .activity-chevron { color: var(--accent); }
+.chat-activity[open] .chat-activity-body {
+  animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;
+}
+.activity-item.activity-tool {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+.activity-item.activity-tool:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+/* Cards, lists, evidence -------------------------------------------------- */
+.item-card,
+.approval-card,
+.finding-card,
+.run-item,
+.run-panel,
+.stat,
+.question-card,
+.dossier-finding,
+.dossier-nav-card,
+.profile-card,
+.entity-card,
+.source-card,
+.source-item,
+.finding-box,
+.timeline-item,
+.suggestion-box,
+.mcp-card,
+.diagram-relationship-card,
+.evidence-item,
+.node-card {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-standard);
+}
+.item-card:hover,
+.approval-card:hover,
+.finding-card:hover,
+.run-item:hover,
+.stat:hover,
+.question-card:hover,
+.dossier-finding:hover,
+.dossier-nav-card:hover,
+.source-item:hover,
+.finding-box:hover,
+.timeline-item:hover,
+.suggestion-box:hover,
+.mcp-card:hover {
+  border-color: var(--border-strong);
+}
+.evidence-item:hover,
+.node-card:hover,
+.diagram-relationship-card:hover,
+.profile-card:hover,
+.entity-card:hover,
+.source-card:hover,
+.starter-card:hover,
+.preset-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+.evidence-item:active,
+.node-card:active,
+.diagram-relationship-card:active,
+.starter-card:active,
+.preset-card:active {
+  transform: scale(0.985);
+}
+.evidence-item.active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.evidence-detail {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard);
+}
+.evidence-detail.scout-swap {
+  animation: scout-swap-in var(--motion-medium) var(--ease-decelerate) both;
+}
+.graph-svg .g-node circle {
+  transition:
+    stroke var(--motion-fast) var(--ease-standard),
+    stroke-width var(--motion-fast) var(--ease-standard),
+    fill-opacity var(--motion-fast) var(--ease-standard);
+}
+
+/* Provider manager -------------------------------------------------------- */
+.provider-current-strip {
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--surface-2) 86%, var(--accent) 8%), var(--surface-2));
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+.provider-current-strip:hover {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+}
+.provider-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+.provider-pill.active,
+.provider-pill.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
+  color: var(--text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.provider-form-card,
+.provider-connect-card {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-medium) var(--ease-standard);
+}
+.provider-connect-card {
+  animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;
+}
+.provider-row {
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    background var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-standard);
+}
+.provider-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  transform: translateY(-1px);
+}
+.provider-test-result:not(.hidden) {
+  animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;
+}
+
+/* Modal & toast ----------------------------------------------------------- */
+.modal-overlay:not(.hidden) {
+  animation: scout-backdrop-in var(--motion-medium) var(--ease-standard) both;
+}
+.modal-overlay:not(.hidden) .modal {
+  animation: scout-modal-in var(--motion-slow) var(--ease-decelerate) both;
+}
+.modal-overlay.is-closing {
+  animation: scout-backdrop-out var(--motion-fast) var(--ease-accelerate) forwards;
+  pointer-events: none;
+}
+.modal-overlay.is-closing .modal {
+  animation: scout-modal-out var(--motion-fast) var(--ease-accelerate) forwards;
+}
+.modal {
+  border-color: var(--border-strong);
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 255, 255, 0.02);
+}
+
+.toast {
+  border-radius: 10px;
+  border-left: 3px solid var(--accent);
+  padding: 10px 13px;
+  box-shadow: var(--shadow-md);
+}
+.toast.error { border-left-color: var(--red); }
+.toast.is-entering {
+  animation: scout-toast-in var(--motion-medium) var(--ease-decelerate) both;
+}
+.toast.is-leaving {
+  animation: scout-toast-out var(--motion-fast) var(--ease-accelerate) forwards;
+}
+
+/* Reduced motion ---------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .chat-thread > .scout-enter,
+  .tab-panel:not(.hidden),
+  .artifacts-pane:not(.hidden),
+  .replay-panel:not(.hidden),
+  .modal-overlay:not(.hidden),
+  .modal-overlay.is-closing,
+  .modal-overlay:not(.hidden) .modal,
+  .modal-overlay.is-closing .modal,
+  .topbar-menu-pop,
+  .artifact-more-menu:not(.hidden),
+  .delivery-menu:not(.hidden),
+  .toast.is-entering,
+  .toast.is-leaving,
+  .provider-connect-card,
+  .provider-test-result:not(.hidden),
+  .evidence-detail.scout-swap,
+  .composer-details[open] .composer-details-body,
+  .provider-advanced[open] .provider-advanced-body,
+  .chat-activity[open] .chat-activity-body,
+  #empty-state:not(.hidden) .chat-hero,
+  #case-view:not(.hidden) .chat-pane,
+  body .app-shell.sidebar-open .sidebar-backdrop {
+    animation: none !important;
+  }
+  .app-shell,
+  .app-shell .sidebar,
+  body .sidebar {
+    transition: none !important;
+  }
+  .btn:active:not(:disabled),
+  .icon-btn:active,
+  .chat-send-btn:active:not(:disabled),
+  .chat-send-btn:hover:not(:disabled),
+  .chat-send-btn.is-stop:hover:not(:disabled) .icon,
+  .case-item:hover,
+  .case-item:active,
+  .menu-item:hover:not(:disabled),
+  .menu-item:active:not(:disabled),
+  .evidence-item:hover,
+  .evidence-item:active,
+  .node-card:hover,
+  .node-card:active,
+  .preset-card:hover,
+  .preset-card:active,
+  .starter-card:hover,
+  .starter-card:active,
+  .provider-pill:hover,
+  .provider-pill:active,
+  .provider-row:hover,
+  .diagram-relationship-card:hover,
+  .diagram-relationship-card:active,
+  .profile-card:hover,
+  .entity-card:hover,
+  .source-card:hover,
+  .tab:active,
+  .view-btn:active,
+  .artifact-more-btn:active,
+  .chip-link:active {
+    transform: none !important;
+  }
+  .toast.is-leaving { opacity: 0; }
+}

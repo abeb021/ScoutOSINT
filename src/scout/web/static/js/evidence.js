@@ -25,19 +25,39 @@ async function selectEvidence(evidenceId) {
     state.selectedEvidenceDetail = detail;
     renderEvidenceDetail();
   } catch (error) {
-    detailBox.innerHTML = `<div class="muted">${esc(error.message)}</div>`;
+    swapEvidenceDetail(detailBox, `<div class="muted">${esc(error.message)}</div>`);
     toast(error.message, true);
   }
+}
+
+function swapEvidenceDetail(box, html, renderKey = "") {
+  if (!box) return;
+  if (renderKey && box.dataset.evidenceRenderKey === renderKey && box.innerHTML === html) return;
+  box.dataset.evidenceRenderKey = renderKey;
+  box.classList.remove("scout-swap");
+  box.innerHTML = html;
+  if (typeof prefersReducedMotion === "function" && prefersReducedMotion()) return;
+  void box.offsetWidth;
+  box.classList.add("scout-swap");
 }
 
 function renderEvidenceDetail() {
   const box = document.getElementById("evidence-detail");
   const detail = state.selectedEvidenceDetail;
   if (!detail) {
-    box.innerHTML = `<div class="muted">Select an evidence item to inspect raw snapshot and provenance.</div>`;
+    swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect raw snapshot and provenance.</div>`, "empty");
     return;
   }
-  box.innerHTML = `
+  const renderKey = [
+    detail.id,
+    detail.source_url,
+    detail.retrieved_at,
+    detail.sha256,
+    detail.size_bytes,
+    detail.blob_exists,
+    (detail.raw_text || "").length,
+  ].join("|");
+  swapEvidenceDetail(box, `
     <h3>Provenance metadata</h3>
     <table class="kv-table">
       <tr><td>Evidence ID</td><td class="mono">${esc(detail.id)}</td></tr>
@@ -57,5 +77,5 @@ function renderEvidenceDetail() {
     </table>
     <h3>Raw snapshot ${detail.truncated ? "(truncated for display)" : ""}</h3>
     <pre class="raw">${esc(detail.raw_text)}</pre>
-  `;
+  `, renderKey);
 }

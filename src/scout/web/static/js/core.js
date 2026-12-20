@@ -112,13 +112,32 @@ function fmtTime(value) {
   return date.toLocaleString();
 }
 
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
 function toast(message, isError = false) {
   const node = document.getElementById("toast");
+  if (!node) return;
   node.textContent = message;
   node.classList.toggle("error", isError);
-  node.classList.remove("hidden");
+  node.classList.remove("hidden", "is-leaving", "is-entering");
+  void node.offsetWidth;
+  node.classList.add("is-entering");
   clearTimeout(toast._timer);
-  toast._timer = setTimeout(() => node.classList.add("hidden"), 4200);
+  clearTimeout(toast._hideTimer);
+  const finish = () => {
+    node.classList.add("hidden");
+    node.classList.remove("is-entering", "is-leaving");
+  };
+  if (prefersReducedMotion()) {
+    toast._timer = setTimeout(finish, 4200);
+    return;
+  }
+  toast._timer = setTimeout(() => {
+    node.classList.add("is-leaving");
+    toast._hideTimer = setTimeout(finish, 220);
+  }, 3980);
 }
 
 async function api(path, options = {}) {
