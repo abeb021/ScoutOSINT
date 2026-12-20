@@ -174,7 +174,7 @@ def test_entity_update_validation_audit_and_exports(tmp_path: Path) -> None:
             event
             for event in reversed(events)
             if event.type is EventType.NODE_UPDATED
-            and event.payload.get("node", {}).get("id") == ent["id"]
+            and cast(dict[str, Any], event.payload.get("node") or {}).get("id") == ent["id"]
         )
         assert update_event.payload["operator"] == "owner"
         assert update_event.payload["origin"] == "link_chart"

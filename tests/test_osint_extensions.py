@@ -211,22 +211,21 @@ def test_censys_v3_error_handling_404_and_redaction(monkeypatch: pytest.MonkeyPa
         (403, "denied access"),
         (429, "rate limit"),
     ):
-        with pytest.raises(OsintToolError) as excinfo:
-            censys_lookup(
-                "8.8.8.8",
-                client=_client(
-                    lambda request, status=status: httpx.Response(
-                        status,
-                        json={
-                            "error": {
-                                "code": status,
-                                "message": "bad token censys_pat_secret",
-                                "reason": "test",
-                            }
-                        },
-                    )
-                ),
+
+        def respond(request: httpx.Request, status: int = status) -> httpx.Response:
+            return httpx.Response(
+                status,
+                json={
+                    "error": {
+                        "code": status,
+                        "message": "bad token censys_pat_secret",
+                        "reason": "test",
+                    }
+                },
             )
+
+        with pytest.raises(OsintToolError) as excinfo:
+            censys_lookup("8.8.8.8", client=_client(respond))
         message = str(excinfo.value)
         assert phrase in message
         assert "HTTP" in message

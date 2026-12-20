@@ -223,6 +223,7 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
             "scout.scout_add_entity",
             {"case_id": case_id, "name": "Disposable", "entity_type": "other"},
         )
+        assert isinstance(disposable.parsed_json, dict)
         disposable_id = disposable.parsed_json["node"]["id"]
         deleted = gateway.call_tool(
             "scout.scout_delete_entity",

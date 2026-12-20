@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -34,7 +33,7 @@ def _resolver(host: str, port: int) -> list[str]:
 @contextmanager
 def make_client(
     tmp_path: Path,
-    handler: Any,
+    handler: Callable[[httpx.Request], httpx.Response],
     *,
     max_bytes: int = 1024,
     max_cache_bytes: int = 4096,
