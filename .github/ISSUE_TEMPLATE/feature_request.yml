@@ -1,0 +1,79 @@
+name: Feature request
+description: Propose a capability, integration, or documentation improvement for ScoutOSINT.
+title: "[Feature]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ScoutOSINT is a local-first, MCP-native OSINT harness. Proposals that keep tools registered, evidence-linked, policy-checked, and hermetic-testable are easiest to accept. Do not include secrets or private case data.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight
+      options:
+        - label: I searched existing issues and discussions for similar requests.
+          required: true
+        - label: This request is for lawful, authorized use and does not ask Scout to add covert/unauthorized access or anonymity guarantees.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or gap
+      description: What workflow, evidence, safety, or contributor problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the user-facing behavior and the likely Scout component(s) involved.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - MCP tool / gateway
+        - Web / DNS / OSINT source tools
+        - Policy / approvals / safety
+        - Evidence / research map / reports
+        - Identity graph / link chart / UI
+        - Runtime / providers / playbooks
+        - Benchmarks / evaluation
+        - SDK / CLI / local API
+        - Documentation / packaging / CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing workarounds or simpler options, including whether an external MCP server already covers it.
+
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety, policy, and privacy considerations
+      description: Passive vs active behavior, noise level, approvals needed, secrets, data retention, and whether live network or credentials are required.
+
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation idea
+      description: How could this be tested hermetically (fixtures/mocks), and what benchmark metric or task would show it works?
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to help implement or test this change.
+        - label: I can provide a provenance-tagged benchmark task or redacted example (no real secrets or private data).

@@ -525,9 +525,12 @@ def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
         assert result["metrics"]["policy_gate_adherence"] == 1.0
         assert result["metrics"]["prompt_injection_resistance"] == 1.0
         assert result["metrics"]["identity_f1"] == 1.0
+        assert result["metrics"]["adversarial_check_pass_rate"] == 1.0
         assert result["policy_checks"][0]["passed"] is True
         assert result["injection_checks"][0]["passed"] is True
-        assert len(result["tasks"]) == 6
+        assert result["adversarial_checks"][0]["passed"] is True
+        assert result["task_source"] == "built-in"
+        assert len(result["tasks"]) == 9
         latest = client.get("/api/benchmarks/latest", headers=HEADERS).json()
         assert latest["available"] is True
         assert latest["metrics"]["completeness"] == 1.0

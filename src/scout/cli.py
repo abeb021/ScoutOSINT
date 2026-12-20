@@ -59,7 +59,11 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     from .benchmarks.runner import run_benchmark
 
     suite = getattr(args, "suite", "hermetic")
-    result: dict[str, Any] = run_live_benchmark() if suite == "live" else run_benchmark()
+    tasks_file = getattr(args, "tasks", None)
+    if suite == "live":
+        result: dict[str, Any] = run_live_benchmark(tasks_file=tasks_file)
+    else:
+        result = run_benchmark(tasks_file=tasks_file)
     _print_json(result)
     return 0
 
@@ -415,6 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["hermetic", "live"],
         default="hermetic",
         help="Hermetic fixture suite (default) or live-web-style configured-tools suite",
+    )
+    benchmark.add_argument(
+        "--tasks",
+        default=None,
+        metavar="FILE",
+        help="Optional provenance-tagged JSON task file for the selected suite",
     )
     benchmark.set_defaults(func=_cmd_benchmark)
 

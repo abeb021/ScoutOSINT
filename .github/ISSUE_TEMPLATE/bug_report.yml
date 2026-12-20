@@ -1,0 +1,97 @@
+name: Bug report
+description: Report a reproducible defect in ScoutOSINT.
+title: "[Bug]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve ScoutOSINT. Do not include API keys, tokens, private case evidence, or sensitive personal data in this issue. For security vulnerabilities, use the private reporting process in SECURITY.md instead of a public issue.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I am using Scout only for lawful, authorized work, and any sample data is public or synthetic/redacted.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Scout version or commit
+      description: Output of `git rev-parse --short HEAD` or the package version.
+      placeholder: "0.1.0 / commit hash"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, uv version, browser (if UI), Docker/sandbox setup (if relevant).
+      placeholder: "Ubuntu 24.04, Python 3.12, uv 0.13, Firefox"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      multiple: true
+      options:
+        - CLI (`scout`)
+        - Local API
+        - Web UI
+        - MCP gateway / MCP servers
+        - Built-in web/DNS/OSINT tools
+        - Runtime / playbooks / verifier
+        - Identity graph / link chart / dossier / reports
+        - Attachments / sandbox
+        - Benchmarks
+        - Providers
+        - Docker packaging
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps or a command/test that reproduces the problem. Use a temporary data directory (`SCOUT_DATA_DIR=/tmp/scout-repro`) and redact secrets.
+      placeholder: |
+        1. Run `SCOUT_DATA_DIR=/tmp/scout-repro uv run scout serve`
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include error output or logs with secrets, tokens, and personal data removed.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics (redacted)
+      description: Optional output from `scout doctor`, `scout diagnostics CASE_ID`, failing test output, or browser console.
+      render: shell
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Provider/MCP configuration shape (never keys), run mode, and any other useful context.
