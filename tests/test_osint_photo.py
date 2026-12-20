@@ -62,8 +62,8 @@ def _serialize_ifds(
         assert len(encoded) == sizes[len(encoded_ifds)]
         encoded_ifds.append(bytes(encoded))
     data = bytearray(b"II" + (42).to_bytes(2, "little") + offsets[0].to_bytes(4, "little"))
-    for encoded in encoded_ifds:
-        data.extend(encoded)
+    for encoded_ifd in encoded_ifds:
+        data.extend(encoded_ifd)
     data.extend(extra)
     return bytes(data)
 

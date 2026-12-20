@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 import pytest
 
 from scout.doctor import format_doctor_report, run_doctor
-from scout.osint_tools import cli_tools, detect_optional_clis
+from scout.osint_tools import detect_optional_clis
 
 
 def _clear_doctor_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -31,7 +32,7 @@ def test_doctor_reports_optional_osint_cli_availability_and_versions(
 ) -> None:
     _clear_doctor_env(monkeypatch)
     monkeypatch.setattr(
-        cli_tools.shutil,
+        shutil,
         "which",
         lambda name, path=None: "/usr/bin/holehe" if name == "holehe" else None,
     )
@@ -41,7 +42,7 @@ def test_doctor_reports_optional_osint_cli_availability_and_versions(
         calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, "\x1b[32mholehe 1.2.3\x1b[0m\n", "")
 
-    monkeypatch.setattr(cli_tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     report = run_doctor(
         tmp_path,
         config_path=tmp_path / "missing-mcp.json",
@@ -82,7 +83,7 @@ def test_doctor_missing_optional_clis_does_not_fail_or_run_subprocesses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_doctor_env(monkeypatch)
-    monkeypatch.setattr(cli_tools.shutil, "which", lambda name, path=None: None)
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     called = False
 
     def should_not_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -90,7 +91,7 @@ def test_doctor_missing_optional_clis_does_not_fail_or_run_subprocesses(
         called = True
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(cli_tools.subprocess, "run", should_not_run)
+    monkeypatch.setattr(subprocess, "run", should_not_run)
     report = run_doctor(
         tmp_path,
         config_path=tmp_path / "missing-mcp.json",
@@ -114,7 +115,7 @@ def test_detect_optional_clis_honors_env_overrides(
     monkeypatch.setenv("SCOUT_HOLEHE_BIN", "/custom/holehe")
     monkeypatch.setenv("SCOUT_PHONEINFOGA_BIN", "/missing/phoneinfoga")
     monkeypatch.setattr(
-        cli_tools.shutil,
+        shutil,
         "which",
         lambda name, path=None: (
             "/custom/holehe"
@@ -125,7 +126,7 @@ def test_detect_optional_clis_honors_env_overrides(
         ),
     )
     monkeypatch.setattr(
-        cli_tools.subprocess,
+        subprocess,
         "run",
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "v1.0\n", ""),
     )
