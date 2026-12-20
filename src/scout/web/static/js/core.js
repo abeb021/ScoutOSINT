@@ -44,6 +44,7 @@ const state = {
   chatEvents: [],
   localMessages: {},
   queuedMessages: {},
+  messageDeliveryMode: "steer",
   chatSignature: "",
 };
 

@@ -238,10 +238,82 @@ function queuedMessagesFor(caseId) {
   return created;
 }
 
+const DELIVERY_MODE_STORAGE_KEY = "scout.deliveryMode";
+
 function composerDeliveryMode() {
-  const select = document.getElementById("message-delivery-mode");
-  const value = select ? String(select.value || "queue") : "queue";
-  return value === "steer" ? "steer" : "queue";
+  return state.messageDeliveryMode === "queue" ? "queue" : "steer";
+}
+
+function updateDeliveryMenuSelection() {
+  const menu = document.getElementById("delivery-menu");
+  if (!menu) return;
+  const mode = composerDeliveryMode();
+  menu.querySelectorAll("[data-delivery-mode]").forEach((btn) => {
+    const active = btn.dataset.deliveryMode === mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  });
+}
+
+function closeDeliveryMenu() {
+  const menu = document.getElementById("delivery-menu");
+  if (menu) menu.classList.add("hidden");
+}
+
+function openDeliveryMenu(clientX, clientY) {
+  const menu = document.getElementById("delivery-menu");
+  if (!menu) return;
+  updateDeliveryMenuSelection();
+  menu.classList.remove("hidden");
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+function setDeliveryMode(mode) {
+  state.messageDeliveryMode = mode === "queue" ? "queue" : "steer";
+  try {
+    window.localStorage.setItem(DELIVERY_MODE_STORAGE_KEY, state.messageDeliveryMode);
+  } catch (_) {
+    // preference remains in memory
+  }
+  updateDeliveryMenuSelection();
+  closeDeliveryMenu();
+  updateComposerState();
+}
+
+function initComposerDeliveryMenu() {
+  try {
+    const stored = window.localStorage.getItem(DELIVERY_MODE_STORAGE_KEY);
+    if (stored === "queue" || stored === "steer") state.messageDeliveryMode = stored;
+  } catch (_) {
+    state.messageDeliveryMode = "steer";
+  }
+  const menu = document.getElementById("delivery-menu");
+  if (!menu) return;
+  menu.querySelectorAll("[data-delivery-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setDeliveryMode(btn.dataset.deliveryMode));
+  });
+  const send = document.getElementById("chat-message-send-btn");
+  if (send) {
+    send.addEventListener("contextmenu", (event) => {
+      if (send.classList.contains("is-stop")) return;
+      event.preventDefault();
+      openDeliveryMenu(event.clientX, event.clientY);
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (menu.classList.contains("hidden") || menu.contains(event.target)) return;
+    closeDeliveryMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !menu.classList.contains("hidden")) closeDeliveryMenu();
+  });
+  window.addEventListener("resize", closeDeliveryMenu);
+  window.addEventListener("scroll", closeDeliveryMenu, true);
+  updateDeliveryMenuSelection();
 }
 
 function queueChatMessage() {
@@ -353,20 +425,20 @@ async function processQueuedMessages() {
 
 async function handleComposerSend() {
   if (!state.activeCaseId) return;
+  const input = document.getElementById("chat-message-input");
+  const text = (input?.value || "").trim();
   if (!hasActiveRun()) {
     await sendChatMessage();
     return;
   }
-  const input = document.getElementById("chat-message-input");
-  const text = (input?.value || "").trim();
   if (!text) {
-    if (input) input.focus();
+    await stopActiveRun();
     return;
   }
-  if (composerDeliveryMode() === "steer") {
-    await steerActiveRunFromComposer();
-  } else {
+  if (composerDeliveryMode() === "queue") {
     queueChatMessage();
+  } else {
+    await steerActiveRunFromComposer();
   }
 }
 
@@ -778,38 +850,34 @@ function updateComposerState() {
   const active = hasActiveRun();
   const input = document.getElementById("chat-message-input");
   const send = document.getElementById("chat-message-send-btn");
-  const stop = document.getElementById("chat-message-stop-btn");
-  const delivery = document.getElementById("message-delivery-mode");
   const start = document.getElementById("start-run-btn");
   const modelSelect = document.getElementById("run-model-select");
   const deliveryMode = composerDeliveryMode();
-  const sendLabel = active
-    ? (deliveryMode === "steer" ? "Send steering note" : "Queue message")
-    : "Send message";
+  const hasText = Boolean((input?.value || "").trim());
+  const showStop = active && !hasText;
   if (input) {
     input.disabled = false;
     input.placeholder = active
-      ? (deliveryMode === "steer" ? "Steer the active agent…" : "Queue a message for after this run…")
+      ? (deliveryMode === "steer" ? "Steer the active agent…" : "Queue after current run…")
       : "Message";
   }
   if (send) {
     send.disabled = false;
-    send.classList.remove("is-stop");
-    send.title = sendLabel;
-    send.setAttribute("aria-label", sendLabel);
+    send.classList.toggle("is-stop", showStop);
+    send.title = showStop
+      ? "Stop agent"
+      : active
+        ? (deliveryMode === "steer"
+          ? "Steer agent · right-click to choose Queue"
+          : "Queue message · right-click to choose Steer")
+        : "Send message";
+    send.setAttribute("aria-label", showStop
+      ? "Stop agent"
+      : active
+        ? (deliveryMode === "steer" ? "Steer agent" : "Queue message")
+        : "Send");
     const use = send.querySelector("use");
-    if (use) use.setAttribute("href", "#i-arrow-up");
-  }
-  if (stop) {
-    stop.classList.toggle("hidden", !active);
-    stop.hidden = !active;
-    stop.disabled = false;
-    stop.title = "Stop agent";
-    stop.setAttribute("aria-label", "Stop agent");
-  }
-  if (delivery) {
-    delivery.classList.toggle("hidden", !active);
-    delivery.disabled = !active;
+    if (use) use.setAttribute("href", showStop ? "#i-stop" : "#i-arrow-up");
   }
   if (modelSelect) {
     const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
@@ -907,7 +975,7 @@ async function stopActiveRun() {
     run && ["running", "awaiting_approval"].includes(run.status)
   ));
   if (!activeRun) return;
-  const button = document.getElementById("chat-message-stop-btn");
+  const button = document.getElementById("chat-message-send-btn");
   if (button) {
     button.disabled = true;
     button.title = "Stopping…";
