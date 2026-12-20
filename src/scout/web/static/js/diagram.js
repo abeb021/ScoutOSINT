@@ -92,6 +92,21 @@ const DIAGRAM_STATUS_DASH = {
   excluded: "2 3",
   unrated: "2 6",
 };
+const DIAGRAM_MARK_FAMILIES = [
+  { key: "identity", label: "Identity", shape: "circle", types: ["person", "username", "profile"] },
+  { key: "infrastructure", label: "Infrastructure", shape: "square", types: ["organization", "domain", "url", "ip"] },
+  { key: "artifact", label: "Artifact", shape: "diamond", types: ["photo"] },
+  { key: "contact", label: "Contact", shape: "triangle", types: ["email", "phone", "location"] },
+  { key: "note", label: "Note", shape: "hollow", types: ["other"] },
+];
+const DIAGRAM_MARK_SHAPE_BY_TYPE = {};
+const DIAGRAM_MARK_FAMILY_BY_TYPE = {};
+DIAGRAM_MARK_FAMILIES.forEach((family) => {
+  family.types.forEach((type) => {
+    DIAGRAM_MARK_SHAPE_BY_TYPE[type] = family.shape;
+    DIAGRAM_MARK_FAMILY_BY_TYPE[type] = family;
+  });
+});
 const DIAGRAM_CARD_W = 232;
 const DIAGRAM_CARD_H = 108;
 const DIAGRAM_COL_GAP = 74;
@@ -110,6 +125,9 @@ const diagramUi = {
   selectedEdgeId: null,
   baseWidth: 760,
   baseHeight: 420,
+  positions: null,
+  seenNodeIds: new Set(),
+  autoFitPending: false,
 };
 
 function relationshipKindLabel(kind) {
@@ -126,6 +144,80 @@ function diagramEntityLabel(type) {
 
 function diagramEntityColor(type) {
   return DIAGRAM_ENTITY_COLORS[type] || DIAGRAM_ENTITY_COLORS.other;
+}
+
+function diagramMarkShape(type) {
+  return DIAGRAM_MARK_SHAPE_BY_TYPE[String(type || "").toLowerCase()] || "hollow";
+}
+
+function diagramMarkFamily(type) {
+  return DIAGRAM_MARK_FAMILY_BY_TYPE[String(type || "").toLowerCase()] || DIAGRAM_MARK_FAMILIES[DIAGRAM_MARK_FAMILIES.length - 1];
+}
+
+function diagramCardShapeMarkup(shape, color, cx, cy, r) {
+  const fill = esc(color);
+  if (shape === "square") {
+    const side = r * 0.78;
+    return `<rect class="lc-type-shape" x="${(cx - side).toFixed(1)}" y="${(cy - side).toFixed(1)}" width="${(side * 2).toFixed(1)}" height="${(side * 2).toFixed(1)}" rx="1" fill="${fill}"></rect>`;
+  }
+  if (shape === "diamond") {
+    return `<path class="lc-type-shape" d="M ${cx.toFixed(1)} ${(cy - r).toFixed(1)} L ${(cx + r).toFixed(1)} ${cy.toFixed(1)} L ${cx.toFixed(1)} ${(cy + r).toFixed(1)} L ${(cx - r).toFixed(1)} ${cy.toFixed(1)} Z" fill="${fill}"></path>`;
+  }
+  if (shape === "triangle") {
+    const half = r * 0.866;
+    return `<path class="lc-type-shape" d="M ${cx.toFixed(1)} ${(cy - r).toFixed(1)} L ${(cx + half).toFixed(1)} ${(cy + r * 0.5).toFixed(1)} L ${(cx - half).toFixed(1)} ${(cy + r * 0.5).toFixed(1)} Z" fill="${fill}"></path>`;
+  }
+  if (shape === "hollow") {
+    return `<circle class="lc-type-shape" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${fill}" stroke-width="1.2"></circle>`;
+  }
+  return `<circle class="lc-type-shape" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}"></circle>`;
+}
+
+function diagramShapeSvg(shape, color, size = 11) {
+  const fill = esc(color);
+  let inner = "";
+  if (shape === "square") {
+    inner = `<rect x="2.8" y="2.8" width="6.4" height="6.4" rx="0.8" fill="${fill}"></rect>`;
+  } else if (shape === "diamond") {
+    inner = `<path d="M6 1.6 10.4 6 6 10.4 1.6 6Z" fill="${fill}"></path>`;
+  } else if (shape === "triangle") {
+    inner = `<path d="M6 1.8 10.4 9.4H1.6Z" fill="${fill}"></path>`;
+  } else if (shape === "hollow") {
+    inner = `<circle cx="6" cy="6" r="3.6" fill="none" stroke="${fill}" stroke-width="1.2"></circle>`;
+  } else {
+    inner = `<circle cx="6" cy="6" r="3.8" fill="${fill}"></circle>`;
+  }
+  return `<svg class="identity-legend-shape" width="${size}" height="${size}" viewBox="0 0 12 12" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+
+function lcRoundedRectPath(x, y, w, h, r) {
+  return [
+    `M ${(x + w / 2).toFixed(1)} ${y.toFixed(1)}`,
+    `H ${(x + w - r).toFixed(1)}`,
+    `A ${r} ${r} 0 0 1 ${(x + w).toFixed(1)} ${(y + r).toFixed(1)}`,
+    `V ${(y + h - r).toFixed(1)}`,
+    `A ${r} ${r} 0 0 1 ${(x + w - r).toFixed(1)} ${(y + h).toFixed(1)}`,
+    `H ${(x + r).toFixed(1)}`,
+    `A ${r} ${r} 0 0 1 ${x.toFixed(1)} ${(y + h - r).toFixed(1)}`,
+    `V ${(y + r).toFixed(1)}`,
+    `A ${r} ${r} 0 0 1 ${(x + r).toFixed(1)} ${y.toFixed(1)}`,
+    "Z",
+  ].join(" ");
+}
+
+function lcStatusRingAttrs(status) {
+  if (status === "candidate") return ' stroke-width="2" stroke-dasharray="4 3"';
+  if (status === "open") return ' stroke-width="2" pathLength="100" stroke-dasharray="0 8 84 8"';
+  if (status === "probable") return ' stroke-width="1.7"';
+  if (status === "confirmed") return ' stroke-width="2.2"';
+  if (!status || status === "unrated") return ' stroke-width="1.2" stroke-opacity="0.55"';
+  return ' stroke-width="2"';
+}
+
+function diagramAvatarGeometry(node) {
+  const degree = Math.max(0, Number(node?.degree) || 0);
+  const r = 13 + Math.min(8, degree);
+  return { r, cx: DIAGRAM_CARD_W - 11 - r, cy: 11 + r, degree };
 }
 
 function diagramStatus(node) {
@@ -304,22 +396,218 @@ function diagramDefaultLayout(chart) {
   return { positions, width, height };
 }
 
-function resolveDiagramPositions(chart) {
-  const layout = diagramDefaultLayout(chart);
-  const saved = loadDiagramPositions(state.activeCaseId);
+function diagramForceLayout(chart) {
+  const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
+  const edges = Array.isArray(chart?.edges) ? chart.edges : [];
+  const columns = diagramDefaultLayout(chart);
+  if (!nodes.length || !edges.length || nodes.length > 160) return columns;
+  const nodeIds = nodes.map((node) => String(node.id));
+  const indexById = new Map(nodeIds.map((id, index) => [id, index]));
+  const links = [];
+  for (const edge of edges) {
+    const a = indexById.get(String(edge.source_id));
+    const b = indexById.get(String(edge.target_id));
+    if (a !== undefined && b !== undefined && a !== b) links.push({ a, b });
+  }
+  if (!links.length) return columns;
+  const gapX = 36;
+  const gapY = 28;
+  const pts = nodes.map((node, index) => {
+    const base = columns.positions[nodeIds[index]] || {
+      x: DIAGRAM_MARGIN_X + (index % 4) * (DIAGRAM_CARD_W + 40),
+      y: DIAGRAM_MARGIN_TOP + Math.floor(index / 4) * (DIAGRAM_CARD_H + 32),
+    };
+    const angle = index * 2.399963229728653;
+    const spread = Math.min(42, 12 + index * 3);
+    return {
+      id: nodeIds[index],
+      x: base.x + Math.cos(angle) * spread,
+      y: base.y + Math.sin(angle) * spread,
+      vx: 0,
+      vy: 0,
+    };
+  });
+  let meanX = 0;
+  let meanY = 0;
+  pts.forEach((pt) => { meanX += pt.x; meanY += pt.y; });
+  meanX /= pts.length;
+  meanY /= pts.length;
+  pts.forEach((pt) => { pt.x -= meanX; pt.y -= meanY; });
+  const iterations = nodes.length > 80 ? 70 : 140;
+  const idealLink = 330;
+  const damping = 0.86;
+  for (let iter = 0; iter < iterations; iter += 1) {
+    const fx = new Float64Array(pts.length);
+    const fy = new Float64Array(pts.length);
+    for (const { a, b } of links) {
+      const dx = pts[b].x - pts[a].x;
+      const dy = pts[b].y - pts[a].y;
+      const distance = Math.max(1, Math.hypot(dx, dy));
+      const force = (distance - idealLink) * 0.018;
+      const ux = dx / distance;
+      const uy = dy / distance;
+      fx[a] += ux * force;
+      fy[a] += uy * force;
+      fx[b] -= ux * force;
+      fy[b] -= uy * force;
+    }
+    for (let i = 0; i < pts.length; i += 1) {
+      for (let j = i + 1; j < pts.length; j += 1) {
+        let dx = pts[j].x - pts[i].x;
+        let dy = pts[j].y - pts[i].y;
+        if (dx === 0 && dy === 0) {
+          dx = 0.1;
+          dy = 0.05;
+        }
+        const distance = Math.hypot(dx, dy);
+        const overlapX = DIAGRAM_CARD_W + gapX - Math.abs(dx);
+        const overlapY = DIAGRAM_CARD_H + gapY - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          if (overlapX / DIAGRAM_CARD_W < overlapY / DIAGRAM_CARD_H) {
+            const push = overlapX * 0.22 * (dx >= 0 ? 1 : -1);
+            fx[i] -= push;
+            fx[j] += push;
+          } else {
+            const push = overlapY * 0.22 * (dy >= 0 ? 1 : -1);
+            fy[i] -= push;
+            fy[j] += push;
+          }
+        } else {
+          const repel = Math.min(0.8, 26000 / (distance * distance));
+          if (repel > 0.01) {
+            const ux = dx / distance;
+            const uy = dy / distance;
+            fx[i] -= ux * repel;
+            fy[i] -= uy * repel;
+            fx[j] += ux * repel;
+            fy[j] += uy * repel;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < pts.length; i += 1) {
+      fx[i] -= pts[i].x * 0.0012;
+      fy[i] -= pts[i].y * 0.0012;
+      pts[i].vx = (pts[i].vx + fx[i]) * damping;
+      pts[i].vy = (pts[i].vy + fy[i]) * damping;
+      const speed = Math.hypot(pts[i].vx, pts[i].vy);
+      if (speed > 24) {
+        pts[i].vx = (pts[i].vx / speed) * 24;
+        pts[i].vy = (pts[i].vy / speed) * 24;
+      }
+      pts[i].x += pts[i].vx;
+      pts[i].y += pts[i].vy;
+    }
+  }
+  for (let pass = 0; pass < 80; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < pts.length; i += 1) {
+      for (let j = i + 1; j < pts.length; j += 1) {
+        const dx = pts[j].x - pts[i].x;
+        const dy = pts[j].y - pts[i].y;
+        const overlapX = DIAGRAM_CARD_W + gapX - Math.abs(dx);
+        const overlapY = DIAGRAM_CARD_H + gapY - Math.abs(dy);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+        moved = true;
+        if (overlapX / DIAGRAM_CARD_W < overlapY / DIAGRAM_CARD_H) {
+          const shift = (overlapX / 2 + 0.5) * (dx >= 0 ? 1 : -1);
+          pts[i].x -= shift;
+          pts[j].x += shift;
+        } else {
+          const shift = (overlapY / 2 + 0.5) * (dy >= 0 ? 1 : -1);
+          pts[i].y -= shift;
+          pts[j].y += shift;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  pts.forEach((pt) => {
+    minX = Math.min(minX, pt.x);
+    minY = Math.min(minY, pt.y);
+    maxX = Math.max(maxX, pt.x);
+    maxY = Math.max(maxY, pt.y);
+  });
+  const offsetX = DIAGRAM_MARGIN_X - minX;
+  const offsetY = DIAGRAM_MARGIN_TOP - minY;
   const positions = {};
-  let width = layout.width;
-  let height = layout.height;
-  for (const node of chart?.nodes || []) {
+  pts.forEach((pt) => {
+    positions[pt.id] = {
+      x: Math.round(pt.x + offsetX),
+      y: Math.round(pt.y + offsetY),
+    };
+  });
+  const width = Math.max(
+    760,
+    DIAGRAM_MARGIN_X * 2 + (maxX - minX) + DIAGRAM_CARD_W
+  );
+  const height = Math.max(
+    430,
+    DIAGRAM_MARGIN_TOP + (maxY - minY) + DIAGRAM_CARD_H + DIAGRAM_MARGIN_BOTTOM
+  );
+  return { positions, width, height };
+}
+
+function diagramAutoLayout(chart) {
+  const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
+  const edges = Array.isArray(chart?.edges) ? chart.edges : [];
+  if (nodes.length && edges.length) return diagramForceLayout(chart);
+  return diagramDefaultLayout(chart);
+}
+
+function resolveDiagramPositions(chart) {
+  const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
+  const saved = loadDiagramPositions(state.activeCaseId);
+  const hasSaved = Object.keys(saved || {}).some((key) => saved[key] && typeof saved[key] === "object");
+  const cached = diagramUi.caseId === state.activeCaseId && diagramUi.positions ? diagramUi.positions : {};
+  const hasCached = Object.keys(cached).length > 0;
+  const needsBase = nodes.some((node) => {
     const id = String(node.id);
-    const base = layout.positions[id] || { x: DIAGRAM_MARGIN_X, y: DIAGRAM_MARGIN_TOP };
-    const candidate = saved && saved[id] && typeof saved[id] === "object" ? saved[id] : base;
-    const x = Number.isFinite(Number(candidate.x)) ? Number(candidate.x) : base.x;
-    const y = Number.isFinite(Number(candidate.y)) ? Number(candidate.y) : base.y;
-    positions[id] = { x, y };
+    return !cached[id] && !(saved[id] && typeof saved[id] === "object");
+  });
+  let base;
+  if (needsBase) {
+    base = hasSaved && !hasCached ? diagramDefaultLayout(chart) : diagramAutoLayout(chart);
+  } else {
+    base = diagramDefaultLayout(chart);
+  }
+  const positions = {};
+  const placed = [];
+  let width = Math.max(760, base.width || 760);
+  let height = Math.max(430, base.height || 430);
+  for (const node of nodes) {
+    const id = String(node.id);
+    const basePos = base.positions[id] || { x: DIAGRAM_MARGIN_X, y: DIAGRAM_MARGIN_TOP };
+    const candidate = cached[id]
+      || (saved[id] && typeof saved[id] === "object" ? saved[id] : null)
+      || basePos;
+    let x = Number(candidate.x);
+    let y = Number(candidate.y);
+    if (!Number.isFinite(x)) x = basePos.x;
+    if (!Number.isFinite(y)) y = basePos.y;
+    if (!cached[id] && !(saved[id] && typeof saved[id] === "object") && placed.length) {
+      let guard = 0;
+      while (guard < 80) {
+        const overlap = placed.some((other) =>
+          Math.abs(x - other.x) < DIAGRAM_CARD_W + 24
+          && Math.abs(y - other.y) < DIAGRAM_CARD_H + 20
+        );
+        if (!overlap) break;
+        y += DIAGRAM_CARD_H + DIAGRAM_ROW_GAP;
+        guard += 1;
+      }
+    }
+    const position = { x, y };
+    positions[id] = position;
+    placed.push(position);
     width = Math.max(width, x + DIAGRAM_CARD_W + DIAGRAM_MARGIN_X);
     height = Math.max(height, y + DIAGRAM_CARD_H + DIAGRAM_MARGIN_BOTTOM);
   }
+  diagramUi.positions = positions;
   return { positions, saved, width, height };
 }
 
@@ -351,14 +639,13 @@ function diagramEdgeLabel(edge) {
   return lcTruncate(parts.join(" · "), 46);
 }
 
-function diagramSvgMarkup(chart, positions, width, height) {
+function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set()) {
   const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
   const clipDefs = nodes.map((node, index) => {
     if (!diagramPhotoUrl(node)) return "";
-    const cx = DIAGRAM_CARD_W - 30;
-    const cy = 31;
-    return `<clipPath id="lc-photo-clip-${index}"><circle cx="${cx}" cy="${cy}" r="17"></circle></clipPath>`;
+    const geometry = diagramAvatarGeometry(node);
+    return `<clipPath id="lc-photo-clip-${index}"><circle cx="${geometry.cx}" cy="${geometry.cy}" r="${geometry.r}"></circle></clipPath>`;
   }).join("");
 
   const edgeParts = edges.map((edge, index) => {
@@ -395,17 +682,19 @@ function diagramSvgMarkup(chart, positions, width, height) {
     `;
   }).join("");
 
+  const ringPath = lcRoundedRectPath(-5, -5, DIAGRAM_CARD_W + 10, DIAGRAM_CARD_H + 10, 16);
   const nodeParts = nodes.map((node, index) => {
     const id = String(node.id);
     const position = positions[id] || { x: DIAGRAM_MARGIN_X, y: DIAGRAM_MARGIN_TOP };
     const type = diagramEntityType(node);
     const label = diagramEntityLabel(type);
     const color = diagramEntityColor(type);
+    const shape = diagramMarkShape(type);
+    const family = diagramMarkFamily(type);
     const name = String(node.name || node.label || id);
     const status = diagramStatus(node);
     const statusColor = DIAGRAM_STATUS_COLORS[status] || color;
-    const dash = DIAGRAM_STATUS_DASH[status];
-    const dashAttr = dash ? ` stroke-dasharray="${dash}"` : "";
+    const excluded = status === "excluded";
     const photoUrl = diagramPhotoUrl(node);
     const initials = diagramInitials(name);
     const fields = diagramCardFieldLines(node);
@@ -415,7 +704,7 @@ function diagramSvgMarkup(chart, positions, width, height) {
       footerLeftBits.push(String(node.confidence));
     }
     const footerRight = evidenceIds.length ? `${evidenceIds.length} ev` : "no ev";
-    const titleBits = [`${name} (${label})`];
+    const titleBits = [`${name} (${family.label} / ${label})`];
     if (node.username) {
       const handle = String(node.username).trim();
       titleBits.push(`username ${handle.startsWith("@") ? handle : `@${handle}`}`);
@@ -429,33 +718,51 @@ function diagramSvgMarkup(chart, positions, width, height) {
     if (node.profile_url) titleBits.push(`profile ${node.profile_url}`);
     if (evidenceIds.length) titleBits.push(`evidence ${evidenceIds.join(", ")}`);
     if (node.notes) titleBits.push(String(node.notes));
-    const avatarCx = DIAGRAM_CARD_W - 30;
-    const avatarCy = 31;
+    if (node.degree) titleBits.push(`${node.degree} link${Number(node.degree) === 1 ? "" : "s"}`);
+    const avatar = diagramAvatarGeometry(node);
     const photoMarkup = photoUrl
-      ? `<image class="lc-avatar-photo" data-lc-avatar="1" x="${avatarCx - 17}" y="${avatarCy - 17}" width="34" height="34" href="${esc(photoUrl)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#lc-photo-clip-${index})" referrerpolicy="no-referrer"></image>`
+      ? `<image class="lc-avatar-photo" data-lc-avatar="1" x="${avatar.cx - avatar.r}" y="${avatar.cy - avatar.r}" width="${avatar.r * 2}" height="${avatar.r * 2}" href="${esc(photoUrl)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#lc-photo-clip-${index})" referrerpolicy="no-referrer"></image>`
       : "";
-    const excludedSlash = status === "excluded"
+    const hatchMarkup = excluded
+      ? `<rect class="lc-hatch" x="0" y="0" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="url(#lc-hatch)"></rect>`
+      : "";
+    const excludedSlash = excluded
       ? `<line class="lc-excluded-slash" x1="14" y1="20" x2="${DIAGRAM_CARD_W - 14}" y2="${DIAGRAM_CARD_H - 16}" stroke="#f08989" stroke-width="1.2" stroke-opacity="0.65"></line>`
       : "";
+    const statusRing = excluded
+      ? ""
+      : `<path class="lc-status-ring" d="${ringPath}" fill="none" stroke="${statusColor}"${lcStatusRingAttrs(status)}></path>`;
+    const pulseMarkup = newNodeIds.has(id)
+      ? `<rect class="lc-pulse-ring" x="-5" y="-5" width="${DIAGRAM_CARD_W + 10}" height="${DIAGRAM_CARD_H + 10}" rx="16" fill="none" stroke="${statusColor}"></rect>`
+      : "";
+    const nameAttrs = status === "candidate"
+      ? ' font-style="italic"'
+      : excluded
+        ? ' text-decoration="line-through"'
+        : "";
     const fieldMarkup = fields.map((field, lineIndex) => `
       <text class="lc-field" x="14" y="${57 + lineIndex * 14}" fill="#a3a8b1" font-family="monospace" font-size="9">${esc(field)}</text>
     `).join("");
+    const initialsFont = Math.min(11, Math.max(8, avatar.r * 0.55)).toFixed(1);
     return `
-      <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-status="${esc(status)}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(name)} (${esc(label)})">
+      <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}" data-status="${esc(status)}" data-degree="${avatar.degree}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(name)} (${esc(label)})">
         <title>${esc(titleBits.join(" · "))}</title>
-        <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="#16171a" stroke="${color}" stroke-width="1.4"></rect>
+        <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="#16171a" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
+        ${hatchMarkup}
         <rect class="lc-accent" width="5" height="${DIAGRAM_CARD_H}" rx="2" fill="${color}"></rect>
-        <text class="lc-type" x="14" y="19" fill="${color}" font-family="monospace" font-size="9" letter-spacing="0.06em">${esc(type.toUpperCase())}</text>
-        <text class="lc-name" x="14" y="40" fill="#eef0f2" font-family="sans-serif" font-size="13" font-weight="600">${esc(lcTruncate(name, 25))}</text>
+        ${diagramCardShapeMarkup(shape, color, 19, 15, 4.6)}
+        <text class="lc-type" x="30" y="19" fill="${color}" font-family="monospace" font-size="9" letter-spacing="0.06em">${esc(type.toUpperCase())}</text>
+        <text class="lc-name" x="14" y="40" fill="#eef0f2" font-family="sans-serif" font-size="13" font-weight="600"${nameAttrs}>${esc(lcTruncate(name, 25))}</text>
         ${fieldMarkup}
         <line x1="14" y1="80" x2="${DIAGRAM_CARD_W - 14}" y2="80" stroke="#2b2e34" stroke-width="1"></line>
         <text class="lc-footer" x="14" y="95" fill="#8f939c" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(" · "), 24))}</text>
         <text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="#8f939c" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>
-        <circle class="lc-avatar-bg" cx="${avatarCx}" cy="${avatarCy}" r="17" fill="#101114" stroke="#26292f" stroke-width="1"></circle>
-        <text class="lc-avatar-initials" x="${avatarCx}" y="${avatarCy + 4}" text-anchor="middle" fill="${color}" font-family="monospace" font-size="10" font-weight="700">${esc(initials)}</text>
+        <circle class="lc-avatar-bg" cx="${avatar.cx}" cy="${avatar.cy}" r="${avatar.r}" fill="#101114" stroke="${color}" stroke-opacity="0.35" stroke-width="1"></circle>
+        <text class="lc-avatar-initials" x="${avatar.cx}" y="${(avatar.cy + avatar.r * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-family="monospace" font-size="${initialsFont}" font-weight="700">${esc(initials)}</text>
         ${photoMarkup}
-        <circle class="lc-avatar-ring" cx="${avatarCx}" cy="${avatarCy}" r="21" fill="none" stroke="${statusColor}" stroke-width="2"${dashAttr}></circle>
+        ${statusRing}
         ${excludedSlash}
+        ${pulseMarkup}
       </g>
     `;
   }).join("");
@@ -468,6 +775,9 @@ function diagramSvgMarkup(chart, positions, width, height) {
         <marker id="lc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#737986"></path>
         </marker>
+        <pattern id="lc-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="6" stroke="#f08989" stroke-width="1" stroke-opacity="0.5"></line>
+        </pattern>
         ${clipDefs}
       </defs>
       <rect width="${width}" height="${height}" rx="14" fill="#121315"></rect>
@@ -510,6 +820,64 @@ function updateDiagramGeometry(svg, positions) {
       text.setAttribute("y", (geometry.my - 6).toFixed(1));
     }
   });
+  updateDiagramFocusOverlay(svg);
+}
+
+function updateDiagramFocusOverlay(svg) {
+  if (!svg) return;
+  let overlay = svg.querySelector(".lc-focus-overlay");
+  const selectedId = diagramUi.selectedNodeId;
+  const positions = diagramUi.positions || {};
+  const position = selectedId ? positions[String(selectedId)] : null;
+  if (!selectedId || !position) {
+    if (overlay) overlay.remove();
+    return;
+  }
+  if (!overlay) {
+    overlay = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    overlay.setAttribute("class", "lc-focus-overlay");
+    overlay.setAttribute("pointer-events", "none");
+    overlay.setAttribute("aria-hidden", "true");
+    svg.appendChild(overlay);
+  }
+  const baseWidth = Number(svg.dataset.baseWidth) || diagramUi.baseWidth || 760;
+  const baseHeight = Number(svg.dataset.baseHeight) || diagramUi.baseHeight || 430;
+  const pad = 9;
+  const arm = 14;
+  const x = position.x - pad;
+  const y = position.y - pad;
+  const w = DIAGRAM_CARD_W + pad * 2;
+  const h = DIAGRAM_CARD_H + pad * 2;
+  const bracketPath = [
+    `M ${x} ${y + arm} L ${x} ${y} L ${x + arm} ${y}`,
+    `M ${x + w - arm} ${y} L ${x + w} ${y} L ${x + w} ${y + arm}`,
+    `M ${x + w} ${y + h - arm} L ${x + w} ${y + h} L ${x + w - arm} ${y + h}`,
+    `M ${x + arm} ${y + h} L ${x} ${y + h} L ${x} ${y + h - arm}`,
+  ].join(" ");
+  const cx = position.x + DIAGRAM_CARD_W / 2;
+  const cy = position.y + DIAGRAM_CARD_H / 2;
+  overlay.innerHTML = `
+    <line class="lc-crosshair" x1="0" y1="${cy.toFixed(1)}" x2="${baseWidth}" y2="${cy.toFixed(1)}"></line>
+    <line class="lc-crosshair" x1="${cx.toFixed(1)}" y1="0" x2="${cx.toFixed(1)}" y2="${baseHeight}"></line>
+    <path class="lc-brackets" d="${bracketPath}"></path>
+  `;
+}
+
+function diagramStatusSwatchSvg(status, color) {
+  const stroke = esc(color);
+  let inner = "";
+  if (status === "excluded") {
+    inner = `<rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${stroke}" stroke-width="1" stroke-dasharray="1.5 1.5"></rect><line x1="3" y1="11" x2="11" y2="3" stroke="${stroke}" stroke-width="1.2"></line>`;
+  } else if (status === "open") {
+    inner = `<rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${stroke}" stroke-width="1.7" pathLength="100" stroke-dasharray="0 9 82 9"></rect>`;
+  } else if (status === "candidate") {
+    inner = `<rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-dasharray="2.2 2"></rect>`;
+  } else if (status === "probable") {
+    inner = `<rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${stroke}" stroke-width="1.3"></rect>`;
+  } else {
+    inner = `<rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="none" stroke="${stroke}" stroke-width="1.8"></rect>`;
+  }
+  return `<svg class="identity-ring-swatch-svg" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
 
 function diagramLegendMarkup(chart) {
@@ -520,10 +888,10 @@ function diagramLegendMarkup(chart) {
     ...presentTypes.filter((type) => !DIAGRAM_ENTITY_TYPES.includes(type)),
   ];
   const typeItems = orderedTypes.map((type) => `
-    <span class="identity-legend-item"><span class="identity-dot" style="background:${diagramEntityColor(type)}"></span>${esc(diagramEntityLabel(type))}</span>
+    <span class="identity-legend-item">${diagramShapeSvg(diagramMarkShape(type), diagramEntityColor(type), 11)}${esc(diagramEntityLabel(type))}</span>
   `).join("");
   const statusItems = DIAGRAM_STATUSES.map((status) => `
-    <span class="identity-legend-item"><span class="identity-ring-swatch" style="border-color:${DIAGRAM_STATUS_COLORS[status]};${DIAGRAM_STATUS_DASH[status] ? `border-style:dashed;` : ""}"></span>${esc(DIAGRAM_STATUS_LABELS[status])}</span>
+    <span class="identity-legend-item">${diagramStatusSwatchSvg(status, DIAGRAM_STATUS_COLORS[status])}${esc(DIAGRAM_STATUS_LABELS[status])}</span>
   `).join("");
   return `
     <div class="identity-legend-group">${typeItems || `<span class="muted small">No identity types yet</span>`}</div>
@@ -589,6 +957,24 @@ function bindIdentityPhotoFallbacks(root) {
   });
 }
 
+function diagramEvidenceItemMarkup(item, evidenceId) {
+  const sourceUrl = String(item?.source_url || "");
+  const href = safeUrl(sourceUrl);
+  const metaBits = [];
+  if (item?.parser_version) metaBits.push(String(item.parser_version));
+  if (item?.retrieved_at) metaBits.push(fmtTime(item.retrieved_at));
+  return `
+    <div class="identity-evidence-item">
+      <div class="row wrap gap-sm identity-evidence-head">
+        <span class="mono small">${esc(evidenceId)}</span>
+        <button type="button" class="chip-link" data-inspector-evidence="${esc(evidenceId)}">Open evidence</button>
+      </div>
+      ${sourceUrl ? `<div class="muted small identity-evidence-source">${href ? externalAnchor(href, lcTruncate(sourceUrl, 54), "identity-evidence-link") : esc(lcTruncate(sourceUrl, 60))}</div>` : ""}
+      ${metaBits.length ? `<div class="mono muted small identity-evidence-meta">${esc(metaBits.join(" · "))}</div>` : ""}
+    </div>
+  `;
+}
+
 function renderDiagramInspector() {
   const container = document.getElementById("diagram-inspector");
   if (!container) return;
@@ -601,6 +987,8 @@ function renderDiagramInspector() {
   if (diagramUi.selectedNodeId && nodeById.has(String(diagramUi.selectedNodeId))) {
     const node = nodeById.get(String(diagramUi.selectedNodeId));
     const type = diagramEntityType(node);
+    const family = diagramMarkFamily(type);
+    const shapeSvg = diagramShapeSvg(diagramMarkShape(type), diagramEntityColor(type), 12);
     const status = diagramStatus(node);
     const pairs = diagramIdentityPairs(node);
     const identifiers = Array.isArray(node.identifiers) ? node.identifiers.filter(Boolean) : [];
@@ -610,11 +998,16 @@ function renderDiagramInspector() {
       (edge) => String(edge.source_id) === String(node.id) || String(edge.target_id) === String(node.id)
     );
     const profileUrl = safeUrl(node.profile_url);
+    const photoUrl = diagramPhotoUrl(node);
+    const tallPhoto = ["person", "profile", "photo"].includes(type);
+    const hero = photoUrl
+      ? `<div class="identity-inspector-hero ${tallPhoto ? "is-portrait" : ""}"><img data-identity-photo src="${esc(photoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>`
+      : "";
     html = `
       <div class="identity-inspector-head">
         ${diagramIdentityAvatarMarkup(node, "identity-avatar-lg")}
         <div class="identity-inspector-title">
-          <div class="eyebrow accent">${esc(diagramEntityLabel(type))}</div>
+          <div class="eyebrow accent identity-inspector-eyebrow">${shapeSvg}<span>${esc(family.label.toUpperCase())} · ${esc(diagramEntityLabel(type))}</span></div>
           <h3>${esc(node.name || node.label || node.id)}</h3>
           <div class="row wrap gap-sm">
             <span class="pill identity-status-pill status-${esc(status)}">${esc(diagramStatusLabel(node))}</span>
@@ -623,6 +1016,7 @@ function renderDiagramInspector() {
           </div>
         </div>
       </div>
+      ${hero}
       ${profileUrl ? `<div class="identity-inspector-link">${externalAnchor(profileUrl, diagramUrlHost(profileUrl) || profileUrl, "identity-profile-link")}</div>` : ""}
       <div class="identity-inspector-actions">
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-copy-brief>Copy AI brief</button>
@@ -657,13 +1051,7 @@ function renderDiagramInspector() {
           <div class="stack">
             ${evidenceIds.map((evidenceId) => {
               const item = evidenceItems.find((ev) => String(ev.id) === String(evidenceId)) || { id: evidenceId };
-              return `
-                <div class="identity-evidence-item">
-                  <div class="mono small">${esc(evidenceId)}</div>
-                  ${item.source_url ? `<div class="muted small identity-evidence-url">${esc(item.source_url)}</div>` : ""}
-                  <button type="button" class="chip-link" data-inspector-evidence="${esc(evidenceId)}">Open evidence</button>
-                </div>
-              `;
+              return diagramEvidenceItemMarkup(item, evidenceId);
             }).join("")}
           </div>
         ` : `<div class="empty-note">No evidence linked to this identity yet.</div>`}
@@ -727,13 +1115,7 @@ function renderDiagramInspector() {
           <div class="stack">
             ${evidenceIds.map((evidenceId) => {
               const item = evidenceItems.find((ev) => String(ev.id) === String(evidenceId)) || { id: evidenceId };
-              return `
-                <div class="identity-evidence-item">
-                  <div class="mono small">${esc(evidenceId)}</div>
-                  ${item.source_url ? `<div class="muted small identity-evidence-url">${esc(item.source_url)}</div>` : ""}
-                  <button type="button" class="chip-link" data-inspector-evidence="${esc(evidenceId)}">Open evidence</button>
-                </div>
-              `;
+              return diagramEvidenceItemMarkup(item, evidenceId);
             }).join("")}
           </div>
         ` : `<div class="empty-note">No evidence linked to this relationship.</div>`}
@@ -822,16 +1204,21 @@ function applyDiagramSelection() {
       relatedNodes.add(edge.dataset.targetId);
     }
   }
+  const hasFocus = Boolean(selectedNode || selectedEdge);
+  svg.classList.toggle("has-focus", hasFocus);
   svg.querySelectorAll(".lc-node").forEach((node) => {
     const id = node.dataset.nodeId;
     node.classList.toggle("is-selected", Boolean(selectedNode) && id === selectedNode);
     node.classList.toggle("is-connected", relatedNodes.has(id) && id !== selectedNode);
+    node.classList.toggle("is-focus-dim", hasFocus && !relatedNodes.has(id));
   });
   svg.querySelectorAll(".lc-edge").forEach((edge) => {
     const id = edge.dataset.edgeId;
     edge.classList.toggle("is-selected", Boolean(selectedEdge) && id === selectedEdge);
     edge.classList.toggle("is-connected", relatedEdges.has(id) && id !== selectedEdge);
+    edge.classList.toggle("is-focus-dim", hasFocus && !relatedEdges.has(id));
   });
+  updateDiagramFocusOverlay(svg);
 }
 
 function applyDiagramFilters() {
@@ -885,14 +1272,29 @@ function applyDiagramZoom() {
   if (label) label.textContent = `${Math.round(zoom * 100)}%`;
 }
 
-function fitDiagramToWidth() {
+function fitDiagramToView() {
   const wrap = document.querySelector("#diagram-body .link-chart-wrap");
   const svg = document.querySelector("#diagram-body .link-chart-svg");
-  if (!wrap || !svg) return;
+  if (!wrap || !svg) return false;
+  if (!wrap.clientWidth || !wrap.clientHeight) return false;
   const baseWidth = Number(svg.dataset.baseWidth) || diagramUi.baseWidth || 760;
-  const available = Math.max(280, wrap.clientWidth - 18);
-  diagramUi.zoom = Math.min(1.15, Math.max(0.4, available / baseWidth));
+  const baseHeight = Number(svg.dataset.baseHeight) || diagramUi.baseHeight || 430;
+  const availableWidth = Math.max(220, wrap.clientWidth - 22);
+  const availableHeight = Math.max(200, wrap.clientHeight - 22);
+  diagramUi.zoom = Math.min(
+    1.15,
+    Math.max(0.35, Math.min(availableWidth / baseWidth, availableHeight / baseHeight))
+  );
   applyDiagramZoom();
+  const maxScrollX = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+  const maxScrollY = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+  wrap.scrollLeft = maxScrollX / 2;
+  wrap.scrollTop = maxScrollY / 2;
+  return true;
+}
+
+function fitDiagramToWidth() {
+  return fitDiagramToView();
 }
 
 function syncDiagramControls() {
@@ -922,29 +1324,49 @@ function populateDiagramFilterControls() {
 function setDiagramHover(target) {
   const svg = document.querySelector("#diagram-body .link-chart-svg");
   if (!svg) return;
-  svg.querySelectorAll(".is-hovered, .is-hover-neighbor, .is-hover-edge").forEach((el) => {
-    el.classList.remove("is-hovered", "is-hover-neighbor", "is-hover-edge");
+  svg.classList.remove("has-hover-focus");
+  svg.querySelectorAll(".is-hovered, .is-hover-neighbor, .is-hover-edge, .is-hover-dim").forEach((el) => {
+    el.classList.remove("is-hovered", "is-hover-neighbor", "is-hover-edge", "is-hover-dim");
   });
   if (!target) return;
   const edge = target.closest(".lc-edge");
+  const node = edge ? null : target.closest(".lc-node");
+  if (!edge && !node) return;
+  const focusNodes = new Set();
+  const focusEdges = new Set();
   if (edge) {
     edge.classList.add("is-hovered");
-    svg.querySelectorAll(".lc-node").forEach((nodeEl) => {
-      if (nodeEl.dataset.nodeId === edge.dataset.sourceId || nodeEl.dataset.nodeId === edge.dataset.targetId) {
-        nodeEl.classList.add("is-hover-neighbor");
+    focusEdges.add(edge.dataset.edgeId);
+    focusNodes.add(edge.dataset.sourceId);
+    focusNodes.add(edge.dataset.targetId);
+  } else if (node) {
+    const nodeId = node.dataset.nodeId;
+    node.classList.add("is-hovered");
+    focusNodes.add(nodeId);
+    svg.querySelectorAll(".lc-edge").forEach((edgeEl) => {
+      if (edgeEl.dataset.sourceId === nodeId || edgeEl.dataset.targetId === nodeId) {
+        edgeEl.classList.add("is-hover-edge");
+        focusEdges.add(edgeEl.dataset.edgeId);
+        focusNodes.add(edgeEl.dataset.sourceId);
+        focusNodes.add(edgeEl.dataset.targetId);
       }
     });
-    return;
   }
-  const node = target.closest(".lc-node");
-  if (!node) return;
-  node.classList.add("is-hovered");
+  svg.classList.add("has-hover-focus");
+  svg.querySelectorAll(".lc-node").forEach((nodeEl) => {
+    const id = nodeEl.dataset.nodeId;
+    if (focusNodes.has(id)) {
+      if (nodeEl !== node) nodeEl.classList.add("is-hover-neighbor");
+    } else {
+      nodeEl.classList.add("is-hover-dim");
+    }
+  });
   svg.querySelectorAll(".lc-edge").forEach((edgeEl) => {
-    if (edgeEl.dataset.sourceId === node.dataset.nodeId || edgeEl.dataset.targetId === node.dataset.nodeId) {
-      edgeEl.classList.add("is-hover-edge");
-      const otherId = edgeEl.dataset.sourceId === node.dataset.nodeId ? edgeEl.dataset.targetId : edgeEl.dataset.sourceId;
-      const other = svg.querySelector(`.lc-node[data-node-id="${CSS.escape(otherId || "")}"]`);
-      if (other) other.classList.add("is-hover-neighbor");
+    const id = edgeEl.dataset.edgeId;
+    if (focusEdges.has(id)) {
+      if (edgeEl !== edge) edgeEl.classList.add("is-hover-edge");
+    } else {
+      edgeEl.classList.add("is-hover-dim");
     }
   });
 }
@@ -1022,11 +1444,21 @@ function bindDiagramInteractions(container) {
   svg.addEventListener("pointerover", (event) => setDiagramHover(event.target));
   svg.addEventListener("pointerleave", () => setDiagramHover(null));
   wrap.addEventListener("wheel", (event) => {
-    if (!event.ctrlKey && !event.metaKey) return;
+    if (event.shiftKey && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
-    const factor = event.deltaY < 0 ? 1.1 : 0.9;
-    diagramUi.zoom = Math.min(2.4, Math.max(0.4, (Number(diagramUi.zoom) || 1) * factor));
+    const rect = wrap.getBoundingClientRect();
+    const mx = event.clientX - rect.left;
+    const my = event.clientY - rect.top;
+    const oldZoom = Number(diagramUi.zoom) || 1;
+    const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+    const newZoom = Math.min(2.4, Math.max(0.4, oldZoom * factor));
+    if (newZoom === oldZoom) return;
+    const worldX = (wrap.scrollLeft + mx) / oldZoom;
+    const worldY = (wrap.scrollTop + my) / oldZoom;
+    diagramUi.zoom = newZoom;
     applyDiagramZoom();
+    wrap.scrollLeft = worldX * newZoom - mx;
+    wrap.scrollTop = worldY * newZoom - my;
   }, { passive: false });
   bindIdentityPhotoFallbacks(container);
   bindIdentityPhotoFallbacks(svg);
@@ -1077,6 +1509,9 @@ function renderDiagram() {
     diagramUi.zoom = 1;
     diagramUi.selectedNodeId = null;
     diagramUi.selectedEdgeId = null;
+    diagramUi.positions = null;
+    diagramUi.seenNodeIds = new Set();
+    diagramUi.autoFitPending = true;
   }
   if (diagramUi.selectedNodeId && !nodes.some((node) => String(node.id) === String(diagramUi.selectedNodeId))) {
     diagramUi.selectedNodeId = null;
@@ -1089,6 +1524,7 @@ function renderDiagram() {
   if (stats) stats.textContent = `${nodes.length} identities · ${edges.length} relationships`;
   if (legend) legend.innerHTML = diagramLegendMarkup(chart);
   if (!chart || !nodes.length) {
+    diagramUi.seenNodeIds = new Set();
     container.innerHTML = `
       <div class="empty-note diagram-empty identity-empty">
         <div class="identity-empty-title">No identities in this link chart yet</div>
@@ -1098,10 +1534,18 @@ function renderDiagram() {
     if (stats) stats.textContent = "0 identities · 0 relationships";
     return;
   }
+  const currentIds = nodes.map((node) => String(node.id));
+  const newNodeIds = new Set();
+  if (diagramUi.seenNodeIds.size > 0) {
+    currentIds.forEach((id) => {
+      if (!diagramUi.seenNodeIds.has(id)) newNodeIds.add(id);
+    });
+  }
+  diagramUi.seenNodeIds = new Set(currentIds);
   const { positions, width, height } = resolveDiagramPositions(chart);
-  const svgMarkup = diagramSvgMarkup(chart, positions, width, height);
+  const svgMarkup = diagramSvgMarkup(chart, positions, width, height, newNodeIds);
   container.innerHTML = `
-    <div class="diagram-hint muted small">Drag cards to rearrange · drag canvas to pan · Ctrl+scroll to zoom · click an identity or relationship to inspect its evidence.</div>
+    <div class="diagram-hint muted small">Drag cards to rearrange · drag canvas to pan · scroll to zoom · click an identity or relationship to inspect its evidence and provenance.</div>
     <div class="identity-graph-container">
       <div class="identity-graph-layout">
         <div class="identity-graph-main">
@@ -1135,6 +1579,9 @@ function renderDiagram() {
   applyDiagramSelection();
   applyDiagramFilters();
   applyDiagramZoom();
+  if (diagramUi.autoFitPending && fitDiagramToView()) {
+    diagramUi.autoFitPending = false;
+  }
   renderDiagramInspector();
   bindIdentityPhotoFallbacks(container);
 }
@@ -1516,7 +1963,7 @@ function initDiagramControls() {
   bind("diagram-download-mermaid-btn", () => downloadDiagramFormat("mermaid"));
   bind("diagram-download-json-btn", () => downloadDiagramFormat("json"));
   bind("diagram-download-markdown-btn", () => downloadDiagramFormat("markdown"));
-  bind("diagram-fit-btn", fitDiagramToWidth);
+  bind("diagram-fit-btn", fitDiagramToView);
   bind("diagram-zoom-in-btn", () => {
     diagramUi.zoom = Math.min(2.4, (Number(diagramUi.zoom) || 1) * 1.15);
     applyDiagramZoom();
@@ -1526,11 +1973,22 @@ function initDiagramControls() {
     applyDiagramZoom();
   });
   bind("diagram-layout-btn", () => {
-    if (!state.activeCaseId) return;
-    clearDiagramPositions(state.activeCaseId);
+    if (!state.activeCaseId || !state.diagram) return;
+    const layout = diagramDefaultLayout(state.diagram);
+    saveDiagramPositions(state.activeCaseId, layout.positions);
+    diagramUi.positions = null;
+    diagramUi.autoFitPending = true;
     renderDiagram();
-    fitDiagramToWidth();
-    toast("Layout reset to identity columns");
+    toast("Columns layout applied");
+  });
+  bind("diagram-force-btn", () => {
+    if (!state.activeCaseId || !state.diagram) return;
+    const layout = diagramForceLayout(state.diagram);
+    saveDiagramPositions(state.activeCaseId, layout.positions);
+    diagramUi.positions = null;
+    diagramUi.autoFitPending = true;
+    renderDiagram();
+    toast("Force layout applied");
   });
   const search = document.getElementById("diagram-search-input");
   if (search) {

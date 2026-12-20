@@ -217,7 +217,7 @@
                     <div>
                       <div class="eyebrow accent">IDENTITY LINK CHART</div>
                       <h2>Identity graph</h2>
-                      <p class="hint">Map identities (name, username, email, phone, photo, profile, organization, location) and their evidence-linked relationships. Filter, drag, zoom, inspect evidence, and export SVG / Mermaid / JSON / Markdown.</p>
+                      <p class="hint">Map identities (name, username, email, phone, photo, profile, organization, location) and their evidence-linked relationships. Shape encodes identity family, the outer ring encodes status, and the inspector shows linked evidence. Filter, drag, scroll to zoom, fit, and export SVG / Mermaid / JSON / Markdown.</p>
                     </div>
                     <div class="row wrap gap-sm diagram-toolbar">
                       <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">+ Identity</button>
@@ -242,8 +242,9 @@
                       <span id="diagram-zoom-label" class="mono small">100%</span>
                       <button class="icon-btn identity-tool-btn" id="diagram-zoom-in-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
                     </div>
-                    <button class="btn btn-ghost btn-sm" id="diagram-fit-btn" type="button" title="Fit graph to width">Fit</button>
-                    <button class="btn btn-ghost btn-sm" id="diagram-layout-btn" type="button" title="Reset saved card positions">Auto layout</button>
+                    <button class="btn btn-ghost btn-sm" id="diagram-fit-btn" type="button" title="Fit graph to view">Fit</button>
+                    <button class="btn btn-ghost btn-sm" id="diagram-layout-btn" type="button" title="Arrange identities in type-grouped columns">Columns</button>
+                    <button class="btn btn-ghost btn-sm" id="diagram-force-btn" type="button" title="Arrange identities with a force-directed layout">Force layout</button>
                   </div>
                   <div class="row wrap identity-meta-row">
                     <div id="diagram-stats" class="muted small"></div>

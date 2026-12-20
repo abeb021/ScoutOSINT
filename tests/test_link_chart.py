@@ -182,8 +182,13 @@ def test_link_chart_identity_fields_validation_exports_and_dossier(tmp_path: Pat
         assert chart_node["username"] == "alice"
         assert chart_node["email"] == "alice@example.org"
         assert chart_node["status"] == "confirmed"
+        assert chart_node["mark_family"] == "identity"
+        assert chart_node["mark_shape"] == "circle"
         assert chart_node["evidence_ids"] == [evidence_id]
         assert chart_node["evidence"][0]["id"] == evidence_id
+        chart_photo = next(item for item in chart["nodes"] if item["id"] == photo_node["id"])
+        assert chart_photo["mark_family"] == "artifact"
+        assert chart_photo["mark_shape"] == "diamond"
         chart_edge = next(item for item in chart["edges"] if item["kind"] == "has_photo")
         assert chart_edge["evidence_ids"] == [evidence_id]
         assert chart_edge["label"] == "has photo"
@@ -214,6 +219,11 @@ def test_link_chart_identity_fields_validation_exports_and_dossier(tmp_path: Pat
         assert "<image" in svg.text
         assert "lc-status-confirmed" in svg.text
         assert "confirmed" in svg.text
+        assert "lc-type-shape" in svg.text
+        assert "lc-status-ring" in svg.text
+        assert 'data-mark-family="identity"' in svg.text
+        assert 'data-mark-shape="circle"' in svg.text
+        assert 'data-mark-shape="diamond"' in svg.text
 
         dossier = client.get(f"/api/cases/{case_id}/dossier", headers=HEADERS).json()
         assert dossier["target"]["name"] == "Alice Profile"
@@ -256,6 +266,78 @@ def test_link_chart_identity_fields_validation_exports_and_dossier(tmp_path: Pat
         sdk_chart = sdk.get_diagram(case_id)
         assert any(item["name"] == "Bob Email" for item in sdk_chart["nodes"])
         assert isinstance(sdk.get_diagram(case_id, format="markdown"), str)
+
+
+def test_link_chart_shape_families_status_rings_and_excluded_hatch_exports(
+    tmp_path: Path,
+) -> None:
+    with make_client(tmp_path) as client:
+        created = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD)
+        assert created.status_code == 200
+        case_id = created.json()["id"]
+
+        def add_entity(payload: dict[str, object]) -> dict[str, Any]:
+            response = client.post(f"/api/cases/{case_id}/entities", headers=HEADERS, json=payload)
+            assert response.status_code == 200, response.text
+            return cast(dict[str, Any], response.json()["node"])
+
+        person = add_entity({"name": "Alice", "entity_type": "person", "status": "confirmed"})
+        username = add_entity({"name": "@alice", "entity_type": "username", "status": "candidate"})
+        email = add_entity(
+            {
+                "name": "alice@example.org",
+                "entity_type": "email",
+                "email": "alice@example.org",
+                "status": "open",
+            }
+        )
+        domain = add_entity({"name": "example.org", "entity_type": "domain", "status": "probable"})
+        photo = add_entity({"name": "alice.png", "entity_type": "photo", "status": "excluded"})
+        note = add_entity({"name": "Uncategorised lead", "entity_type": "other"})
+
+        for source, target, kind in (
+            (person["id"], username["id"], "has_username"),
+            (person["id"], email["id"], "has_email"),
+            (person["id"], domain["id"], "owns"),
+            (person["id"], photo["id"], "has_photo"),
+        ):
+            response = client.post(
+                f"/api/cases/{case_id}/relationships",
+                headers=HEADERS,
+                json={"source_id": source, "target_id": target, "kind": kind},
+            )
+            assert response.status_code == 200, response.text
+
+        chart = client.get(f"/api/cases/{case_id}/diagram", headers=HEADERS).json()
+        by_id = {node["id"]: node for node in chart["nodes"]}
+        expected = {
+            person["id"]: ("identity", "circle"),
+            username["id"]: ("identity", "circle"),
+            email["id"]: ("contact", "triangle"),
+            domain["id"]: ("infrastructure", "square"),
+            photo["id"]: ("artifact", "diamond"),
+            note["id"]: ("note", "hollow"),
+        }
+        for node_id, (family, shape) in expected.items():
+            assert by_id[node_id]["mark_family"] == family
+            assert by_id[node_id]["mark_shape"] == shape
+        assert by_id[person["id"]]["degree"] == 4
+
+        svg = client.get(f"/api/cases/{case_id}/diagram?format=svg", headers=HEADERS)
+        assert svg.status_code == 200
+        body = svg.text
+        for shape in ("circle", "triangle", "square", "diamond", "hollow"):
+            assert f'data-mark-shape="{shape}"' in body
+        assert 'class="lc-type-shape"' in body
+        assert 'class="lc-status-ring"' in body
+        assert 'pathLength="100" stroke-dasharray="0 8 84 8"' in body
+        assert 'stroke-dasharray="4 3"' in body
+        assert 'font-style="italic"' in body
+        assert 'class="lc-hatch"' in body
+        assert "url(#lc-hatch)" in body
+        assert 'text-decoration="line-through"' in body
+        assert 'data-mark-family="contact"' in body
+        assert 'data-mark-family="infrastructure"' in body
 
 
 def test_link_chart_entities_relationships_diagram_formats_and_sdk(tmp_path: Path) -> None:
