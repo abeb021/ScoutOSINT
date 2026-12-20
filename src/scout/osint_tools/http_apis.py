@@ -132,6 +132,8 @@ def _status_error(provider: str, status: int, body: bytes, secret: str | None) -
         base = f"{provider} denied access (HTTP 403); check API key permissions or account access"
     elif status == 404:
         base = f"{provider} returned HTTP 404 (not found)"
+    elif status == 422:
+        base = f"{provider} rejected the request (HTTP 422)"
     elif status == 429:
         base = f"{provider} rate limit or quota exceeded (HTTP 429); retry later"
     else:
@@ -452,6 +454,96 @@ def shodan_host_lookup(
     if not isinstance(payload, dict):
         raise OsintToolError("Shodan returned unexpected response shape")
     return _normalize_shodan_payload(result, payload, target_ip)
+
+
+def shodan_search(
+    query: str,
+    *,
+    max_results: int = 5,
+    api_key: str | None = None,
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    """Run a passive Shodan banner/keyword search (reads Shodan's existing index)."""
+
+    payload_query = query.strip() if isinstance(query, str) else ""
+    if not payload_query or len(payload_query) > 200:
+        raise OsintToolError("query must be 1-200 characters")
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise OsintToolError("max_results must be an integer between 1 and 10")
+    if not 1 <= max_results <= 10:
+        raise OsintToolError("max_results must be an integer between 1 and 10")
+
+    key = _api_key(api_key, "SHODAN_API_KEY", "shodan_search")
+    _, payload = _request_json(
+        "Shodan",
+        f"{SHODAN_API_URL}/shodan/host/search",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        params={"key": key, "query": payload_query, "page": "1"},
+        client=client,
+        timeout=timeout,
+        secret=key,
+    )
+    if not isinstance(payload, dict):
+        raise OsintToolError("Shodan returned unexpected response shape")
+    raw_matches = payload.get("matches")
+    if not isinstance(raw_matches, list):
+        raise OsintToolError(
+            "Shodan returned an empty or unexpected reply, so nothing is known about this query"
+        )
+    total = _number_or_none(payload.get("total"))
+    if not raw_matches:
+        if total:
+            raise OsintToolError(f"Shodan counts {total} results but sent none of them")
+        if total is None:
+            raise OsintToolError(
+                "Shodan sent no results and no total, so nothing is known about this query"
+            )
+        return {
+            "source": "shodan",
+            "query": payload_query,
+            "found": False,
+            "total": 0,
+            "matches": [],
+            "truncated": False,
+        }
+
+    matches: list[dict[str, Any]] = []
+    for item in raw_matches[:max_results]:
+        if not isinstance(item, dict):
+            continue
+        raw_location = item.get("location")
+        location: dict[str, Any] = raw_location if isinstance(raw_location, dict) else {}
+        raw_banner = item.get("banner")
+        banner = raw_banner.strip() if isinstance(raw_banner, str) and raw_banner.strip() else None
+        if banner is not None and len(banner) > MAX_SHODAN_BANNER_CHARS:
+            banner = banner[:MAX_SHODAN_BANNER_CHARS]
+        matches.append(
+            {
+                "ip": _text_or_none(item.get("ip_str")),
+                "port": _number_or_none(item.get("port")),
+                "org": _text_or_none(item.get("org")),
+                "product": _text_or_none(item.get("product")),
+                "version": _text_or_none(item.get("version")),
+                "transport": _text_or_none(item.get("transport")),
+                "hostnames": _string_list(item.get("hostnames"), limit=10),
+                "domains": _string_list(item.get("domains"), limit=10),
+                "country_name": _text_or_none(location.get("country_name")),
+                "country_code": _text_or_none(location.get("country_code")),
+                "city": _text_or_none(location.get("city")),
+                "timestamp": _text_or_none(item.get("timestamp")),
+                "cpe": _string_list(item.get("cpe"), limit=20),
+                "banner": banner,
+            }
+        )
+    return {
+        "source": "shodan",
+        "query": payload_query,
+        "found": bool(matches),
+        "total": total,
+        "matches": matches,
+        "truncated": len(raw_matches) > len(matches) or len(raw_matches) > max_results,
+    }
 
 
 def _validate_vt_url(value: str) -> str:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
+import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -39,15 +42,45 @@ from scout.tools.gateway import MCPGateway, ToolGatewayError
 OSINT_TOOL_NAMES = {
     "holehe_check",
     "sherlock_search",
+    "sublist3r_search",
+    "phoneinfoga_search",
+    "generate_dorks",
     "whois_lookup",
     "shodan_host_lookup",
+    "shodan_search",
     "virustotal_lookup",
     "ip2location_lookup",
+    "ipinfo_lookup",
+    "paste_search",
+    "github_lookup",
+    "breach_lookup",
+    "abuseipdb_lookup",
+    "censys_lookup",
 }
-ACTIVE_TOOLS = {"holehe_check", "sherlock_search"}
+ACTIVE_TOOLS = {
+    "holehe_check",
+    "sherlock_search",
+    "sublist3r_search",
+    "phoneinfoga_search",
+}
 PASSIVE_TOOLS = OSINT_TOOL_NAMES - ACTIVE_TOOLS
-API_ENV_VARS = ("SHODAN_API_KEY", "VIRUSTOTAL_API_KEY", "IP2LOCATION_API_KEY")
-BIN_ENV_VARS = ("SCOUT_HOLEHE_BIN", "SCOUT_SHERLOCK_BIN")
+API_ENV_VARS = (
+    "SHODAN_API_KEY",
+    "VIRUSTOTAL_API_KEY",
+    "IP2LOCATION_API_KEY",
+    "HIBP_API_KEY",
+    "ABUSEIPDB_API_KEY",
+    "CENSYS_API_ID",
+    "CENSYS_SECRET",
+)
+OPTIONAL_ENV_VARS = ("IPINFO_TOKEN", "GITHUB_TOKEN", "SCOUT_OSINT_ALLOW_ACTIVE")
+BIN_ENV_VARS = (
+    "SCOUT_HOLEHE_BIN",
+    "SCOUT_SHERLOCK_BIN",
+    "SCOUT_SUBLIST3R_BIN",
+    "SCOUT_PHONEINFOGA_BIN",
+)
+_PRECONDITION_RE = re.compile(r"(?i:requires)\s+[A-Z][A-Z0-9_]*")
 
 
 def _client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.Client:
@@ -89,7 +122,7 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
     assert initialize is not None
     assert initialize["result"]["serverInfo"] == {
         "name": "scout-osint-mcp",
-        "version": "0.1.0",
+        "version": "0.2.0",
     }
     assert initialize["result"]["capabilities"] == {"tools": {}}
     assert (
@@ -103,7 +136,8 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
     listed = osint_server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     assert listed is not None
     tools: list[dict[str, Any]] = listed["result"]["tools"]
-    assert {tool["name"] for tool in tools} == OSINT_TOOL_NAMES
+    # Passive mode is the default: active enumeration tools are not listed.
+    assert {tool["name"] for tool in tools} == PASSIVE_TOOLS
     for tool in tools:
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
@@ -112,11 +146,14 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
         assert tool["outputSchema"]["type"] == "object"
         annotations = tool["annotations"]
         assert annotations["destructiveHint"] is False
-        assert annotations["openWorldHint"] is True
-        if tool["name"] in ACTIVE_TOOLS:
-            assert annotations["readOnlyHint"] is False
+        if tool["name"] == "generate_dorks":
+            assert annotations["openWorldHint"] is False
         else:
-            assert annotations["readOnlyHint"] is True
+            assert annotations["openWorldHint"] is True
+        assert annotations["readOnlyHint"] is True
+        assert "[passive]" in tool["description"]
+
+    assert all(not _PRECONDITION_RE.search(tool["description"]) for tool in tools)
 
     vt_schema = next(tool for tool in tools if tool["name"] == "virustotal_lookup")
     assert vt_schema["inputSchema"]["required"] == ["indicator"]
@@ -127,58 +164,149 @@ def test_osint_mcp_initialize_list_and_annotations() -> None:
         "url",
         "hash",
     ]
+    dorks_schema = next(tool for tool in tools if tool["name"] == "generate_dorks")
+    assert dorks_schema["inputSchema"]["required"] == ["target"]
 
     unknown = osint_server.handle_message({"jsonrpc": "2.0", "id": 4, "method": "not-a-method"})
     assert unknown is not None
     assert unknown["error"]["code"] == -32601
 
 
+def test_osint_mcp_active_gating_and_cli_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(osint_server.ALLOW_ACTIVE_ENV, raising=False)
+    called = False
+
+    def should_not_call(email: str) -> dict[str, Any]:
+        nonlocal called
+        called = True
+        return {"email": email}
+
+    monkeypatch.setattr(osint_server, "holehe_check", should_not_call)
+    listed = osint_server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert listed is not None
+    assert {tool["name"] for tool in listed["result"]["tools"]} == PASSIVE_TOOLS
+
+    payload, parsed = _call_mcp_tool("holehe_check", {"email": "user@example.com"})
+    assert payload["isError"] is True
+    assert parsed["status"] == "disabled_in_passive_mode"
+    assert parsed["tool"] == "holehe_check"
+    assert parsed["noise"] == "active/high"
+    assert "--allow-active" in parsed["how_to_enable"]
+    assert osint_server.ALLOW_ACTIVE_ENV in parsed["how_to_enable"]
+    assert called is False
+
+    monkeypatch.setenv(osint_server.ALLOW_ACTIVE_ENV, "1")
+    listed_active = osint_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert listed_active is not None
+    active_tools = listed_active["result"]["tools"]
+    assert {tool["name"] for tool in active_tools} == OSINT_TOOL_NAMES
+    for tool in active_tools:
+        assert not _PRECONDITION_RE.search(tool["description"])
+        if tool["name"] in ACTIVE_TOOLS:
+            annotations = tool["annotations"]
+            assert annotations["readOnlyHint"] is False
+            assert "[active" in tool["description"]
+            assert "--allow-active" in tool["description"]
+    payload, parsed = _call_mcp_tool("holehe_check", {"email": "user@example.com"})
+    assert payload["isError"] is False
+    assert called is True
+
+    # --allow-active CLI flag enables active tools for the stdio server process.
+    old_env = os.environ.get(osint_server.ALLOW_ACTIVE_ENV)
+    monkeypatch.delenv(osint_server.ALLOW_ACTIVE_ENV, raising=False)
+    stdin = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}) + "\n")
+    stdout = io.StringIO()
+    monkeypatch.setattr("sys.stdin", stdin)
+    monkeypatch.setattr("sys.stdout", stdout)
+    try:
+        osint_server.main(["--allow-active"])
+    finally:
+        if old_env is None:
+            os.environ.pop(osint_server.ALLOW_ACTIVE_ENV, None)
+        else:
+            os.environ[osint_server.ALLOW_ACTIVE_ENV] = old_env
+    response = json.loads(stdout.getvalue().strip())
+    assert {tool["name"] for tool in response["result"]["tools"]} == OSINT_TOOL_NAMES
+
+
 def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_holehe(email: str) -> dict[str, Any]:
-        return {"email": email, "source": "holehe"}
+    monkeypatch.setenv(osint_server.ALLOW_ACTIVE_ENV, "1")
 
-    def fake_sherlock(username: str) -> dict[str, Any]:
-        return {"username": username, "source": "sherlock"}
+    def fake_single(key: str) -> Any:
+        def fake(value: str) -> dict[str, Any]:
+            return {key: value, "source": "fake"}
 
-    def fake_whois(domain: str) -> dict[str, Any]:
-        return {"domain": domain, "source": "rdap.org"}
-
-    def fake_shodan(ip_or_domain: str) -> dict[str, Any]:
-        return {"target": ip_or_domain, "source": "shodan"}
+        return fake
 
     def fake_vt(indicator: str, kind: str = "auto") -> dict[str, Any]:
         return {"indicator": indicator, "kind": kind, "source": "virustotal"}
 
-    def fake_ip2location(ip: str) -> dict[str, Any]:
-        return {"ip": ip, "source": "ip2location.io"}
+    def fake_shodan_search(query: str, max_results: int = 5) -> dict[str, Any]:
+        return {"query": query, "max_results": max_results, "source": "shodan"}
 
-    monkeypatch.setattr(osint_server, "holehe_check", fake_holehe)
-    monkeypatch.setattr(osint_server, "sherlock_search", fake_sherlock)
-    monkeypatch.setattr(osint_server, "whois_lookup", fake_whois)
-    monkeypatch.setattr(osint_server, "shodan_host_lookup", fake_shodan)
-    monkeypatch.setattr(osint_server, "virustotal_lookup", fake_vt)
-    monkeypatch.setattr(osint_server, "ip2location_lookup", fake_ip2location)
+    singletons = {
+        "holehe_check": fake_single("email"),
+        "sherlock_search": fake_single("username"),
+        "sublist3r_search": fake_single("domain"),
+        "phoneinfoga_search": fake_single("phone"),
+        "generate_dorks": fake_single("target"),
+        "whois_lookup": fake_single("domain"),
+        "shodan_host_lookup": fake_single("ip_or_domain"),
+        "virustotal_lookup": fake_vt,
+        "ip2location_lookup": fake_single("ip"),
+        "ipinfo_lookup": fake_single("ip"),
+        "paste_search": fake_single("query"),
+        "github_lookup": fake_single("query"),
+        "breach_lookup": fake_single("email"),
+        "abuseipdb_lookup": fake_single("ip"),
+        "censys_lookup": fake_single("target"),
+        "shodan_search": fake_shodan_search,
+    }
+    for name, fake in singletons.items():
+        monkeypatch.setattr(osint_server, name, fake)
 
     cases: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         (
             "holehe_check",
             {"email": "user@example.com"},
-            {"email": "user@example.com", "source": "holehe"},
+            {"email": "user@example.com", "source": "fake"},
         ),
         (
             "sherlock_search",
             {"username": "@alice"},
-            {"username": "@alice", "source": "sherlock"},
+            {"username": "@alice", "source": "fake"},
+        ),
+        (
+            "sublist3r_search",
+            {"domain": "example.com"},
+            {"domain": "example.com", "source": "fake"},
+        ),
+        (
+            "phoneinfoga_search",
+            {"phone": "+14155552671"},
+            {"phone": "+14155552671", "source": "fake"},
+        ),
+        (
+            "generate_dorks",
+            {"target": "example.com"},
+            {"target": "example.com", "source": "fake"},
         ),
         (
             "whois_lookup",
             {"domain": "example.com"},
-            {"domain": "example.com", "source": "rdap.org"},
+            {"domain": "example.com", "source": "fake"},
         ),
         (
             "shodan_host_lookup",
             {"ip_or_domain": "93.184.216.34"},
-            {"target": "93.184.216.34", "source": "shodan"},
+            {"ip_or_domain": "93.184.216.34", "source": "fake"},
+        ),
+        (
+            "shodan_search",
+            {"query": "apache", "max_results": 3},
+            {"query": "apache", "max_results": 3, "source": "shodan"},
         ),
         (
             "virustotal_lookup",
@@ -193,7 +321,37 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
         (
             "ip2location_lookup",
             {"ip": "8.8.8.8"},
-            {"ip": "8.8.8.8", "source": "ip2location.io"},
+            {"ip": "8.8.8.8", "source": "fake"},
+        ),
+        (
+            "ipinfo_lookup",
+            {"ip": "8.8.8.8"},
+            {"ip": "8.8.8.8", "source": "fake"},
+        ),
+        (
+            "paste_search",
+            {"query": "user@example.com"},
+            {"query": "user@example.com", "source": "fake"},
+        ),
+        (
+            "github_lookup",
+            {"query": "octocat"},
+            {"query": "octocat", "source": "fake"},
+        ),
+        (
+            "breach_lookup",
+            {"email": "user@example.com"},
+            {"email": "user@example.com", "source": "fake"},
+        ),
+        (
+            "abuseipdb_lookup",
+            {"ip": "8.8.8.8"},
+            {"ip": "8.8.8.8", "source": "fake"},
+        ),
+        (
+            "censys_lookup",
+            {"target": "example.com"},
+            {"target": "example.com", "source": "fake"},
         ),
     ]
     for tool_name, arguments, expected in cases:
@@ -201,6 +359,10 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
         assert payload["isError"] is False
         assert payload["content"][0]["text"] == json.dumps(expected, sort_keys=True)
         assert parsed == expected
+
+    payload, parsed = _call_mcp_tool("shodan_search", {"query": "apache", "max_results": True})
+    assert payload["isError"] is True
+    assert "max_results must be an integer" in parsed["error"]
 
     def boom(email: str) -> dict[str, Any]:
         raise RuntimeError("kaboom")
@@ -226,7 +388,12 @@ def test_osint_mcp_dispatch_monkeypatched_functions(monkeypatch: pytest.MonkeyPa
 def test_osint_template_classification_policy_and_server_without_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _clear_env(monkeypatch, *API_ENV_VARS, *BIN_ENV_VARS)
+    _clear_env(
+        monkeypatch,
+        *API_ENV_VARS,
+        *OPTIONAL_ENV_VARS,
+        *BIN_ENV_VARS,
+    )
     templates = mcp_templates()
     template = next(item for item in templates if item.id == "osint-tools")
     assert template.category == "osint"
@@ -241,9 +408,8 @@ def test_osint_template_classification_policy_and_server_without_keys(
     validate_config_for_api(config)
     for value in config.env.values():
         assert value.startswith("${") and value.endswith("}")
-    assert "SHODAN_API_KEY" in config.env
-    assert "VIRUSTOTAL_API_KEY" in config.env
-    assert "IP2LOCATION_API_KEY" in config.env
+    for key in (*API_ENV_VARS, *OPTIONAL_ENV_VARS, *BIN_ENV_VARS):
+        assert key in config.env
 
     for name in ACTIVE_TOOLS:
         override = config.tool_overrides[name]
@@ -256,17 +422,45 @@ def test_osint_template_classification_policy_and_server_without_keys(
         assert override.noise_level in {NoiseLevel.NONE, NoiseLevel.LOW}
         assert override.rate_limit is not None
     assert config.tool_overrides["shodan_host_lookup"].auth_requirements == ["SHODAN_API_KEY"]
+    assert config.tool_overrides["shodan_search"].auth_requirements == ["SHODAN_API_KEY"]
     assert config.tool_overrides["virustotal_lookup"].auth_requirements == ["VIRUSTOTAL_API_KEY"]
     assert config.tool_overrides["ip2location_lookup"].auth_requirements == ["IP2LOCATION_API_KEY"]
+    assert config.tool_overrides["breach_lookup"].auth_requirements == ["HIBP_API_KEY"]
+    assert config.tool_overrides["abuseipdb_lookup"].auth_requirements == ["ABUSEIPDB_API_KEY"]
+    assert config.tool_overrides["censys_lookup"].auth_requirements == [
+        "CENSYS_API_ID",
+        "CENSYS_SECRET",
+    ]
 
-    # Spawning/tool discovery works without any API keys present.
+    # Spawning/discovery works without API keys; passive tools only are listed by default.
     checked = check_server_config(config)
     assert checked["ok"] is True, checked
-    assert len(checked["tools"]) == len(OSINT_TOOL_NAMES)
-    assert {tool["name"] for tool in checked["tools"]} == OSINT_TOOL_NAMES
+    assert len(checked["tools"]) == len(PASSIVE_TOOLS)
+    assert {tool["name"] for tool in checked["tools"]} == PASSIVE_TOOLS
 
     engine = PolicyEngine()
     with MCPGateway([config], timeout=10) as gateway:
+        manifests = {manifest.name: manifest for manifest in gateway.list_manifests()}
+        assert set(manifests) == PASSIVE_TOOLS
+        for name in PASSIVE_TOOLS:
+            manifest = manifests[name]
+            decision = engine.evaluate(manifest, AutonomyMode.RESTRICTED)
+            assert decision.decision is PolicyDecisionType.ALLOW
+        with pytest.raises(ToolGatewayError, match="SHODAN_API_KEY is not set"):
+            gateway.call_tool("osint.shodan_host_lookup", {"ip_or_domain": "8.8.8.8"})
+        with pytest.raises(ToolGatewayError, match="VIRUSTOTAL_API_KEY is not set"):
+            gateway.call_tool("osint.virustotal_lookup", {"indicator": "example.com"})
+        with pytest.raises(ToolGatewayError, match="IP2LOCATION_API_KEY is not set"):
+            gateway.call_tool("osint.ip2location_lookup", {"ip": "8.8.8.8"})
+        with pytest.raises(ToolGatewayError, match="HIBP_API_KEY is not set"):
+            gateway.call_tool("osint.breach_lookup", {"email": "user@example.com"})
+        with pytest.raises(ToolGatewayError, match="ABUSEIPDB_API_KEY is not set"):
+            gateway.call_tool("osint.abuseipdb_lookup", {"ip": "8.8.8.8"})
+        with pytest.raises(ToolGatewayError, match="CENSYS_API_ID is not set"):
+            gateway.call_tool("osint.censys_lookup", {"target": "8.8.8.8"})
+
+    active_config = config.model_copy(update={"args": [*config.args, "--allow-active"]})
+    with MCPGateway([active_config], timeout=10) as gateway:
         manifests = {manifest.name: manifest for manifest in gateway.list_manifests()}
         assert set(manifests) == OSINT_TOOL_NAMES
         for name in ACTIVE_TOOLS:
@@ -284,20 +478,9 @@ def test_osint_template_classification_policy_and_server_without_keys(
             assert allowed.decision is PolicyDecisionType.ALLOW
             unrestricted = engine.evaluate(manifest, AutonomyMode.UNRESTRICTED)
             assert unrestricted.decision is PolicyDecisionType.ALLOW
-        for name in PASSIVE_TOOLS:
-            manifest = manifests[name]
-            decision = engine.evaluate(manifest, AutonomyMode.RESTRICTED)
-            assert decision.decision is PolicyDecisionType.ALLOW
         assert manifests["virustotal_lookup"].rate_limit is not None
         assert manifests["virustotal_lookup"].rate_limit.max_calls == 4
-        assert manifests["shodan_host_lookup"].auth_requirements == ["SHODAN_API_KEY"]
-
-        with pytest.raises(ToolGatewayError, match="SHODAN_API_KEY is not set"):
-            gateway.call_tool("osint.shodan_host_lookup", {"ip_or_domain": "8.8.8.8"})
-        with pytest.raises(ToolGatewayError, match="VIRUSTOTAL_API_KEY is not set"):
-            gateway.call_tool("osint.virustotal_lookup", {"indicator": "example.com"})
-        with pytest.raises(ToolGatewayError, match="IP2LOCATION_API_KEY is not set"):
-            gateway.call_tool("osint.ip2location_lookup", {"ip": "8.8.8.8"})
+        assert manifests["shodan_search"].auth_requirements == ["SHODAN_API_KEY"]
         with pytest.raises(ToolGatewayError, match="invalid email"):
             gateway.call_tool("osint.holehe_check", {"email": "not-an-email"})
 
@@ -333,7 +516,7 @@ def test_holehe_success_parse_env_and_timeout(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: "/usr/bin/holehe" if name == "holehe" else None,
+        lambda name, **_: "/usr/bin/holehe" if name == "holehe" else None,
     )
     captured: dict[str, Any] = {}
 
@@ -357,7 +540,7 @@ def test_holehe_success_parse_env_and_timeout(monkeypatch: pytest.MonkeyPatch) -
     argv = captured["argv"]
     kwargs = captured["kwargs"]
     assert argv[0] == "/usr/bin/holehe"
-    assert "--only-used" in argv
+    assert "--only-used" not in argv
     assert "--no-password-recovery" in argv
     assert "--no-color" in argv
     assert "--" in argv
@@ -383,18 +566,21 @@ def test_holehe_success_parse_env_and_timeout(monkeypatch: pytest.MonkeyPatch) -
         "rate_limited_sites": [],
         "site_error_count": 0,
         "site_errors": [],
+        "not_checked_count": 0,
+        "incomplete": False,
         "websites_checked": 120,
         "duration_seconds": 12.5,
         "truncated": False,
     }
 
-    # No hits is a normal negative result, not an error.
+    # No hits is a normal negative result when at least one site answered.
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda argv, **kwargs: subprocess.CompletedProcess(
             argv,
             0,
+            "[-] unused.example\n"
             "[+] Email used, [-] Email not used\n90 websites checked in 9.0 seconds\n",
             "",
         ),
@@ -403,7 +589,22 @@ def test_holehe_success_parse_env_and_timeout(monkeypatch: pytest.MonkeyPatch) -
     assert negative["found"] is False
     assert negative["used_count"] == 0
     assert negative["used_sites"] == []
+    assert negative["not_used_count"] == 1
     assert negative["websites_checked"] == 90
+
+    # All sites failed/rate-limited is not "nothing found"; it is an unanswered check.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            "[x] slow.example\n[!] broken.example error\n[+] Email used, [-] Email not used\n",
+            "",
+        ),
+    )
+    with pytest.raises(OsintToolError, match="no site answers"):
+        holehe_check("nobody@example.com")
 
     def timed_out(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(argv, 1.0)
@@ -441,7 +642,7 @@ def test_sherlock_success_parse_errors_and_missing_binary(
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: "/usr/bin/sherlock" if name == "sherlock" else None,
+        lambda name, **_: "/usr/bin/sherlock" if name == "sherlock" else None,
     )
     captured: dict[str, Any] = {}
 
@@ -468,13 +669,20 @@ def test_sherlock_success_parse_errors_and_missing_binary(
             {"site": "GitHub", "url": "https://github.com/alice"},
             {"site": "GitLab", "url": "https://gitlab.com/alice"},
         ],
+        "absent_count": 0,
+        "unanswered_count": 0,
+        "not_checked_count": 0,
+        "incomplete": False,
         "truncated": False,
     }
     argv = captured["argv"]
     kwargs = captured["kwargs"]
     assert argv[0] == "/usr/bin/sherlock"
     assert "--no-color" in argv
-    assert "--print-found" in argv
+    assert "--local" in argv
+    assert "--print-all" in argv
+    assert "--timeout" in argv
+    assert argv[argv.index("--timeout") + 1] == "3"
     assert "--" in argv
     assert argv[-1] == "alice"
     assert kwargs["shell"] is False
@@ -486,12 +694,33 @@ def test_sherlock_success_parse_errors_and_missing_binary(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "no hits\n", ""),
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            "[-] GitHub: Not Found!\n[-] Example: Illegal Username Format\n",
+            "",
+        ),
     )
     negative = sherlock_search("nobody")
     assert negative["found"] is False
     assert negative["found_count"] == 0
     assert negative["found_sites"] == []
+    assert negative["absent_count"] == 1
+    assert negative["unanswered_count"] == 0
+
+    # No answered sites (e.g. all blocked/rate-limited) is not "nothing found".
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv,
+            0,
+            "[-] Site: Rate limited\n[-] Other: Error 403\n",
+            "",
+        ),
+    )
+    with pytest.raises(OsintToolError, match="no site gave an answer"):
+        sherlock_search("nobody")
 
     def fail_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, 2, "", "boom failure\n")
@@ -504,7 +733,7 @@ def test_sherlock_success_parse_errors_and_missing_binary(
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: "/opt/bin/sherlock-project" if name == "sherlock-project" else None,
+        lambda name, **_: "/opt/bin/sherlock-project" if name == "sherlock-project" else None,
     )
     monkeypatch.setattr(
         subprocess,
@@ -521,7 +750,7 @@ def test_sherlock_success_parse_errors_and_missing_binary(
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: "/custom/sherlock" if name == "/custom/sherlock" else None,
+        lambda name, **_: "/custom/sherlock" if name == "/custom/sherlock" else None,
     )
     custom = sherlock_search("alice")
     assert custom["found"] is True
@@ -532,6 +761,19 @@ def test_sherlock_success_parse_errors_and_missing_binary(
     assert len(parsed_many["found_sites"]) == cli_tools.MAX_RESULTS
     assert parsed_many["truncated"] is True
 
+    mixed = cli_tools.parse_sherlock_output(
+        "alice",
+        "[+] GitHub: https://github.com/alice\n"
+        "[-] Missing: Not Found!\n"
+        "[-] Blocked: Error 403\n"
+        "[-] Weird: Illegal Username Format\n",
+    )
+    assert mixed["found_count"] == 1
+    assert mixed["absent_count"] == 1
+    assert mixed["unanswered_count"] == 1
+    assert mixed["not_checked_count"] == 1
+    assert mixed["incomplete"] is True
+
     called = False
 
     def should_not_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -540,7 +782,7 @@ def test_sherlock_success_parse_errors_and_missing_binary(
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.delenv("SCOUT_SHERLOCK_BIN", raising=False)
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **_: None)
     monkeypatch.setattr(subprocess, "run", should_not_run)
     with pytest.raises(OsintToolError) as excinfo:
         sherlock_search("alice")
@@ -554,7 +796,7 @@ def test_sherlock_success_parse_errors_and_missing_binary(
 
 def test_holehe_missing_binary_and_custom_path(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_env(monkeypatch, "SCOUT_HOLEHE_BIN")
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **_: None)
     called = False
 
     def should_not_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -575,7 +817,7 @@ def test_holehe_missing_binary_and_custom_path(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: "/custom/holehe" if name == "/custom/holehe" else None,
+        lambda name, **_: "/custom/holehe" if name == "/custom/holehe" else None,
     )
     monkeypatch.setattr(
         subprocess,
@@ -586,7 +828,7 @@ def test_holehe_missing_binary_and_custom_path(monkeypatch: pytest.MonkeyPatch) 
     assert custom["found"] is True
 
     monkeypatch.setenv("SCOUT_HOLEHE_BIN", "/missing/holehe")
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **_: None)
     with pytest.raises(OsintToolError, match="SCOUT_HOLEHE_BIN is set to"):
         holehe_check("user@example.com")
 
