@@ -132,11 +132,17 @@ async function init() {
       first.focus();
     }
   });
+  const preferNewlineOnEnter = () => Boolean(
+    window.matchMedia
+      && (window.matchMedia("(pointer: coarse)").matches
+        || (window.matchMedia("(hover: none)").matches && navigator.maxTouchPoints > 0))
+  );
   const chatNewInput = document.getElementById("chat-new-input");
   const chatNewSend = document.getElementById("chat-new-send-btn");
   if (chatNewInput) {
     chatNewInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (preferNewlineOnEnter()) return;
         event.preventDefault();
         sendNewChat();
       }
@@ -155,7 +161,8 @@ async function init() {
   const chatMessageSend = document.getElementById("chat-message-send-btn");
   if (chatMessageInput) {
     chatMessageInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        if (preferNewlineOnEnter()) return;
         event.preventDefault();
         if ((chatMessageInput.value || "").trim()) handleComposerSend();
       }
