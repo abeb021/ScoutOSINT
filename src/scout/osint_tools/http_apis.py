@@ -106,7 +106,16 @@ def _error_detail(body: bytes, secret: str | None) -> str:
             if isinstance(error, str):
                 detail = error
             elif isinstance(error, dict):
-                detail = error.get("message") or error.get("error_message") or error.get("code")
+                message = error.get("message") or error.get("error_message")
+                reason = error.get("reason")
+                if isinstance(message, str) and message.strip():
+                    detail = (
+                        f"{message.strip()} ({reason.strip()})"
+                        if isinstance(reason, str) and reason.strip()
+                        else message.strip()
+                    )
+                else:
+                    detail = reason or error.get("code")
             if detail is None:
                 for key in ("message", "detail", "description"):
                     candidate = payload.get(key)
@@ -151,6 +160,8 @@ def _request_json(
     timeout: float,
     secret: str | None = None,
     allow_not_found: bool = False,
+    method: str = "GET",
+    json_body: Any = None,
 ) -> tuple[int, Any]:
     if timeout <= 0:
         raise OsintToolError("timeout must be positive")
@@ -159,7 +170,12 @@ def _request_json(
     with _client_scope(client, timeout) as http:
         try:
             with http.stream(
-                "GET", url, params=params, headers=headers, timeout=timeout
+                method,
+                url,
+                params=params,
+                headers=headers,
+                json=json_body,
+                timeout=timeout,
             ) as response:
                 status = response.status_code
                 chunks: list[bytes] = []

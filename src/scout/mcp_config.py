@@ -155,13 +155,13 @@ def mcp_templates() -> list[MCPTemplate]:
             id="osint-tools",
             name="Open-source OSINT ecosystem tools (passive APIs + optional CLIs)",
             description=(
-                "Built-in OSINT ecosystem server, passive by default: RDAP WHOIS, Shodan "
-                "host/search, VirusTotal v3, IP2Location.io, ipinfo.io, psbdmp.ws paste "
-                "search, HaveIBeenPwned, AbuseIPDB, Censys, GitHub lookup, and local dork "
-                "URLs. Active optional CLIs (Holehe, Sherlock, Sublist3r, PhoneInfoga) are "
-                "hidden from tools/list and refused until --allow-active or "
-                "SCOUT_OSINT_ALLOW_ACTIVE=1 is set. Keys are env placeholders; discovery "
-                "needs none."
+                "Built-in OSINT ecosystem server, passive by default: RDAP WHOIS, Shodan, "
+                "VirusTotal v3, IP2Location.io, ipinfo.io, psbdmp.ws, HaveIBeenPwned, "
+                "AbuseIPDB, Censys Platform v3 (legacy v2 fallback), URLScan, GDELT news, "
+                "GitHub, local dork/reverse-image links, and bounded image EXIF/GPS "
+                "metadata. Active CLIs (Holehe, Sherlock, Sublist3r, PhoneInfoga) stay "
+                "hidden/refused until --allow-active or SCOUT_OSINT_ALLOW_ACTIVE=1. "
+                "Keys use env placeholders; discovery needs none."
             ),
             category="osint",
             config=MCPServerConfig(
@@ -174,8 +174,11 @@ def mcp_templates() -> list[MCPTemplate]:
                     "IP2LOCATION_API_KEY": "${IP2LOCATION_API_KEY:-}",
                     "HIBP_API_KEY": "${HIBP_API_KEY:-}",
                     "ABUSEIPDB_API_KEY": "${ABUSEIPDB_API_KEY:-}",
+                    "CENSYS_API_TOKEN": "${CENSYS_API_TOKEN:-}",
+                    "CENSYS_ORG_ID": "${CENSYS_ORG_ID:-}",
                     "CENSYS_API_ID": "${CENSYS_API_ID:-}",
                     "CENSYS_SECRET": "${CENSYS_SECRET:-}",
+                    "URLSCAN_API_KEY": "${URLSCAN_API_KEY:-}",
                     "IPINFO_TOKEN": "${IPINFO_TOKEN:-}",
                     "GITHUB_TOKEN": "${GITHUB_TOKEN:-}",
                     "SCOUT_OSINT_ALLOW_ACTIVE": "${SCOUT_OSINT_ALLOW_ACTIVE:-}",
@@ -273,7 +276,27 @@ def mcp_templates() -> list[MCPTemplate]:
                         tool_class="passive",
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=10, per_seconds=60),
-                        auth_requirements=["CENSYS_API_ID", "CENSYS_SECRET"],
+                        auth_requirements=["CENSYS_API_TOKEN"],
+                    ),
+                    "urlscan_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "gdelt_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "reverse_image_links": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=30, per_seconds=60),
+                    ),
+                    "photo_metadata": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
                     ),
                 },
             ),
@@ -283,8 +306,7 @@ def mcp_templates() -> list[MCPTemplate]:
                 "IP2LOCATION_API_KEY",
                 "HIBP_API_KEY",
                 "ABUSEIPDB_API_KEY",
-                "CENSYS_API_ID",
-                "CENSYS_SECRET",
+                "CENSYS_API_TOKEN",
             ],
         ),
         MCPTemplate(

@@ -15,6 +15,7 @@ from .mcp_config import (
     test_configs,
     unresolved_env_references,
 )
+from .osint_tools.cli_tools import detect_optional_clis
 from .providers.base import ProviderError
 from .providers.factory import provider_from_env
 from .runtime.redaction import Redactor
@@ -141,6 +142,24 @@ def run_doctor(
     except (ValueError, OSError) as exc:
         checks.append(_check("redaction", "fail", str(exc)))
 
+    cli_tools: list[dict[str, Any]] = []
+    cli_available: list[str] = []
+    cli_missing: list[str] = []
+    try:
+        cli_tools = detect_optional_clis()
+        cli_available = [str(item["name"]) for item in cli_tools if item["available"]]
+        cli_missing = [str(item["name"]) for item in cli_tools if not item["available"]]
+        checks.append(
+            _check(
+                "osint_clis",
+                "ok",
+                f"available: {', '.join(cli_available) or 'none'}; "
+                f"optional missing: {', '.join(cli_missing) or 'none'}",
+            )
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        checks.append(_check("osint_clis", "warn", f"could not probe optional CLIs: {exc}"))
+
     env_config = Path(config_path) if config_path is not None else None
     if env_config is None and os.environ.get("SCOUT_MCP_CONFIG"):
         env_config = Path(os.environ["SCOUT_MCP_CONFIG"])
@@ -230,6 +249,11 @@ def run_doctor(
         "mcp": mcp_info,
         "redaction": {"presets": redaction_presets, "rules": redaction_names},
         "cases": cases_info,
+        "osint_clis": {
+            "available": cli_available,
+            "missing": cli_missing,
+            "tools": cli_tools,
+        },
     }
 
 
@@ -242,4 +266,25 @@ def format_doctor_report(report: dict[str, Any]) -> str:
     for check in report["checks"]:
         marker = {"ok": "[ok]", "warn": "[warn]", "fail": "[fail]"}.get(check["status"], "[?]")
         lines.append(f"{marker:7} {check['name']:14} {check['detail']}")
+    cli_info = report.get("osint_clis")
+    if isinstance(cli_info, dict):
+        cli_tools = cli_info.get("tools")
+        if isinstance(cli_tools, list) and cli_tools:
+            lines.extend(["", "Optional OSINT CLIs:"])
+            for item in cli_tools:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name", "?"))
+                if item.get("available"):
+                    version = item.get("version")
+                    detail = str(item.get("path") or "found")
+                    if version:
+                        detail = f"{detail} ({version})"
+                    marker = "[ok]"
+                else:
+                    detail = f"not found — {item.get('install_hint', '')}"
+                    if item.get("note"):
+                        detail = f"{item['note']}; {detail}"
+                    marker = "[--]"
+                lines.append(f"{marker:7} {name:14} {detail}")
     return "\n".join(lines)
