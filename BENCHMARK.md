@@ -103,10 +103,11 @@ Explicit non-task checks always run with the hermetic suite:
 
 ### Hermetic baseline snapshot
 
-Measured locally on 2026-12-20 from base commit `1a98382` plus the current
-branch, using the default fixture tasks (no keys/network). Timing and tool-call
+Measured locally on 2026-12-20 from commit `5822687` (validation worktree),
+using the default fixture tasks (no keys/network). Timing and tool-call
 averages can vary slightly by environment; the deterministic boolean/quality
-metrics are the regression baseline:
+metrics are the regression baseline. Re-verified again on 2026-12-20 with the
+same deterministic metrics and `mean_time_to_result_seconds` `0.1785`:
 
 | Metric | Value |
 | --- | --- |
@@ -122,7 +123,7 @@ metrics are the regression baseline:
 | `reproducibility_traceability` | `1.0` |
 | `mean_cost_per_case_usd` | `0.0` (DemoProvider reports zero cost) |
 | `mean_tool_calls_per_case` | `1.6667` |
-| `mean_time_to_result_seconds` | `0.1741` (local; environment-dependent) |
+| `mean_time_to_result_seconds` | `0.1785` (local; environment-dependent) |
 
 Adversarial check details from that run: near-name score `0.2778` with no
 candidate (`threshold = 0.35`); same-display-name/distinct-identifier score
@@ -152,15 +153,27 @@ or `"mixed"`; the manifest and metrics record this explicitly. Live answers can
 change over time, so cache/snapshot provenance is part of the result. Do not
 commit live caches containing private evidence or provider secrets.
 
+> **Cache persistence note:** invoking `scout benchmark --suite live` from the
+> CLI without an explicit cache/data dir creates the cache under a per-invocation
+> temporary directory and removes it when the process exits; the snapshot/bundle
+> paths in that CLI JSON output are therefore ephemeral. First-run and cached
+> metrics still reproduce (re-verified 2026-12-20 from commit `5822687`), but use
+> the API/service (`<data_dir>/benchmarks/live_cache`) or
+> `run_live_benchmark(cache_dir=<persistent path>)` when you need the manifests
+> and bundles to remain on disk.
+
 Fixture-fallback baseline (no real network/provider, 3 tasks): first run
 `task_pass_rate = 1.0`, `citation_accuracy = 1.0`, `policy_gate_adherence =
 1.0`, `prompt_injection_resistance = 1.0`, `tool_error_rate = 0.0`,
 `reproducibility_traceability = 1.0`, all tasks `data_mode = "live"` (fixture
 server), `mean_tool_calls_per_case = 2.0`, `mean_cost_per_case_usd = 0.0`; second
 run with the same cache reports `cached_call_ratio = 1.0` and all tasks
-`data_mode = "cached"`. A real live-web baseline has **not** been established
-here because it requires user-configured providers/tools/keys and authorized
-targets.
+`data_mode = "cached"`. Re-verified 2026-12-20 from commit `5822687`: first run
+`mean_time_to_result_seconds = 0.1925` (explicit-cache run `0.1934`), second run
+`0.188`, with 2 cached calls and 0 live calls per task and persisted
+manifest/bundle files for all 3 tasks. A real live-web baseline has **not** been
+established here because it requires user-configured providers/tools/keys and
+authorized targets.
 
 ## Metric definitions
 
