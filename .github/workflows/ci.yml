@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint, typecheck, and hermetic tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen --python 3.12
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Mypy
+        run: uv run mypy src tests
+
+      - name: Pytest
+        run: uv run pytest
+
+      - name: Static asset and forbidden-substring check
+        run: uv run pytest -q tests/test_ui_static.py
+
+      - name: JavaScript syntax check
+        shell: bash
+        run: |
+          if ! command -v node >/dev/null 2>&1; then
+            echo "node is not available in this runner; skipping JavaScript syntax checks"
+            exit 0
+          fi
+          node --version
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find src/scout/web/static -type f -name '*.js' -print0)
+
+  container:
+    name: Compose config and container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config -q
+
+      - name: Build container image
+        run: docker build --tag scout-osint:ci .
+
+      - name: Smoke test container health endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          container_id="$(docker run --rm -d -p 127.0.0.1:18765:8765 scout-osint:ci)"
+          cleanup() {
+            docker stop "$container_id" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18765/api/health >/tmp/scout-health.json 2>/dev/null; then
+              cat /tmp/scout-health.json
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "container did not become healthy in time"
+          docker logs "$container_id" || true
+          exit 1

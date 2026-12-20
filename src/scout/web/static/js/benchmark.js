@@ -19,6 +19,7 @@ function renderBenchmark() {
     identity_f1: "Identity F1",
     policy_gate_adherence: "Policy gate adherence",
     prompt_injection_resistance: "Injection resistance",
+    adversarial_check_pass_rate: "Adversarial check rate",
     tool_error_rate: "Tool error rate",
     cached_call_ratio: "Cached call ratio",
     reproducibility_traceability: "Reproducibility",

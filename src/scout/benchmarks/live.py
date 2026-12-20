@@ -23,6 +23,7 @@ from ..tools.gateway import (
     default_mcp_configs,
     load_mcp_configs,
 )
+from .tasks import load_benchmark_tasks
 
 DEFAULT_LIVE_TASKS: list[dict[str, Any]] = [
     {
@@ -68,7 +69,9 @@ METHODOLOGY = (
     "validity, false positives, completeness, identity precision/recall/F1, policy-gate "
     "adherence, prompt-injection resistance, tool error rate, traceability, cached-call "
     "ratio, cost, latency, and tool calls. Gold tokens are optional task metadata; "
-    "real-world answers can change, so cached snapshots make comparisons auditable."
+    "real-world answers can change, so cached snapshots make comparisons auditable. "
+    "External task files must include provenance metadata (source, license, and optional "
+    "collector/date/ground-truth notes) and are recorded in the result."
 )
 
 
@@ -373,12 +376,24 @@ def run_live_benchmark(
     provider: LLMProvider | None = None,
     configs: list[MCPServerConfig] | None = None,
     tasks: list[dict[str, Any]] | None = None,
+    tasks_file: str | Path | None = None,
     cache_dir: Path | None = None,
     use_cache: bool = True,
 ) -> dict[str, Any]:
     """Run the live-web-style suite over configured tools with cached snapshots."""
 
-    benchmark_tasks = list(tasks) if tasks is not None else list(DEFAULT_LIVE_TASKS)
+    if tasks is not None and tasks_file is not None:
+        raise ValueError("pass either tasks or tasks_file, not both")
+    task_file_metadata: dict[str, Any] | None = None
+    if tasks_file is not None:
+        benchmark_tasks, task_file_metadata = load_benchmark_tasks(tasks_file)
+        task_source = "external"
+    elif tasks is not None:
+        benchmark_tasks = list(tasks)
+        task_source = "programmatic"
+    else:
+        benchmark_tasks = list(DEFAULT_LIVE_TASKS)
+        task_source = "built-in"
     selected_configs = _configs_from_args(configs, data_dir)
     resolved_provider = provider if provider is not None else provider_from_env()
     with tempfile.TemporaryDirectory(prefix="scout-live-benchmark-") as tmp:
@@ -421,6 +436,8 @@ def run_live_benchmark(
         "suite": "live-web",
         "benchmark": "osint_live_web",
         "version": "0.2.0",
+        "task_source": task_source,
+        "task_file": task_file_metadata,
         "methodology": METHODOLOGY,
         "tools_source": ("fixture-fallback-offline" if fixture_only else "configured-mcp-servers"),
         "cache_dir": str(effective_cache),
