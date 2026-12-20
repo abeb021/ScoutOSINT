@@ -1,4 +1,16 @@
-"""Content-addressed local blob store for raw evidence snapshots."""
+"""Content-addressed local blob store for raw evidence snapshots.
+
+Encryption scope note
+---------------------
+``BlobStore`` accepts an optional passphrase (resolved from the explicit
+argument or ``SCOUT_DB_PASSPHRASE``) so callers can construct a store
+consistently with :class:`CaseStore`. Evidence blobs are **not** encrypted at
+rest: no approved symmetric-encryption library is available in the project
+dependencies beyond SQLCipher, which only encrypts SQLite databases. Blob files
+are written atomically with 0600 permissions inside the private case directory
+and remain plaintext content-addressed sha256 files. Database encryption is
+handled by SQLCipher in :mod:`scout.store.case_store`.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +19,16 @@ import os
 import tempfile
 from pathlib import Path
 
+from .encryption import resolve_passphrase
+
 
 class BlobStore:
     """Store raw bytes under blobs/sha256/<hash> with atomic writes."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, passphrase: str | None = None) -> None:
         self.root = Path(root)
+        self.passphrase = resolve_passphrase(passphrase)
+        self.encryption_scope = "none (plaintext blobs under 0600 permissions)"
         self.blobs_dir = self.root / "blobs" / "sha256"
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -29,6 +45,10 @@ class BlobStore:
                     handle.write(data)
                     handle.flush()
                     os.fsync(handle.fileno())
+                try:
+                    os.chmod(tmp_name, 0o600)
+                except OSError:
+                    pass
                 os.replace(tmp_name, target)
             finally:
                 if os.path.exists(tmp_name):

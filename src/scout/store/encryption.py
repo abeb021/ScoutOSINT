@@ -1,0 +1,376 @@
+"""Optional at-rest encryption helpers for local Scout case stores.
+
+Scope
+-----
+When a passphrase is configured (explicitly or through ``SCOUT_DB_PASSPHRASE``),
+each case SQLite database is opened through SQLCipher and encrypted with
+AES-256 using a key derived from that passphrase. The schema, append-only event
+chain, projections, and bundle export/import all continue to work unchanged.
+
+Evidence blobs under ``blobs/sha256/`` are **not** encrypted by this module: the
+project has no approved symmetric-encryption library other than SQLCipher, and
+SQLCipher is only suitable for SQLite pages. Blobs remain plaintext on disk,
+protected by the private case directory (0700) and 0600 file permissions. They
+are still content-addressed and integrity checked by sha256. Because blobs stay
+plaintext, exported bundles remain portable plaintext files as well.
+
+This is why the CLI reports database encryption specifically rather than
+claiming full-disk or full-store encryption.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import sqlite3
+import tempfile
+from pathlib import Path
+from typing import Any
+
+PASSPHRASE_ENV = "SCOUT_DB_PASSPHRASE"
+_SQLITE_HEADER = b"SQLite format 3\x00"
+_ENCRYPTION_NOTE = (
+    "Case databases are encrypted at rest with SQLCipher using SCOUT_DB_PASSPHRASE. "
+    "Evidence blobs are not encrypted and remain plaintext under private case "
+    "directory permissions (0600 files)."
+)
+_DECRYPTION_NOTE = (
+    "Case databases were decrypted to plaintext SQLite. Evidence blobs are "
+    "unchanged plaintext files under private case directory permissions (0600 files)."
+)
+
+
+def resolve_passphrase(passphrase: str | None = None) -> str | None:
+    """Resolve an explicit passphrase or ``SCOUT_DB_PASSPHRASE``.
+
+    Empty or whitespace-only values disable encryption and return ``None``.
+    Leading/trailing whitespace is stripped so passphrase files and shell
+    exports with a trailing newline do not silently alter the key.
+    """
+
+    candidate = passphrase if passphrase is not None else os.environ.get(PASSPHRASE_ENV)
+    if candidate is None:
+        return None
+    stripped = candidate.strip()
+    if not stripped:
+        return None
+    return stripped
+
+
+def _sqlcipher3() -> Any:
+    """Import sqlcipher3 lazily so plaintext stores do not require it."""
+
+    return importlib.import_module("sqlcipher3")
+
+
+def _key_literal(passphrase: str) -> str:
+    """Return a SQLCipher key expression for arbitrary passphrase text.
+
+    SQLCipher accepts a blob literal ``"x'<hex>'"``, which avoids all quoting
+    and escaping hazards for passphrases containing quotes, spaces, or Unicode.
+    """
+
+    return "\"x'" + passphrase.encode("utf-8").hex() + "'\""
+
+
+def _sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _open_error(db_path: Path, *, encrypted: bool, exc: BaseException) -> str:
+    if encrypted:
+        return (
+            f"cannot open encrypted case database {db_path}: wrong passphrase or "
+            f"the file is not a valid SQLCipher database ({exc})"
+        )
+    return (
+        f"cannot open case database {db_path}: the file may be encrypted "
+        f"(set {PASSPHRASE_ENV} with the correct passphrase) or is corrupt/not a "
+        f"database ({exc})"
+    )
+
+
+def open_database(db_path: Path, passphrase: str | None) -> Any:
+    """Open a case database, encrypted when ``passphrase`` is set.
+
+    The key check (``SELECT`` from ``sqlite_master``) runs immediately after
+    ``PRAGMA key`` so a wrong passphrase fails with a clear error instead of
+    appearing as an empty database. Plaintext databases keep using the standard
+    library ``sqlite3`` driver.
+    """
+
+    if passphrase is None:
+        conn: Any = None
+        try:
+            conn = sqlite3.connect(db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.DatabaseError as exc:
+            if conn is not None:
+                conn.close()
+            raise RuntimeError(_open_error(db_path, encrypted=False, exc=exc)) from exc
+    else:
+        sqlcipher3 = _sqlcipher3()
+        conn = None
+        try:
+            conn = sqlcipher3.connect(str(db_path), timeout=10)
+            conn.execute(f"PRAGMA key = {_key_literal(passphrase)}")
+            conn.row_factory = sqlcipher3.Row
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        except Exception as exc:
+            if conn is not None:
+                conn.close()
+            raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from exc
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def is_case_encrypted(db_path: Path) -> bool:
+    """Return True when ``db_path`` looks like a non-plaintext SQLCipher file."""
+
+    candidate = Path(db_path)
+    try:
+        with candidate.open("rb") as handle:
+            header = handle.read(len(_SQLITE_HEADER))
+    except OSError:
+        return False
+    if not header:
+        return False
+    return header != _SQLITE_HEADER
+
+
+def _check_plain_db(db_path: Path, *, checkpoint: bool = False) -> None:
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError(f"cannot read plaintext case database {db_path}: {exc}") from exc
+    try:
+        if checkpoint:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError(f"cannot read plaintext case database {db_path}: {exc}") from exc
+    finally:
+        conn.close()
+    if row is None or str(row[0]).lower() != "ok":
+        raise RuntimeError(f"plaintext case database failed integrity check: {db_path}")
+
+
+def _check_encrypted_db(db_path: Path, passphrase: str, *, checkpoint: bool = False) -> Any:
+    sqlcipher3 = _sqlcipher3()
+    conn: Any = None
+    try:
+        conn = sqlcipher3.connect(str(db_path), timeout=10)
+        conn.execute(f"PRAGMA key = {_key_literal(passphrase)}")
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        if checkpoint:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+    except Exception as exc:
+        raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+    if row is None or str(row[0]).lower() != "ok":
+        raise RuntimeError(f"encrypted case database failed integrity check: {db_path}")
+    return row
+
+
+def _verify_plaintext_file(db_path: Path) -> None:
+    if is_case_encrypted(db_path):
+        raise RuntimeError(f"decrypted database is unexpectedly still encrypted: {db_path}")
+    _check_plain_db(db_path)
+
+
+def _verify_encrypted_file(db_path: Path, passphrase: str) -> None:
+    if not is_case_encrypted(db_path):
+        raise RuntimeError(f"encrypted database is unexpectedly plaintext: {db_path}")
+    _check_encrypted_db(db_path, passphrase)
+
+
+def _temp_db_path(directory: Path, stem: str) -> Path:
+    fd, name = tempfile.mkstemp(dir=directory, prefix=f".{stem}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        os.chmod(name, 0o600)
+    except OSError:
+        pass
+    return Path(name)
+
+
+def _remove_db_files(path: Path) -> None:
+    for candidate in (
+        path,
+        Path(f"{path}-wal"),
+        Path(f"{path}-shm"),
+        Path(f"{path}-journal"),
+    ):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _replace_db(tmp_path: Path, target: Path) -> None:
+    os.replace(tmp_path, target)
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            Path(f"{target}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _encrypt_case_db(db_path: Path, passphrase: str) -> None:
+    _check_plain_db(db_path, checkpoint=True)
+    tmp_path = _temp_db_path(db_path.parent, db_path.name)
+    try:
+        sqlcipher3 = _sqlcipher3()
+        conn: Any = sqlcipher3.connect(str(tmp_path), timeout=10)
+        try:
+            conn.execute(f"PRAGMA key = {_key_literal(passphrase)}")
+            conn.execute(f"ATTACH DATABASE {_sql_string(str(db_path))} AS plaintext KEY ''")
+            conn.execute("SELECT sqlcipher_export('main', 'plaintext')").fetchone()
+            conn.execute("DETACH DATABASE plaintext")
+        finally:
+            conn.close()
+        _verify_encrypted_file(tmp_path, passphrase)
+        _replace_db(tmp_path, db_path)
+    except BaseException:
+        _remove_db_files(tmp_path)
+        raise
+
+
+def _decrypt_case_db(db_path: Path, passphrase: str) -> None:
+    _check_encrypted_db(db_path, passphrase, checkpoint=True)
+    tmp_path = _temp_db_path(db_path.parent, db_path.name)
+    try:
+        sqlcipher3 = _sqlcipher3()
+        conn: Any = sqlcipher3.connect(str(tmp_path), timeout=10)
+        try:
+            conn.execute(
+                f"ATTACH DATABASE {_sql_string(str(db_path))} AS encrypted "
+                f"KEY {_key_literal(passphrase)}"
+            )
+            conn.execute("SELECT sqlcipher_export('main', 'encrypted')").fetchone()
+            conn.execute("DETACH DATABASE encrypted")
+        finally:
+            conn.close()
+        _verify_plaintext_file(tmp_path)
+        _replace_db(tmp_path, db_path)
+    except BaseException:
+        _remove_db_files(tmp_path)
+        raise
+
+
+def _case_db_paths(data_dir: Path) -> list[Path]:
+    cases_root = Path(data_dir).expanduser().resolve() / "cases"
+    if not cases_root.exists():
+        return []
+    return sorted(
+        path
+        for path in cases_root.glob("*/case.sqlite")
+        if path.is_file() and not path.is_symlink()
+    )
+
+
+def _summary(
+    *, cases: int, encrypted: int, decrypted: int, skipped: int, note: str
+) -> dict[str, Any]:
+    return {
+        "cases": cases,
+        "encrypted": encrypted,
+        "decrypted": decrypted,
+        "blobs": 0,
+        "skipped": skipped,
+        "db_encryption": "sqlcipher",
+        "blob_encryption": "none",
+        "note": note,
+    }
+
+
+def encrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str, Any]:
+    """Encrypt every plaintext case database under ``data_dir`` in place.
+
+    Already-encrypted databases are validated with the passphrase and skipped,
+    making repeated encrypt runs idempotent. A wrong passphrase or corrupt
+    database raises before any file is replaced. Evidence blobs are left as
+    plaintext (see module docstring).
+    """
+
+    resolved = resolve_passphrase(passphrase)
+    if resolved is None:
+        raise ValueError(
+            f"encryption passphrase is not set; export {PASSPHRASE_ENV} with a non-empty passphrase"
+        )
+    db_paths = _case_db_paths(data_dir)
+    # Preflight all already-encrypted databases so a wrong passphrase fails
+    # before any case is mutated.
+    encrypted_flags = [is_case_encrypted(path) for path in db_paths]
+    for path, encrypted in zip(db_paths, encrypted_flags, strict=True):
+        if encrypted:
+            _check_encrypted_db(path, resolved)
+        else:
+            _check_plain_db(path)
+    encrypted_count = 0
+    skipped = 0
+    for path, already_encrypted in zip(db_paths, encrypted_flags, strict=True):
+        if already_encrypted:
+            skipped += 1
+            continue
+        _encrypt_case_db(path, resolved)
+        encrypted_count += 1
+    return _summary(
+        cases=len(db_paths),
+        encrypted=encrypted_count,
+        decrypted=0,
+        skipped=skipped,
+        note=_ENCRYPTION_NOTE,
+    )
+
+
+def decrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str, Any]:
+    """Decrypt every encrypted case database under ``data_dir`` in place.
+
+    Already-plaintext databases are validated and skipped, making repeated
+    decrypt runs idempotent. Every encrypted database is opened with the
+    passphrase before any file is replaced, so a wrong passphrase leaves all
+    data untouched. Evidence blobs are unchanged plaintext files.
+    """
+
+    resolved = resolve_passphrase(passphrase)
+    if resolved is None:
+        raise ValueError(
+            f"decryption passphrase is not set; export {PASSPHRASE_ENV} with the correct passphrase"
+        )
+    db_paths = _case_db_paths(data_dir)
+    encrypted_flags = [is_case_encrypted(path) for path in db_paths]
+    for path, encrypted in zip(db_paths, encrypted_flags, strict=True):
+        if encrypted:
+            _check_encrypted_db(path, resolved)
+        else:
+            _check_plain_db(path)
+    decrypted_count = 0
+    skipped = 0
+    for path, encrypted in zip(db_paths, encrypted_flags, strict=True):
+        if not encrypted:
+            skipped += 1
+            continue
+        _decrypt_case_db(path, resolved)
+        decrypted_count += 1
+    return _summary(
+        cases=len(db_paths),
+        encrypted=0,
+        decrypted=decrypted_count,
+        skipped=skipped,
+        note=_DECRYPTION_NOTE,
+    )
