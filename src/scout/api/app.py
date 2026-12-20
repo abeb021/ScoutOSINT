@@ -964,4 +964,26 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+class _LazyDefaultApp:
+    """Defer default-service creation until an ASGI server actually calls the app.
+
+    Importing `scout.api.app` (e.g. in tests or tooling) must not instantiate a
+    ScoutService against the user's live data directory.
+    """
+
+    def __init__(self) -> None:
+        self._app: FastAPI | None = None
+
+    def _get(self) -> FastAPI:
+        if self._app is None:
+            self._app = create_app()
+        return self._app
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self._get()(scope, receive, send)
+
+
+app = _LazyDefaultApp()

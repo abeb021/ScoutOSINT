@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -203,7 +204,23 @@ class ScoutService:
         self.team = TeamManager(self.data_dir, self.token)
         self.benchmark_results_path = self.data_dir / "benchmark_results.json"
         self.live_benchmark_results_path = self.data_dir / "benchmark_live_results.json"
-        self._recover_interrupted_runs()
+        self._data_lock_fd: int | None = self._acquire_data_lock()
+        if self._data_lock_fd is not None:
+            self._recover_interrupted_runs()
+
+    def _acquire_data_lock(self) -> int | None:
+        """Take a non-blocking lock so only one process recovers/mutates runs."""
+        lock_path = self.data_dir / ".scout.lock"
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        return fd
 
     def _recover_interrupted_runs(self) -> None:
         """Mark background runs left RUNNING by a previous process as failed."""
@@ -247,6 +264,17 @@ class ScoutService:
     def close(self) -> None:
         with self._gateway_lock:
             self.gateway.close()
+        if self._data_lock_fd is not None:
+            fd = self._data_lock_fd
+            self._data_lock_fd = None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     # ------------------------------------------------------------------- MCP UI
 

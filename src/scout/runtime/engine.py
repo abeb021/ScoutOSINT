@@ -1644,6 +1644,7 @@ class RunEngine:
             run_id=run.id,
         )
         run.status = RunStatus.COMPLETED
+        run.error = None
         run.ended_at = utc_now()
         run.checkpoint = checkpoint
         self.store.save_run(run)

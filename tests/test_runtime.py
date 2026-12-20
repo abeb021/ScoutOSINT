@@ -965,3 +965,48 @@ def test_overlong_finding_claim_is_bounded_instead_of_crashing(tmp_path: Path) -
         assert len(findings) == 1
         assert len(findings[0].claim) == 512
         assert findings[0].claim.endswith("…")
+
+
+def test_active_service_lock_prevents_other_instance_recovering_live_run(tmp_path: Path) -> None:
+    data_dir = tmp_path / "shared-data"
+    first = ScoutService(
+        data_dir=data_dir,
+        provider=ScriptedProvider([]),
+        token="test-token",
+    )
+    try:
+        case = first.create_case(
+            title="Lock test",
+            question="Check active run ownership",
+            selector="@demo",
+            scope="Test only",
+            authorization="Test only",
+        )
+        run = first.create_run_record(case.id, mode=AutonomyMode.RESTRICTED)
+        second = ScoutService(
+            data_dir=data_dir,
+            provider=ScriptedProvider([]),
+            token="test-token",
+        )
+        try:
+            current = second.manager.get_store(case.id).get_run(run.id)
+            assert current is not None
+            assert current.status is RunStatus.RUNNING
+            assert current.error is None
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+    recovered_service = ScoutService(
+        data_dir=data_dir,
+        provider=ScriptedProvider([]),
+        token="test-token",
+    )
+    try:
+        recovered = recovered_service.manager.get_store(case.id).get_run(run.id)
+        assert recovered is not None
+        assert recovered.status is RunStatus.FAILED
+        assert recovered.error == "interrupted by server restart"
+    finally:
+        recovered_service.close()
