@@ -25,6 +25,9 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         assert "scout_get_report" in tools
         assert "scout_list_skills" in tools
         assert "scout_get_skill" in tools
+        assert "scout_update_entity" in tools
+        assert "scout_delete_entity" in tools
+        assert "scout_merge_entities" in tools
 
         skills = gateway.call_tool("scout.scout_list_skills", {})
         assert isinstance(skills.parsed_json, dict)
@@ -172,6 +175,67 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         assert "<svg" in chart_svg.parsed_json["content"]
         assert "Alice GitHub" in chart_svg.parsed_json["content"]
         assert "https://cdn.example.org/alice.png" in chart_svg.parsed_json["content"]
+
+        updated = gateway.call_tool(
+            "scout.scout_update_entity",
+            {
+                "case_id": case_id,
+                "entity_id": identity_node["id"],
+                "status": "confirmed",
+                "notes": "MCP updated",
+                "platforms": ["GitHub"],
+                "attributes": {"verified": True},
+            },
+        )
+        assert isinstance(updated.parsed_json, dict)
+        assert updated.parsed_json["node"]["notes"] == "MCP updated"
+        assert updated.parsed_json["node"]["platforms"] == ["GitHub"]
+        assert updated.parsed_json["node"]["status"] == "confirmed"
+        assert updated.parsed_json["node"]["attributes"] == {"verified": True}
+
+        duplicate = gateway.call_tool(
+            "scout.scout_add_entity",
+            {
+                "case_id": case_id,
+                "name": "Alice Duplicate",
+                "entity_type": "username",
+                "email": "alice@example.org",
+                "identifiers": ["@alice"],
+            },
+        )
+        assert isinstance(duplicate.parsed_json, dict)
+        duplicate_id = duplicate.parsed_json["node"]["id"]
+        merged = gateway.call_tool(
+            "scout.scout_merge_entities",
+            {
+                "case_id": case_id,
+                "target_id": identity_node["id"],
+                "source_ids": [duplicate_id],
+            },
+        )
+        assert isinstance(merged.parsed_json, dict)
+        assert merged.parsed_json["node"]["id"] == identity_node["id"]
+        assert merged.parsed_json["merged_source_ids"] == [duplicate_id]
+        assert merged.parsed_json["node"]["username"] == "alice"
+        assert merged.parsed_json["node"]["notes"] == "MCP updated"
+
+        disposable = gateway.call_tool(
+            "scout.scout_add_entity",
+            {"case_id": case_id, "name": "Disposable", "entity_type": "other"},
+        )
+        disposable_id = disposable.parsed_json["node"]["id"]
+        deleted = gateway.call_tool(
+            "scout.scout_delete_entity",
+            {"case_id": case_id, "entity_id": disposable_id},
+        )
+        assert isinstance(deleted.parsed_json, dict)
+        assert deleted.parsed_json["removed"]["id"] == disposable_id
+        final_map = gateway.call_tool("scout.scout_get_map", {"case_id": case_id})
+        assert isinstance(final_map.parsed_json, dict)
+        final_ids = {node["id"] for node in final_map.parsed_json["map"]["nodes"]}
+        assert disposable_id not in final_ids
+        assert duplicate_id not in final_ids
+        assert identity_node["id"] in final_ids
 
         with pytest.raises(ToolGatewayError, match="case_missing"):
             gateway.call_tool("scout.scout_get_case", {"case_id": "case_missing"})

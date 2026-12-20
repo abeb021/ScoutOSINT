@@ -53,6 +53,7 @@ from ..mcp_config import (
     test_server_config,
     validate_config_for_api,
 )
+from ..media import MediaProxy, MediaResult
 from ..observability import LocalDiagnostics
 from ..policy.engine import PolicyEngine
 from ..providers.base import LLMProvider
@@ -162,6 +163,7 @@ class ScoutService:
         gateway: MCPGateway | None = None,
         mcp_config_path: str | Path | None = None,
         token: str | None = None,
+        media_proxy: MediaProxy | None = None,
     ) -> None:
         default_dir = Path.home() / ".local" / "share" / "scout"
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
@@ -169,6 +171,7 @@ class ScoutService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.provider_store = ProviderConfigStore(self.data_dir)
         self.manager = StoreManager(self.data_dir)
+        self.media_proxy = media_proxy or MediaProxy(self.data_dir)
         mcp_path: Path | None
         if mcp_config_path is not None:
             mcp_path = Path(mcp_config_path)
@@ -276,6 +279,11 @@ class ScoutService:
                 os.close(fd)
             except OSError:
                 pass
+
+    # -------------------------------------------------------------------- media
+
+    def fetch_media(self, url: str) -> MediaResult:
+        return self.media_proxy.fetch(url)
 
     # ------------------------------------------------------------------- MCP UI
 
@@ -1666,6 +1674,468 @@ class ScoutService:
         )
         return {
             "node": node.model_dump(mode="json"),
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    @staticmethod
+    def _clean_entity_list(values: Any, field: str) -> list[str]:
+        if values is None:
+            return []
+        if not isinstance(values, (list, tuple)):
+            raise ValueError(f"{field} must be a list")
+        cleaned: list[str] = []
+        for item in values:
+            value = str(item).strip()
+            if value and value not in cleaned:
+                cleaned.append(value)
+        return cleaned
+
+    def update_entity(
+        self,
+        case_id: str,
+        entity_id: str,
+        *,
+        updates: dict[str, Any],
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        node = nodes_by_id.get(entity_id)
+        if node is None:
+            raise KeyError(f"entity not found: {entity_id}")
+        if not isinstance(node, EntityNode):
+            raise ValueError("only entity nodes can be updated")
+
+        allowed_fields = {
+            "name",
+            "entity_type",
+            "identifiers",
+            "attributes",
+            "notes",
+            "username",
+            "email",
+            "phone",
+            "organization",
+            "location",
+            "profile_url",
+            "photo_url",
+            "avatar_url",
+            "platforms",
+            "status",
+            "confidence",
+            "evidence_ids",
+        }
+        unknown = sorted(set(updates) - allowed_fields)
+        if unknown:
+            raise ValueError(f"unknown entity field(s): {', '.join(unknown)}")
+
+        data = node.model_dump(mode="json")
+        next_data = dict(data)
+        effective_updates = dict(updates)
+        if "avatar_url" in effective_updates:
+            avatar_value = effective_updates.pop("avatar_url")
+            if "photo_url" not in effective_updates:
+                effective_updates["photo_url"] = avatar_value
+
+        for key, value in effective_updates.items():
+            if key == "name":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("entity name must not be empty")
+                next_data["name"] = value.strip()
+            elif key == "entity_type":
+                if isinstance(value, EntityType):
+                    next_data["entity_type"] = value.value
+                else:
+                    try:
+                        next_data["entity_type"] = EntityType(str(value)).value
+                    except ValueError as exc:
+                        raise ValueError(f"unknown entity_type: {value}") from exc
+            elif key in {"identifiers", "platforms"}:
+                next_data[key] = self._clean_entity_list(value, key)
+            elif key == "evidence_ids":
+                raw_ids = self._clean_entity_list(value, "evidence_ids")
+                clean_evidence: list[str] = []
+                for evidence_id in raw_ids:
+                    evidence_node = nodes_by_id.get(evidence_id)
+                    if not isinstance(evidence_node, EvidenceNode):
+                        raise ValueError(f"evidence node not found: {evidence_id}")
+                    clean_evidence.append(evidence_id)
+                next_data["evidence_ids"] = clean_evidence
+            elif key == "attributes":
+                if value is None:
+                    next_data["attributes"] = {}
+                elif isinstance(value, dict):
+                    next_data["attributes"] = dict(value)
+                else:
+                    raise ValueError("attributes must be an object")
+            elif key == "notes":
+                if value is None:
+                    next_data["notes"] = None
+                elif isinstance(value, str):
+                    next_data["notes"] = value.strip() or None
+                else:
+                    raise ValueError("notes must be a string")
+            elif key == "status":
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    next_data["status"] = None
+                elif isinstance(value, EntityStatus):
+                    next_data["status"] = value.value
+                else:
+                    try:
+                        next_data["status"] = EntityStatus(str(value).strip().lower()).value
+                    except ValueError as exc:
+                        raise ValueError(f"unknown entity status: {value}") from exc
+            elif key == "confidence":
+                if value is None:
+                    next_data["confidence"] = None
+                else:
+                    try:
+                        next_data["confidence"] = float(value)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("confidence must be a number between 0 and 1") from exc
+            elif key in {"username", "email", "phone", "organization", "location"}:
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(f"{key} must be a string")
+                next_data[key] = value
+            elif key in {"profile_url", "photo_url"}:
+                if value is not None and not isinstance(value, str):
+                    raise ValueError("URL must be a string")
+                next_data[key] = value
+            else:
+                raise ValueError(f"unknown entity field: {key}")
+
+        updated = EntityNode.model_validate(next_data)
+        updated_dump = updated.model_dump(mode="json")
+        changed_fields = sorted(
+            field for field in updated_dump if updated_dump.get(field) != data.get(field)
+        )
+        if changed_fields:
+            store.append_event(
+                EventType.NODE_UPDATED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "node": updated_dump,
+                        "operator": operator or "analyst",
+                        "origin": "link_chart",
+                        "updated_fields": changed_fields,
+                    },
+                ),
+            )
+            self.diagnostics.log(
+                "info",
+                "link_chart_entity_updated",
+                case_id=case_id,
+                entity_id=updated.id,
+                fields=changed_fields,
+            )
+        return {
+            "node": updated_dump,
+            "updated_fields": changed_fields,
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    def delete_entity(
+        self,
+        case_id: str,
+        entity_id: str,
+        *,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        node = next((item for item in research_map.nodes if item.id == entity_id), None)
+        if node is None:
+            raise KeyError(f"entity not found: {entity_id}")
+        if not isinstance(node, EntityNode):
+            raise ValueError("only entity nodes can be deleted")
+        incident_edges = [
+            edge
+            for edge in research_map.edges
+            if edge.source_id == entity_id or edge.target_id == entity_id
+        ]
+        removed_edge_ids = [edge.id for edge in incident_edges]
+        for edge in incident_edges:
+            store.append_event(
+                EventType.EDGE_REMOVED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "edge_id": edge.id,
+                        "edge": edge.model_dump(mode="json"),
+                        "reason": "entity_deleted",
+                        "operator": operator or "analyst",
+                    },
+                ),
+            )
+        node_dump = node.model_dump(mode="json")
+        store.append_event(
+            EventType.NODE_REMOVED,
+            Actor.ANALYST,
+            cast(
+                dict[str, JsonValue],
+                {
+                    "node_id": node.id,
+                    "node": node_dump,
+                    "removed_edge_ids": removed_edge_ids,
+                    "operator": operator or "analyst",
+                    "origin": "link_chart",
+                },
+            ),
+        )
+        self.diagnostics.log(
+            "info",
+            "link_chart_entity_deleted",
+            case_id=case_id,
+            entity_id=node.id,
+            removed_edges=len(removed_edge_ids),
+        )
+        return {
+            "removed": node_dump,
+            "removed_edge_ids": removed_edge_ids,
+            "map": store.get_map(case_id).model_dump(mode="json"),
+        }
+
+    def merge_entities(
+        self,
+        case_id: str,
+        *,
+        target_id: str,
+        source_ids: list[str] | None = None,
+        source_id: str | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        nodes_by_id = {node.id: node for node in research_map.nodes}
+        raw_sources: list[str] = []
+        if source_id is not None:
+            raw_sources.append(str(source_id))
+        for item in source_ids or []:
+            raw_sources.append(str(item))
+        source_set: list[str] = []
+        for raw in raw_sources:
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            if cleaned == target_id:
+                raise ValueError("cannot merge an entity into itself")
+            if cleaned not in source_set:
+                source_set.append(cleaned)
+        if not source_set:
+            raise ValueError("at least one source entity id is required")
+
+        target = nodes_by_id.get(target_id)
+        if target is None:
+            raise KeyError(f"entity not found: {target_id}")
+        if not isinstance(target, EntityNode):
+            raise ValueError("only entity nodes can be merged")
+        sources: list[EntityNode] = []
+        for source_id_item in source_set:
+            source = nodes_by_id.get(source_id_item)
+            if source is None:
+                raise KeyError(f"entity not found: {source_id_item}")
+            if not isinstance(source, EntityNode):
+                raise ValueError("only entity nodes can be merged")
+            sources.append(source)
+
+        # Combine identity fields into the target; target scalar values win,
+        # while lists and attributes are unioned in a stable order.
+        merged_data = target.model_dump(mode="json")
+        for list_field in ("identifiers", "platforms", "evidence_ids"):
+            combined: list[str] = []
+            raw_values = [
+                *(merged_data.get(list_field) or []),
+                *[getattr(source, list_field) for source in sources],
+            ]
+            for value in raw_values:
+                items = value if isinstance(value, list) else [value]
+                for item in items:
+                    text = str(item).strip()
+                    if text and text not in combined:
+                        combined.append(text)
+            merged_data[list_field] = combined
+        merged_attributes: dict[str, JsonValue] = {}
+        for source in sources:
+            merged_attributes.update(dict(source.attributes))
+        merged_attributes.update(dict(target.attributes))
+        merged_data["attributes"] = merged_attributes
+        for field in (
+            "username",
+            "email",
+            "phone",
+            "organization",
+            "location",
+            "profile_url",
+            "photo_url",
+            "notes",
+        ):
+            if not merged_data.get(field):
+                for source in sources:
+                    source_value = source.model_dump(mode="json").get(field)
+                    if source_value:
+                        merged_data[field] = source_value
+                        break
+        if merged_data.get("status") is None:
+            for source in sources:
+                if source.status is not None:
+                    merged_data["status"] = source.status.value
+                    break
+        if merged_data.get("confidence") is None:
+            for source in sources:
+                if source.confidence is not None:
+                    merged_data["confidence"] = source.confidence
+                    break
+        merged = EntityNode.model_validate(merged_data)
+        merged_dump = merged.model_dump(mode="json")
+        target_before = target.model_dump(mode="json")
+
+        kept_edges: dict[str, ResearchEdge] = {
+            edge.id: edge
+            for edge in research_map.edges
+            if edge.source_id not in source_set and edge.target_id not in source_set
+        }
+        key_to_edge_id: dict[tuple[EdgeKind, str, str], str] = {
+            (edge.kind, edge.source_id, edge.target_id): edge.id
+            for edge in kept_edges.values()
+        }
+        edge_updates: dict[str, ResearchEdge] = {}
+        removed_edges: list[tuple[ResearchEdge, str]] = []
+        for edge in research_map.edges:
+            if edge.id in kept_edges:
+                continue
+            new_source = target_id if edge.source_id in source_set else edge.source_id
+            new_target = target_id if edge.target_id in source_set else edge.target_id
+            if new_source == new_target:
+                removed_edges.append((edge, "self_loop_after_merge"))
+                continue
+            edge_key = (edge.kind, new_source, new_target)
+            existing_id = key_to_edge_id.get(edge_key)
+            if existing_id is not None:
+                existing = kept_edges[existing_id]
+                merged_evidence: list[str] = []
+                for evidence_id in [*existing.evidence_ids, *edge.evidence_ids]:
+                    if evidence_id not in merged_evidence:
+                        merged_evidence.append(evidence_id)
+                confidences = [
+                    value for value in (existing.confidence, edge.confidence) if value is not None
+                ]
+                combined_confidence = max(confidences) if confidences else None
+                combined_note = existing.note or edge.note
+                updated_existing = ResearchEdge.model_validate(
+                    {
+                        **existing.model_dump(mode="json"),
+                        "evidence_ids": merged_evidence,
+                        "confidence": combined_confidence,
+                        "note": combined_note,
+                    }
+                )
+                if updated_existing.model_dump(mode="json") != existing.model_dump(mode="json"):
+                    kept_edges[existing_id] = updated_existing
+                    edge_updates[existing_id] = updated_existing
+                removed_edges.append((edge, f"duplicate_of:{existing_id}"))
+            else:
+                rewired = ResearchEdge.model_validate(
+                    {
+                        **edge.model_dump(mode="json"),
+                        "source_id": new_source,
+                        "target_id": new_target,
+                    }
+                )
+                kept_edges[rewired.id] = rewired
+                key_to_edge_id[edge_key] = rewired.id
+                edge_updates[rewired.id] = rewired
+
+        if merged_dump != target_before:
+            changed_fields = sorted(
+                field for field in merged_dump if merged_dump.get(field) != target_before.get(field)
+            )
+            store.append_event(
+                EventType.NODE_UPDATED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "node": merged_dump,
+                        "operator": operator or "analyst",
+                        "origin": "merge_entities",
+                        "updated_fields": changed_fields,
+                        "merged_from": source_set,
+                    },
+                ),
+            )
+        for edge in edge_updates.values():
+            store.append_event(
+                EventType.EDGE_UPDATED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "edge": edge.model_dump(mode="json"),
+                        "operator": operator or "analyst",
+                        "origin": "merge_entities",
+                    },
+                ),
+            )
+        for edge, reason in removed_edges:
+            store.append_event(
+                EventType.EDGE_REMOVED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "edge_id": edge.id,
+                        "edge": edge.model_dump(mode="json"),
+                        "reason": reason,
+                        "operator": operator or "analyst",
+                    },
+                ),
+            )
+        for source in sources:
+            source_dump = source.model_dump(mode="json")
+            store.append_event(
+                EventType.NODE_REMOVED,
+                Actor.ANALYST,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "node_id": source.id,
+                        "node": source_dump,
+                        "merged_into": target_id,
+                        "operator": operator or "analyst",
+                        "origin": "merge_entities",
+                    },
+                ),
+            )
+        store.append_event(
+            EventType.ENTITY_MERGED,
+            Actor.ANALYST,
+            cast(
+                dict[str, JsonValue],
+                {
+                    "target_id": target_id,
+                    "source_ids": source_set,
+                    "rewired_edge_ids": sorted(edge_updates),
+                    "removed_edge_ids": [edge.id for edge, _ in removed_edges],
+                    "operator": operator or "analyst",
+                },
+            ),
+        )
+        self.diagnostics.log(
+            "info",
+            "link_chart_entities_merged",
+            case_id=case_id,
+            target_id=target_id,
+            source_ids=source_set,
+        )
+        return {
+            "node": merged_dump,
+            "merged_source_ids": source_set,
+            "rewired_edge_ids": sorted(edge_updates),
+            "removed_edge_ids": [edge.id for edge, _ in removed_edges],
             "map": store.get_map(case_id).model_dump(mode="json"),
         }
 

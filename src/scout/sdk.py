@@ -339,6 +339,51 @@ class ScoutClient:
             self._request("POST", f"/api/cases/{case_id}/entities", json_body=body),
         )
 
+    def update_entity(
+        self,
+        case_id: str,
+        entity_id: str,
+        *,
+        updates: dict[str, Any] | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if updates:
+            body.update(updates)
+        body.update(fields)
+        return cast(
+            dict[str, Any],
+            self._request(
+                "PATCH",
+                f"/api/cases/{case_id}/entities/{entity_id}",
+                json_body=body,
+            ),
+        )
+
+    def delete_entity(self, case_id: str, entity_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("DELETE", f"/api/cases/{case_id}/entities/{entity_id}"),
+        )
+
+    def merge_entities(
+        self,
+        case_id: str,
+        *,
+        target_id: str,
+        source_ids: list[str] | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"target_id": target_id}
+        if source_ids is not None:
+            body["source_ids"] = source_ids
+        if source_id is not None:
+            body["source_id"] = source_id
+        return cast(
+            dict[str, Any],
+            self._request("POST", f"/api/cases/{case_id}/entities/merge", json_body=body),
+        )
+
     def add_relationship(
         self,
         case_id: str,

@@ -63,6 +63,11 @@ WRITE_ANNOTATIONS: dict[str, Any] = {
     "destructiveHint": False,
     "openWorldHint": False,
 }
+DELETE_ANNOTATIONS: dict[str, Any] = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "openWorldHint": False,
+}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -281,6 +286,91 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": WRITE_ANNOTATIONS,
     },
     {
+        "name": "scout_update_entity",
+        "description": (
+            "Update an existing identity entity in a case link chart (name, type, identity "
+            "fields, status, confidence, notes, profile/photo URL, platforms, identifiers, "
+            "attributes, evidence links). Changes are validated and appended to the audit log."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "entity_id": _STR,
+                "name": _STR,
+                "entity_type": {
+                    "type": "string",
+                    "enum": [
+                        "person",
+                        "username",
+                        "profile",
+                        "email",
+                        "phone",
+                        "organization",
+                        "domain",
+                        "url",
+                        "ip",
+                        "photo",
+                        "location",
+                        "other",
+                    ],
+                },
+                "identifiers": {"type": "array", "items": _STR},
+                "notes": {"type": "string"},
+                "username": {"type": "string"},
+                "email": {"type": "string"},
+                "phone": {"type": "string"},
+                "organization": {"type": "string"},
+                "location": {"type": "string"},
+                "profile_url": {"type": "string"},
+                "photo_url": {"type": "string"},
+                "avatar_url": {"type": "string"},
+                "platforms": {"type": "array", "items": _STR},
+                "status": {
+                    "type": "string",
+                    "enum": ["confirmed", "probable", "candidate", "open", "excluded"],
+                },
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "evidence_ids": {"type": "array", "items": _STR},
+                "attributes": {"type": "object"},
+            },
+            ["case_id", "entity_id"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_delete_entity",
+        "description": (
+            "Delete an identity entity from a case link chart. Incident relationships are "
+            "cascade-removed and audit events are appended to the hash-chained log."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "entity_id": _STR,
+            },
+            ["case_id", "entity_id"],
+        ),
+        "annotations": DELETE_ANNOTATIONS,
+    },
+    {
+        "name": "scout_merge_entities",
+        "description": (
+            "Merge duplicate source identity entities into a target identity: combine fields, "
+            "identifiers, platforms, attributes and evidence, rewire relationships to the "
+            "target, remove redundant edges/sources and record merge audit events."
+        ),
+        "inputSchema": _schema(
+            {
+                "case_id": _STR,
+                "target_id": _STR,
+                "source_ids": {"type": "array", "items": _STR},
+                "source_id": _STR,
+            },
+            ["case_id", "target_id"],
+        ),
+        "annotations": WRITE_ANNOTATIONS,
+    },
+    {
         "name": "scout_add_relationship",
         "description": (
             "Create an evidence-linkable relationship edge between two identity nodes in a "
@@ -468,6 +558,65 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                     else None
                 ),
                 evidence_ids=[str(item) for item in arguments.get("evidence_ids") or []],
+                operator="mcp-client",
+            )
+        elif name == "scout_update_entity":
+            raw = arguments
+            updates: dict[str, Any] = {}
+            for key in (
+                "name",
+                "entity_type",
+                "identifiers",
+                "notes",
+                "attributes",
+                "username",
+                "email",
+                "phone",
+                "organization",
+                "location",
+                "profile_url",
+                "photo_url",
+                "avatar_url",
+                "platforms",
+                "status",
+                "confidence",
+                "evidence_ids",
+            ):
+                if key in raw:
+                    updates[key] = raw[key]
+            for key in ("identifiers", "platforms", "evidence_ids"):
+                if key in updates:
+                    updates[key] = [str(item) for item in (updates[key] or [])]
+            if "attributes" in updates and updates["attributes"] is not None:
+                if not isinstance(updates["attributes"], dict):
+                    raise ValueError("attributes must be an object")
+                updates["attributes"] = dict(updates["attributes"])
+            if updates.get("confidence") is not None:
+                updates["confidence"] = float(updates["confidence"])
+            payload = service.update_entity(
+                str(arguments["case_id"]),
+                str(arguments["entity_id"]),
+                updates=updates,
+                operator="mcp-client",
+            )
+        elif name == "scout_delete_entity":
+            payload = service.delete_entity(
+                str(arguments["case_id"]),
+                str(arguments["entity_id"]),
+                operator="mcp-client",
+            )
+        elif name == "scout_merge_entities":
+            merge_sources = [str(item) for item in arguments.get("source_ids") or []]
+            merge_source_single = (
+                str(arguments["source_id"])
+                if arguments.get("source_id") is not None
+                else None
+            )
+            payload = service.merge_entities(
+                str(arguments["case_id"]),
+                target_id=str(arguments["target_id"]),
+                source_ids=merge_sources,
+                source_id=merge_source_single,
                 operator="mcp-client",
             )
         elif name == "scout_add_relationship":

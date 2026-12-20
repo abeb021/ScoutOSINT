@@ -721,7 +721,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     if (node.degree) titleBits.push(`${node.degree} link${Number(node.degree) === 1 ? "" : "s"}`);
     const avatar = diagramAvatarGeometry(node);
     const photoMarkup = photoUrl
-      ? `<image class="lc-avatar-photo" data-lc-avatar="1" x="${avatar.cx - avatar.r}" y="${avatar.cy - avatar.r}" width="${avatar.r * 2}" height="${avatar.r * 2}" href="${esc(photoUrl)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#lc-photo-clip-${index})" referrerpolicy="no-referrer"></image>`
+      ? `<image class="lc-avatar-photo" data-lc-avatar="1" data-photo-url="${esc(photoUrl)}" x="${avatar.cx - avatar.r}" y="${avatar.cy - avatar.r}" width="${avatar.r * 2}" height="${avatar.r * 2}" opacity="0" preserveAspectRatio="xMidYMid slice" clip-path="url(#lc-photo-clip-${index})"></image>`
       : "";
     const hatchMarkup = excluded
       ? `<rect class="lc-hatch" x="0" y="0" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="url(#lc-hatch)"></rect>`
@@ -943,18 +943,14 @@ function diagramIdentityAvatarMarkup(node, sizeClass = "") {
   return `
     <div class="identity-avatar ${esc(sizeClass)}" aria-hidden="true">
       <span class="identity-avatar-initials">${esc(diagramInitials(name))}</span>
-      ${photoUrl ? `<img data-identity-photo src="${esc(photoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      ${photoUrl ? `<img data-identity-photo data-photo-url="${esc(photoUrl)}" alt="" loading="lazy" hidden>` : ""}
     </div>
   `;
 }
 
 function bindIdentityPhotoFallbacks(root) {
   if (!root) return;
-  root.querySelectorAll("img[data-identity-photo], image[data-lc-avatar]").forEach((image) => {
-    if (image.dataset.fallbackBound === "1") return;
-    image.dataset.fallbackBound = "1";
-    image.addEventListener("error", () => image.remove());
-  });
+  hydrateProxiedPhotos(root);
 }
 
 function diagramEvidenceItemMarkup(item, evidenceId) {
@@ -1001,7 +997,7 @@ function renderDiagramInspector() {
     const photoUrl = diagramPhotoUrl(node);
     const tallPhoto = ["person", "profile", "photo"].includes(type);
     const hero = photoUrl
-      ? `<div class="identity-inspector-hero ${tallPhoto ? "is-portrait" : ""}"><img data-identity-photo src="${esc(photoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>`
+      ? `<div class="identity-inspector-hero ${tallPhoto ? "is-portrait" : ""}"><img data-identity-photo data-photo-url="${esc(photoUrl)}" alt="" loading="lazy" hidden></div>`
       : "";
     html = `
       <div class="identity-inspector-head">
@@ -1019,6 +1015,9 @@ function renderDiagramInspector() {
       ${hero}
       ${profileUrl ? `<div class="identity-inspector-link">${externalAnchor(profileUrl, diagramUrlHost(profileUrl) || profileUrl, "identity-profile-link")}</div>` : ""}
       <div class="identity-inspector-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-inspector-edit-entity="${esc(node.id)}">Edit</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-inspector-merge-entity="${esc(node.id)}">Merge duplicate</button>
+        <button type="button" class="btn btn-danger btn-sm" data-inspector-delete-entity="${esc(node.id)}">Delete</button>
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-copy-brief>Copy AI brief</button>
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-dossier>Open dossier</button>
       </div>
@@ -1177,6 +1176,15 @@ function renderDiagramInspector() {
   });
   container.querySelectorAll("[data-inspector-copy-brief]").forEach((btn) => {
     btn.addEventListener("click", copyDiagramAiBrief);
+  });
+  container.querySelectorAll("[data-inspector-edit-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => openEditEntityModal(btn.dataset.inspectorEditEntity));
+  });
+  container.querySelectorAll("[data-inspector-merge-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => openMergeEntityModal(btn.dataset.inspectorMergeEntity));
+  });
+  container.querySelectorAll("[data-inspector-delete-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => openDeleteEntityModal(btn.dataset.inspectorDeleteEntity));
   });
 }
 
@@ -1765,6 +1773,344 @@ function openAddEntityModal() {
       switchTab("diagram");
       if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
       toast("Identity added");
+    } catch (error) {
+      toast(error.message, true);
+      if (submit) submit.disabled = false;
+    }
+  });
+}
+
+function diagramFindEntity(nodeId) {
+  const id = String(nodeId || "");
+  const diagramNodes = Array.isArray(state.diagram?.nodes) ? state.diagram.nodes : [];
+  const found = diagramNodes.find((node) => String(node.id) === id);
+  if (found) return found;
+  const mapNodes = Array.isArray(state.map?.nodes) ? state.map.nodes : [];
+  return mapNodes.find((node) => node.kind === "entity" && String(node.id) === id) || null;
+}
+
+function diagramEntityRelationships(nodeId) {
+  const id = String(nodeId || "");
+  const diagramEdges = Array.isArray(state.diagram?.edges) ? state.diagram.edges : null;
+  if (diagramEdges) {
+    return diagramEdges.filter((edge) => String(edge.source_id) === id || String(edge.target_id) === id);
+  }
+  const mapEdges = Array.isArray(state.map?.edges) ? state.map.edges : [];
+  return mapEdges.filter((edge) => String(edge.source_id) === id || String(edge.target_id) === id);
+}
+
+function openEditEntityModal(nodeId) {
+  if (!state.activeCaseId) return;
+  const node = diagramFindEntity(nodeId);
+  if (!node) {
+    toast("Identity not found", true);
+    return;
+  }
+  const type = diagramEntityType(node);
+  const statusValue = String(node.status || "");
+  const selectedEvidence = new Set(
+    (Array.isArray(node.evidence_ids) ? node.evidence_ids : []).map((item) => String(item))
+  );
+  const evidenceOptions = (state.evidence || []).map((item) => `
+    <label class="diagram-evidence-option">
+      <input type="checkbox" name="diagram-edit-entity-evidence-id" value="${esc(item.id)}"${selectedEvidence.has(String(item.id)) ? " checked" : ""}>
+      <span class="mono small">${esc(item.id)}</span>
+      <span class="muted small">${esc(lcTruncate(item.source_url || "evidence", 54))}</span>
+    </label>
+  `).join("");
+  const attrsText = JSON.stringify(
+    node.attributes && typeof node.attributes === "object" ? node.attributes : {},
+    null,
+    2
+  );
+  const confidenceValue = node.confidence !== null && node.confidence !== undefined
+    ? String(node.confidence)
+    : "";
+  openModal("IDENTITY GRAPH", "Edit identity", `
+    <form id="diagram-edit-entity-form" class="form-grid identity-form">
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-name">Name / display label</label>
+          <input id="diagram-edit-entity-name" required value="${esc(node.name || "")}">
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-type">Identity type</label>
+          <select id="diagram-edit-entity-type">
+            ${DIAGRAM_ENTITY_TYPES.map((item) => `<option value="${esc(item)}"${item === type ? " selected" : ""}>${esc(DIAGRAM_ENTITY_LABELS[item] || item)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-username">Username / handle</label>
+          <input id="diagram-edit-entity-username" value="${esc(node.username || "")}" placeholder="@handle">
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-email">Email</label>
+          <input id="diagram-edit-entity-email" type="email" value="${esc(node.email || "")}">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-phone">Phone</label>
+          <input id="diagram-edit-entity-phone" value="${esc(node.phone || "")}">
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-organization">Organization</label>
+          <input id="diagram-edit-entity-organization" value="${esc(node.organization || "")}">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-location">Location</label>
+          <input id="diagram-edit-entity-location" value="${esc(node.location || "")}">
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-platforms">Platforms (comma separated)</label>
+          <input id="diagram-edit-entity-platforms" value="${esc((node.platforms || []).join(", "))}">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-profile-url">Profile URL</label>
+          <input id="diagram-edit-entity-profile-url" type="url" value="${esc(node.profile_url || "")}" placeholder="https://...">
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-photo-url">Photo / avatar URL</label>
+          <input id="diagram-edit-entity-photo-url" type="url" value="${esc(node.photo_url || "")}" placeholder="https://...">
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="diagram-edit-entity-status">Status</label>
+          <select id="diagram-edit-entity-status">
+            <option value="">Unspecified</option>
+            ${DIAGRAM_STATUSES.map((item) => `<option value="${esc(item)}"${item === statusValue ? " selected" : ""}>${esc(DIAGRAM_STATUS_LABELS[item])}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="diagram-edit-entity-confidence">Confidence (0–1, optional)</label>
+          <input id="diagram-edit-entity-confidence" type="number" min="0" max="1" step="0.05" value="${esc(confidenceValue)}">
+        </div>
+      </div>
+      <div class="field">
+        <label for="diagram-edit-entity-identifiers">Identifiers (comma separated)</label>
+        <input id="diagram-edit-entity-identifiers" value="${esc((node.identifiers || []).join(", "))}">
+      </div>
+      <div class="field">
+        <label for="diagram-edit-entity-attributes">Attributes (JSON object)</label>
+        <textarea id="diagram-edit-entity-attributes" rows="3" class="mono small">${esc(attrsText)}</textarea>
+      </div>
+      <div class="field">
+        <label>Link retained evidence</label>
+        <div class="diagram-evidence-options">${evidenceOptions || `<div class="muted small">No retained evidence yet.</div>`}</div>
+      </div>
+      <div class="field">
+        <label for="diagram-edit-entity-notes">Notes</label>
+        <textarea id="diagram-edit-entity-notes" rows="2">${esc(node.notes || "")}</textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="diagram-cancel-edit-entity-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  `);
+  document.getElementById("diagram-cancel-edit-entity-btn").addEventListener("click", closeModal);
+  document.getElementById("diagram-edit-entity-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = event.submitter;
+    if (submit) submit.disabled = true;
+    try {
+      const valueOf = (id) => {
+        const element = document.getElementById(id);
+        return element ? element.value.trim() : "";
+      };
+      const httpUrl = (raw, label) => {
+        if (!raw) return null;
+        const href = safeUrl(raw);
+        if (!href) throw new Error(`${label} must be a valid http(s) URL`);
+        return href;
+      };
+      const name = valueOf("diagram-edit-entity-name");
+      if (!name) throw new Error("Name is required");
+      const splitList = (raw) => raw.split(",").map((item) => item.trim()).filter(Boolean);
+      const attributesRaw = valueOf("diagram-edit-entity-attributes");
+      let attributes = {};
+      if (attributesRaw) {
+        try {
+          attributes = JSON.parse(attributesRaw);
+        } catch (_) {
+          throw new Error("Attributes must be valid JSON");
+        }
+        if (!attributes || typeof attributes !== "object" || Array.isArray(attributes)) {
+          throw new Error("Attributes must be a JSON object");
+        }
+      }
+      const confidenceRaw = valueOf("diagram-edit-entity-confidence");
+      let confidence = null;
+      if (confidenceRaw !== "") {
+        confidence = Number(confidenceRaw);
+        if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+          throw new Error("Confidence must be between 0 and 1");
+        }
+      }
+      const evidenceIds = [...document.querySelectorAll('input[name="diagram-edit-entity-evidence-id"]:checked')]
+        .map((input) => input.value);
+      const body = {
+        name,
+        entity_type: valueOf("diagram-edit-entity-type"),
+        identifiers: splitList(valueOf("diagram-edit-entity-identifiers")),
+        platforms: splitList(valueOf("diagram-edit-entity-platforms")),
+        attributes,
+        notes: valueOf("diagram-edit-entity-notes") || null,
+        username: valueOf("diagram-edit-entity-username") || null,
+        email: valueOf("diagram-edit-entity-email") || null,
+        phone: valueOf("diagram-edit-entity-phone") || null,
+        organization: valueOf("diagram-edit-entity-organization") || null,
+        location: valueOf("diagram-edit-entity-location") || null,
+        profile_url: httpUrl(valueOf("diagram-edit-entity-profile-url"), "Profile URL"),
+        photo_url: httpUrl(valueOf("diagram-edit-entity-photo-url"), "Photo URL"),
+        status: valueOf("diagram-edit-entity-status") || null,
+        confidence,
+        evidence_ids: evidenceIds,
+      };
+      const result = await api(`/api/cases/${state.activeCaseId}/entities/${encodeURIComponent(node.id)}`, {
+        method: "PATCH",
+        body,
+      });
+      closeModal();
+      diagramUi.selectedNodeId = result?.node?.id || node.id;
+      diagramUi.selectedEdgeId = null;
+      await refreshCaseData(false);
+      switchTab("diagram");
+      if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
+      toast("Identity updated");
+    } catch (error) {
+      toast(error.message, true);
+      if (submit) submit.disabled = false;
+    }
+  });
+}
+
+function openDeleteEntityModal(nodeId) {
+  if (!state.activeCaseId) return;
+  const node = diagramFindEntity(nodeId);
+  if (!node) {
+    toast("Identity not found", true);
+    return;
+  }
+  const relationships = diagramEntityRelationships(node.id);
+  openModal("IDENTITY GRAPH", "Delete identity", `
+    <div class="entity-confirm">
+      <p>Delete identity <strong>${esc(node.name || node.id)}</strong>?</p>
+      <p class="muted small">${relationships.length
+        ? `This also removes ${relationships.length} incident relationship${relationships.length === 1 ? "" : "s"}. The deletion and removed relationships are recorded in the case audit log.`
+        : "This removes the identity and records the deletion in the case audit log."}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="diagram-cancel-delete-entity-btn">Cancel</button>
+        <button type="button" class="btn btn-danger" id="diagram-confirm-delete-entity-btn">Delete identity</button>
+      </div>
+    </div>
+  `);
+  document.getElementById("diagram-cancel-delete-entity-btn").addEventListener("click", closeModal);
+  const confirmBtn = document.getElementById("diagram-confirm-delete-entity-btn");
+  confirmBtn.addEventListener("click", async () => {
+    confirmBtn.disabled = true;
+    try {
+      await api(`/api/cases/${state.activeCaseId}/entities/${encodeURIComponent(node.id)}`, {
+        method: "DELETE",
+      });
+      closeModal();
+      if (String(diagramUi.selectedNodeId) === String(node.id)) {
+        diagramUi.selectedNodeId = null;
+      }
+      const selectedEdge = diagramUi.selectedEdgeId
+        ? diagramEntityRelationships(node.id).find((edge) => String(edge.id) === String(diagramUi.selectedEdgeId))
+        : null;
+      if (selectedEdge) diagramUi.selectedEdgeId = null;
+      await refreshCaseData(false);
+      if (state.activeTab === "diagram" && typeof renderDiagram === "function") renderDiagram();
+      toast("Identity deleted");
+    } catch (error) {
+      toast(error.message, true);
+      confirmBtn.disabled = false;
+    }
+  });
+}
+
+function openMergeEntityModal(targetId = null) {
+  if (!state.activeCaseId) return;
+  const diagramNodes = Array.isArray(state.diagram?.nodes) ? state.diagram.nodes : [];
+  const mapNodes = (Array.isArray(state.map?.nodes) ? state.map.nodes : [])
+    .filter((node) => node.kind === "entity");
+  const nodes = (diagramNodes.length ? diagramNodes : mapNodes).filter((node) => node && node.id);
+  if (nodes.length < 2) {
+    toast("Add at least two identities to merge duplicates", true);
+    return;
+  }
+  const initialTarget = targetId && nodes.some((node) => String(node.id) === String(targetId))
+    ? String(targetId)
+    : String(nodes[0].id);
+  const targetOptions = nodes.map((node) => `
+    <option value="${esc(node.id)}"${String(node.id) === initialTarget ? " selected" : ""}>${esc(node.name || node.label || node.id)} (${esc(diagramEntityLabel(diagramEntityType(node)))})</option>
+  `).join("");
+  const sourceOptions = nodes.map((node) => `
+    <label class="diagram-evidence-option">
+      <input type="checkbox" name="diagram-merge-source-id" value="${esc(node.id)}">
+      <span class="mono small">${esc(node.id)}</span>
+      <span class="muted small">${esc(node.name || node.label || node.id)} · ${esc(diagramEntityLabel(diagramEntityType(node)))}</span>
+    </label>
+  `).join("");
+  openModal("IDENTITY GRAPH", "Merge duplicate identities", `
+    <form id="diagram-merge-form" class="form-grid identity-form">
+      <div class="field">
+        <label for="diagram-merge-target">Target identity (kept)</label>
+        <select id="diagram-merge-target">${targetOptions}</select>
+      </div>
+      <div class="field">
+        <label>Duplicate source identities (removed after merge)</label>
+        <div class="diagram-evidence-options">${sourceOptions}</div>
+      </div>
+      <div class="empty-note">Fields, identifiers, platforms, attributes and evidence are combined into the target. Source relationships are rewired to the target, redundant or self relationships are removed, and source identities are recorded as removed in the audit log.</div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="diagram-cancel-merge-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Merge identities</button>
+      </div>
+    </form>
+  `);
+  document.getElementById("diagram-cancel-merge-btn").addEventListener("click", closeModal);
+  const targetSelect = document.getElementById("diagram-merge-target");
+  const syncSourceBoxes = () => {
+    const currentTarget = targetSelect.value;
+    document.querySelectorAll('input[name="diagram-merge-source-id"]').forEach((input) => {
+      const isTarget = input.value === currentTarget;
+      input.disabled = isTarget;
+      if (isTarget) input.checked = false;
+    });
+  };
+  targetSelect.addEventListener("change", syncSourceBoxes);
+  syncSourceBoxes();
+  document.getElementById("diagram-merge-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = event.submitter;
+    if (submit) submit.disabled = true;
+    try {
+      const target = targetSelect.value;
+      const sourceIds = [...document.querySelectorAll('input[name="diagram-merge-source-id"]:checked')]
+        .map((input) => input.value)
+        .filter((id) => id !== target);
+      if (!sourceIds.length) throw new Error("Select at least one duplicate source identity");
+      const result = await api(`/api/cases/${state.activeCaseId}/entities/merge`, {
+        method: "POST",
+        body: { target_id: target, source_ids: sourceIds },
+      });
+      closeModal();
+      diagramUi.selectedNodeId = result?.node?.id || target;
+      diagramUi.selectedEdgeId = null;
+      await refreshCaseData(false);
+      switchTab("diagram");
+      if (diagramUi.selectedNodeId) openDiagramNode(diagramUi.selectedNodeId);
+      toast("Identities merged");
     } catch (error) {
       toast(error.message, true);
       if (submit) submit.disabled = false;

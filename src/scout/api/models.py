@@ -128,6 +128,32 @@ class EntityCreateRequest(ScoutModel):
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
 
 
+class EntityUpdateRequest(ScoutModel):
+    name: str | None = None
+    entity_type: str | None = None
+    identifiers: list[str] | None = None
+    notes: str | None = None
+    attributes: dict[str, JsonValue] | None = None
+    username: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    organization: str | None = None
+    location: str | None = None
+    profile_url: str | None = None
+    photo_url: str | None = None
+    avatar_url: str | None = None
+    platforms: list[str] | None = None
+    status: str | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    evidence_ids: list[str] | None = None
+
+
+class EntityMergeRequest(ScoutModel):
+    target_id: NonEmptyStr
+    source_ids: list[NonEmptyStr] = Field(default_factory=list)
+    source_id: NonEmptyStr | None = None
+
+
 class RelationshipCreateRequest(ScoutModel):
     source_id: NonEmptyStr
     target_id: NonEmptyStr

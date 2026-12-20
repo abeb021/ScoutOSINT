@@ -105,6 +105,95 @@ function externalAnchor(url, label, cls = "") {
   return `<a class="ext-link ${esc(cls)}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
 }
 
+const PROXIED_MEDIA_CACHE = new Map();
+const PROXIED_MEDIA_CACHE_LIMIT = 80;
+
+function mediaProxyUrl(value) {
+  const href = safeUrl(value);
+  if (!href) return "";
+  return `/api/media?url=${encodeURIComponent(href)}`;
+}
+
+async function loadProxiedMediaUrl(value) {
+  const href = safeUrl(value);
+  if (!href) return "";
+  const existing = PROXIED_MEDIA_CACHE.get(href);
+  if (existing) {
+    PROXIED_MEDIA_CACHE.delete(href);
+    PROXIED_MEDIA_CACHE.set(href, existing);
+    try {
+      return await existing;
+    } catch (_) {
+      PROXIED_MEDIA_CACHE.delete(href);
+      return "";
+    }
+  }
+  const pending = (async () => {
+    const response = await fetch(mediaProxyUrl(href), {
+      headers: { "X-Scout-Token": TOKEN },
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    if (!blob.type || !blob.type.startsWith("image/")) {
+      throw new Error("Unsupported media type");
+    }
+    return URL.createObjectURL(blob);
+  })();
+  PROXIED_MEDIA_CACHE.set(href, pending);
+  try {
+    const objectUrl = await pending;
+    while (PROXIED_MEDIA_CACHE.size > PROXIED_MEDIA_CACHE_LIMIT) {
+      const oldestKey = PROXIED_MEDIA_CACHE.keys().next().value;
+      const oldest = PROXIED_MEDIA_CACHE.get(oldestKey);
+      PROXIED_MEDIA_CACHE.delete(oldestKey);
+      if (oldest && typeof oldest.then === "function") {
+        oldest.then((url) => {
+          if (typeof url === "string" && url.startsWith("blob:")) URL.revokeObjectURL(url);
+        }).catch(() => {});
+      }
+    }
+    return objectUrl;
+  } catch (error) {
+    PROXIED_MEDIA_CACHE.delete(href);
+    throw error;
+  }
+}
+
+function hydrateProxiedPhotos(root) {
+  if (!root) return;
+  const selector = "img[data-identity-photo], img[data-map-photo], image[data-lc-avatar], image[data-map-avatar]";
+  root.querySelectorAll(selector).forEach((image) => {
+    if (image.dataset.proxyBound === "1") return;
+    image.dataset.proxyBound = "1";
+    const rawUrl = image.getAttribute("data-photo-url") || "";
+    if (!rawUrl) {
+      image.remove();
+      return;
+    }
+    if (image.dataset.fallbackBound !== "1") {
+      image.dataset.fallbackBound = "1";
+      image.addEventListener("error", () => image.remove());
+    }
+    loadProxiedMediaUrl(rawUrl).then((objectUrl) => {
+      if (!objectUrl) {
+        image.remove();
+        return;
+      }
+      if (String(image.tagName || "").toLowerCase() === "img") {
+        image.src = objectUrl;
+        image.hidden = false;
+        image.classList.remove("hidden");
+      } else {
+        image.setAttribute("href", objectUrl);
+        image.setAttribute("opacity", "1");
+      }
+    }).catch(() => {
+      image.remove();
+    });
+  });
+}
+
 function fmtTime(value) {
   if (!value) return "—";
   const date = new Date(value);

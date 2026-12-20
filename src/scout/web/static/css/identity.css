@@ -460,6 +460,9 @@
   height: 100%;
   object-fit: cover;
 }
+.identity-avatar img[hidden],
+.dossier-avatar img[hidden],
+.identity-inspector-hero img[hidden] { display: none !important; }
 .identity-avatar-initials { line-height: 1; }
 .identity-avatar-sm { width: 30px; height: 30px; border-radius: 50%; font-size: 10px; }
 .identity-avatar-md { width: 42px; height: 42px; font-size: 14px; }
@@ -605,6 +608,8 @@
   font-weight: 650;
   overflow-wrap: anywhere;
 }
+.entity-card-actions { align-items: center; margin-top: 2px; }
+.entity-confirm p { margin: 0 0 10px; line-height: 1.45; }
 .entity-evidence-row { align-items: center; }
 .identity-rel-grid { margin-top: 0; }
 .identity-dossier-rel {
