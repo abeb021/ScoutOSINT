@@ -23,9 +23,9 @@ Core invariants:
 
 | Path | Responsibility |
 | --- | --- |
-| `src/scout/domain/` | Strict Pydantic contracts: `case`, `events`, `evidence`, `research_map` (nodes/edges/identity entities), `tools` (manifests/classes/noise/rate limits), `policy` (autonomy/rules/decisions), `attachment`, `export`. |
+| `src/scout/domain/` | Strict Pydantic contracts: `case`, `events`, `evidence`, `research_map` (nodes/edges/identity entities including optional `platform_evidence`), `tools` (manifests/classes/noise/rate limits), `policy` (autonomy/rules/decisions), `attachment`, `export`. |
 | `src/scout/store/` | `StoreManager` + per-case `CaseStore` (SQLite WAL, optional SQLCipher via `SCOUT_DB_PASSPHRASE`), append-only hash-chained events, projections/research maps, branches/forks, runs/approvals, content-addressed `BlobStore` (`blobs/sha256/<prefix>/<hash>`; plaintext `0600` files), schema migrations, export/import bundles, and `encryption.py` migration helpers (`scout encrypt`/`decrypt`). |
-| `src/scout/runtime/` | `ScoutService` orchestration, `RunEngine` planner→executor→verifier→reporter loop, playbooks, nonce-bounded prompts/schema validation, claim verifier, dossiers, reports (JSON/Markdown/HTML/PDF), link-chart/diagram exports, redaction, retention/prune, backup/verify, watchlist snapshot/diff gating. |
+| `src/scout/runtime/` | `ScoutService` orchestration, `RunEngine` planner→executor→verifier→reporter loop with citable error-evidence retention, cross-run content-fingerprint dedupe and `existing_evidence` planner context, playbooks, nonce-bounded prompts/schema validation, claim verifier (shorthand ranges/lists, list-length counts, conservative morphology), dossiers, reports (JSON/Markdown/HTML/PDF) with confidence-vs-status clarity, link-chart/diagram exports, redaction, retention/prune, backup/verify, watchlist snapshot/diff gating. |
 | `src/scout/policy/` | Deterministic `PolicyEngine` evaluating tool manifests against autonomy mode, explicit allow/ask/deny rules, budgets, rate limits, and URL risk reasons. |
 | `src/scout/tools/` | Stdio JSON-RPC MCP `MCPGateway`, server configs and env placeholders, sandbox launch (`direct`/`bubblewrap`/`docker`), output schema validation/caps, circuit breakers/rate limits, `CachingMCPGateway` for reproducible live benchmarks. |
 | `src/scout/providers/` | `LLMProvider` adapters: OpenAI-compatible (DeepSeek/OpenRouter/Ollama/vLLM/etc.), Anthropic Messages, OpenCode API/legacy command, deterministic `web-local`/`DemoProvider`/`ScriptedProvider` test aids, provider profiles and write-only secret storage. |
@@ -172,18 +172,37 @@ restricted-mode policy/approvals) and the intel server
 
 - **EvidenceRecord** ties raw content (`blob_ref`/`sha256`/`size_bytes`) to
   `source_url`, `retrieved_at`, `content_type`, `tool_call_id`, `tool_inputs`,
-  `parser_version`, retention metadata, and redaction names.
+  `parser_version`, retention metadata, and redaction names. Failed/error tool
+  calls (`ToolGatewayError`: HTTP 404/502, MCP `isError`, validation errors)
+  persist a bounded (<=16 KB) redacted JSON error payload with tool metadata,
+  error text, and bounded arguments so those outcomes are citable evidence.
+  Cross-run dedupe fingerprints stored content after stripping volatile fetch
+  envelope timestamps; an identical tool/source + arguments + fingerprint reuses
+  the existing EvidenceRecord/node/blob and marks `deduplicated` /
+  `reused_evidence_id` while tools still execute fresh each run. Planner state
+  includes bounded `existing_evidence` summaries (latest 20 non-expired records).
 - **Claim verifier** (`runtime/claim_verifier.py`) is a deterministic lexical
   grounding guard: it flags ungrounded emails, URLs/domains, handles,
   numbers/dates, and identifiers, plus low content-term overlap against cited
-  evidence. It is intentionally conservative and does not replace analyst
-  review.
+  evidence. It expands bounded shorthand ranges/lists (`route1-3`,
+  `route1/2/3`) requiring every expanded identifier to ground, derives grounded
+  counts from allowlisted JSON list fields (e.g. `selectors_checked` length 7),
+  and applies conservative morphology/synonym normalization for
+  registration/expiration/redaction/find forms. It is intentionally conservative
+  and does not replace analyst review.
 - **Dossier/report builders** aggregate the typed research map, events,
   evidence cards, queries/search trail, findings, contradictions, gaps,
   timeline, identity candidates, methodology, and limitations into JSON,
   Markdown, self-contained HTML, and pure-Python PDF exports. Sources/citations
   and risk reasons are assembled deterministically from stored evidence/map data,
-  not model output.
+  not model output. Search results are filtered by selector/target relevance
+  (irrelevant/errored-provider hits are counted in methodology/limitations, not
+  listed as profiles); profiles carry separate snippet/live-page provenance,
+  recency and stale-snippet hints plus mirror/unverified credibility flags;
+  duplicate sources/profiles are merged with all evidence IDs preserved. Reports
+  expose `confidence_breakdown`/`findings_with_confirmed_confidence` alongside
+  review-status counts and explain the two axes; `platform_evidence` is
+  exported in entity JSON/Markdown.
 - **Redaction** runs configured presets/custom regexes before evidence/log
   retention and supports redacted case export.
 
@@ -191,7 +210,8 @@ restricted-mode policy/approvals) and the intel server
 
 Identity entities are `EntityNode`s with optional typed fields (`username`,
 `email`, `phone`, `organization`, `location`, `profile_url`, `photo_url`,
-`platforms`, `status`, `confidence`, `evidence_ids`). Relationships use typed
+`platforms`, optional `platform_evidence` mapping platform -> evidence IDs,
+`status`, `confidence`, `evidence_ids`). Relationships use typed
 edges (e.g. `same_as`, `alias_of`, `owns`, `operates`, `works_at`, `member_of`,
 `located_in`, `has_account`, etc.) with evidence links/confidence. Selector
 families encode shape (identity circle, infrastructure square, artifact/photo
@@ -239,9 +259,11 @@ Mermaid, and standalone SVG (including evidence IDs and identity fields).
   `SCOUT_DB_PASSPHRASE` is set; evidence blobs remain plaintext under `0700` case
   dirs / `0600` files, and the passphrase is not stored by Scout.
 - **Untrusted MCP code** is launched with placeholders only, optional
-  bubblewrap/Docker isolation, schema/caps; attachments are statically analyzed
-  and only executed in explicit isolated Docker/bubblewrap sandboxes (network
-  disabled, read-only root, capabilities dropped) — never in static mode.
+  bubblewrap/Docker isolation, schema/caps; failed/error tool outputs are
+  retained only as bounded, redacted evidence (sensitive argument keys
+  redacted); attachments are statically analyzed and only executed in explicit
+  isolated Docker/bubblewrap sandboxes (network disabled, read-only root,
+  capabilities dropped) — never in static mode.
 - **Local auth/RBAC** uses a per-install token, team roles, and audit logging
   for mutations; default bind is localhost. There is no hosted account/telemetry.
 - **No anonymity/authorization promise**: third-party providers see queries and

@@ -79,6 +79,20 @@ include breaking changes).
   planner state wrapped in per-request random-nonce untrusted-data delimiters
   with delimiter scrubbing and deterministic report source/risk assembly;
   web MCP server reuses one fetcher so cache/rate limits span calls.
+- **Harness fixes from case review:** failed/error tool calls (HTTP 404/502,
+  MCP `isError`, validation/gateway errors) are persisted as bounded redacted
+  citable error evidence with tool metadata/arguments; lexical claim verifier
+  expands bounded shorthand ranges/lists, derives grounded counts from
+  allowlisted JSON list lengths (e.g. `7 selectors checked`), and adds
+  conservative registration/expiration/redaction/find morphology; cross-run
+  content fingerprinting ignores volatile fetch timestamps and reuses existing
+  evidence IDs/blobs/nodes for identical tool-call results while still executing
+  tools fresh (changed results store new evidence), and planner state exposes
+  bounded `existing_evidence`; dossier filters irrelevant/errored-provider search
+  hits from profiles, tracks snippet/live-page provenance and stale-snippet
+  hints, flags mirror/unverified sources, and dedupes sources by sha256; entities
+  gain optional `platform_evidence` mappings through API/service/engine/report/
+  dossier, and reports expose confidence-vs-review-status breakdowns.
 - **Watchlist false-positive gating, notifications & deploy scripts:**
   canonical/volatile-field-aware snapshots, unavailable-source (failed/partial/
   denied tool) suppression of false removals, last-completed baseline gating,
@@ -123,6 +137,9 @@ include breaking changes).
   CC-BY-NC 4.0).
 - Contentless watchlist notification API structurally passes only target name +
   "changed"; failures are swallowed without leaking content or credentials.
+- Failed tool-call error evidence is bounded (<=16 KB) and redacted before blob/
+  event retention, including sensitive argument-key redaction; cross-run dedup
+  fingerprints redacted stored content and ignores only volatile fetch metadata.
 - Host-header allowlist middleware + `no-store` index responses to block
   DNS-rebinding token exposure; nonce-based CSP and security headers across UI/
   reports/SVG/raw downloads; raw evidence always served as sandboxed attachment
