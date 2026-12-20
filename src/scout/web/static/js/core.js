@@ -78,6 +78,21 @@ const state = {
   streamRefreshTimer: null,
   streamReconnectTimer: null,
   pollFallbackActive: false,
+  watchlistsOpen: false,
+  watchlists: [],
+  watchlistsLoading: false,
+  watchlistsError: "",
+  watchlistId: null,
+  watchlistRouteId: null,
+  watchlistDetailLoading: false,
+  watchlistDetailError: "",
+  watchlistChanges: [],
+  watchlistRuns: [],
+  watchlistDetailRequestSeq: 0,
+  watchlistNotice: "",
+  watchlistNoticeError: false,
+  watchlistBusy: {},
+  _watchlistPollTimer: null,
   _routeApplying: false,
   _routeSeq: 0,
 };
@@ -325,6 +340,8 @@ function isEditableTarget(target) {
 //   /cases/{caseId}/artifacts/{tab}    case view with artifacts pane + tab open
 //   /cases/{caseId}/evidence/{id}      evidence tab with item selected
 //   /cases/{caseId}/runs/{runId}       runs tab with replay inspector open
+//   /watchlists                        local watchlists manager
+//   /watchlists/{watchlistId}          watchlists manager with one selection
 //   /search?q=...                      global search overlay
 const ROUTE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 
@@ -367,6 +384,17 @@ function parseAppRoute(locationLike) {
     const rawQuery = params.get("q") || "";
     return { kind: "search", query: rawQuery.slice(0, 200), malformed: false };
   }
+  if (segments[0] === "watchlists") {
+    if (segments.length === 1) {
+      return { kind: "watchlists", watchlistId: null, malformed: false };
+    }
+    if (segments.length === 2) {
+      const watchlistId = routeDecodeSegment(segments[1]);
+      if (!watchlistId) return { kind: "new", malformed: true };
+      return { kind: "watchlists", watchlistId, malformed: false };
+    }
+    return { kind: "new", malformed: true };
+  }
   if (segments[0] !== "cases") return { kind: "new", malformed: true };
   const caseId = routeDecodeSegment(segments[1]);
   if (!caseId) return { kind: "new", malformed: true };
@@ -400,6 +428,10 @@ function routeUrlForState() {
   if (state.searchOpen) {
     const query = String(state.searchQuery || "").trim();
     return query ? `/search?q=${encodeURIComponent(query)}` : "/search";
+  }
+  if (state.watchlistsOpen) {
+    const watchlistId = routeEncodeSegment(state.watchlistRouteId);
+    return watchlistId ? `/watchlists/${watchlistId}` : "/watchlists";
   }
   const encodedCase = routeEncodeSegment(state.activeCaseId);
   if (!encodedCase) return "/";

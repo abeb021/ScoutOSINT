@@ -1086,6 +1086,9 @@ function autoResizeTextarea(textarea) {
 }
 
 function resetToNewChat(options = {}) {
+  if (state.watchlistsOpen && typeof leaveWatchlistsView === "function") {
+    leaveWatchlistsView({ skipRouteSync: true });
+  }
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);

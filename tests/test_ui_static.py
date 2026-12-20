@@ -219,6 +219,8 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             "/cases/case_example/evidence/ev_example",
             "/cases/case_example/runs/run_example",
             "/search?q=alice",
+            "/watchlists",
+            "/watchlists/watch_example",
         ):
             response = client.get(deep_link)
             assert response.status_code == 200, deep_link
@@ -260,16 +262,29 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             'id="bulk-reject-findings"',
             'id="branch-merge-panel"',
             'id="shortcuts-btn"',
+            'id="watchlists-nav-btn"',
+            'id="open-watchlists-btn"',
+            'id="watchlists-view"',
+            'id="watchlists-title"',
+            'id="new-watchlist-btn"',
+            'id="refresh-watchlists-btn"',
+            'id="watchlists-status"',
+            'id="watchlist-list"',
+            'id="watchlist-detail"',
+            'id="watchlist-count"',
             "/static/js/theme.js",
             "/static/js/stream.js",
             "/static/js/search.js",
+            "/static/js/watchlists.js",
             "/static/js/shortcuts.js",
         ):
             assert marker in index, marker
+        assert index.index("/static/js/watchlists.js") < index.index("/static/js/app.js")
 
         styles = client.get("/static/styles.css").text
         assert "css/theme.css" in styles
         assert "css/features.css" in styles
+        assert "css/watchlists.css" in styles
         theme_css = client.get("/static/css/theme.css").text
         assert ':root[data-theme="light"]' in theme_css
         assert "--bg:" in theme_css and "--accent:" in theme_css
@@ -280,6 +295,18 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
         assert ".bulk-review-bar" in features_css
         assert ".branch-diff-columns" in features_css
         assert ".timeline-filter-bar" in features_css
+        watchlists_css = client.get("/static/css/watchlists.css").text
+        for css_marker in (
+            ".watchlists-view",
+            ".watchlists-layout",
+            ".watchlist-card",
+            ".watchlist-detail",
+            ".watchlist-change-card",
+            ".watchlist-run-item",
+            ".watchlist-toggle",
+            "@media (prefers-reduced-motion: reduce)",
+        ):
+            assert css_marker in watchlists_css, css_marker
 
         core_js = client.get("/static/js/core.js").text
         for marker in (
@@ -287,6 +314,9 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             "routeUrlForState",
             "syncRoute",
             "ROUTE_SEGMENT_PATTERN",
+            "watchlistsOpen",
+            "watchlistRouteId",
+            "/watchlists/",
             "themeColor",
             "error.status",
         ):
@@ -305,6 +335,11 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             "ensureLiveStream",
             "startPollTimer",
             "heartbeat",
+            "run_id=",
+            "activeStreamRunId",
+            "run_completed",
+            "run_cancelled",
+            "sawTerminal",
         ):
             assert marker in stream_js, marker
         search_js = client.get("/static/js/search.js").text
@@ -315,20 +350,74 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             "navigateToSearchResult",
             "localSearchFallback",
             "runGlobalSearch",
+            "[404, 405, 501]",
+            "state.watchlistsOpen",
+            'refText === "evidence"',
         ):
             assert marker in search_js, marker
         runs_js = client.get("/static/js/runs.js").text
         for marker in (
             "openBranchMergePanel",
             "mergeBranchSelection",
+            "submitBranchMerge",
             "conflict_policy",
             "node_ids",
             "edge_ids",
             "conflict_count",
             "/diff/",
             "mergeConflicts",
+            "error.data.conflicts",
         ):
             assert marker in runs_js, marker
+        watchlists_js = client.get("/static/js/watchlists.js").text
+        for marker in (
+            "/api/watchlists",
+            "/changes`",
+            "/runs`",
+            "/run`",
+            "openWatchlistsView",
+            "leaveWatchlistsView",
+            "selectWatchlist",
+            "renderWatchlistList",
+            "renderWatchlistDetail",
+            "openWatchlistForm",
+            "runWatchlistNow",
+            "toggleWatchlist",
+            "deleteWatchlist",
+            "scheduleWatchlistPoll",
+            "clearWatchlistPoll",
+            "window.confirm",
+            "last_case_id",
+            "added_evidence",
+            "changed_findings",
+            "removed_entities",
+            "awaiting_approval",
+            "watchlist-enabled",
+            "watchlist-provider-profile",
+            "watchlist-interval-seconds",
+            "watchlist-max-steps",
+            "watchlist-scope",
+            "watchlist-authorization",
+            "data-watchlist-run",
+            "data-watchlist-edit",
+            "data-watchlist-delete",
+            "data-watchlist-open-case",
+            "watchlists-nav-btn",
+            "open-watchlists-btn",
+            'role="alert"',
+        ):
+            assert marker in watchlists_js, marker
+        shell_js = client.get("/static/js/shell.js").text
+        for marker in (
+            'parsed.kind === "watchlists"',
+            "openWatchlistsView",
+            "leaveWatchlistsView",
+            "state.watchlistsOpen",
+        ):
+            assert marker in shell_js, marker
+        app_js = client.get("/static/js/app.js").text
+        assert 'bootRoute.kind === "watchlists"' in app_js
+        assert "initWatchlists" in app_js
         evidence_js = client.get("/static/js/evidence.js").text
         for marker in (
             "evidenceCompareIds",

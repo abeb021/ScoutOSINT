@@ -78,6 +78,7 @@ function ensureLiveStream() {
   if (state.streamCaseId !== caseId) {
     state.streamCaseId = caseId;
     state.streamAfterSeq = latestCaseEventSeq();
+    state.streamUnsupported = false;
   }
   if (state.streamActive || state.streamConnecting) return;
   const generation = state.streamGeneration;
@@ -86,6 +87,13 @@ function ensureLiveStream() {
 
 function startStreamPollingFallback() {
   if (typeof startPollTimer === "function") startPollTimer();
+}
+
+function activeStreamRunId() {
+  const activeRuns = (Array.isArray(state.runs) ? state.runs : []).filter((run) => (
+    run && ["running", "awaiting_approval"].includes(run.status) && run.id
+  ));
+  return activeRuns.length === 1 ? String(activeRuns[0].id) : "";
 }
 
 async function runEventStreamLoop(caseId, generation) {
@@ -97,7 +105,8 @@ async function runEventStreamLoop(caseId, generation) {
     state.streamAbort = controller;
     const afterSeq = Math.max(Number(state.streamAfterSeq) || 0, latestCaseEventSeq());
     state.streamAfterSeq = afterSeq;
-    const streamUrl = `/api/cases/${encodeURIComponent(caseId)}/events/stream?after_seq=${encodeURIComponent(String(afterSeq))}&timeout_seconds=25`;
+    const streamRunId = activeStreamRunId();
+    const streamUrl = `/api/cases/${encodeURIComponent(caseId)}/events/stream?after_seq=${encodeURIComponent(String(afterSeq))}&timeout_seconds=25${streamRunId ? `&run_id=${encodeURIComponent(streamRunId)}` : ""}`;
     let response = null;
     try {
       response = await fetch(streamUrl, {
@@ -152,22 +161,31 @@ async function runEventStreamLoop(caseId, generation) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let sawTerminal = false;
+    const consumeFrames = () => {
+      let separator = buffer.match(/\r?\n\r?\n/);
+      while (separator) {
+        const index = buffer.search(/\r?\n\r?\n/);
+        if (index < 0) break;
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + separator[0].length);
+        if (handleSseFrame(frame, caseId, generation)) sawTerminal = true;
+        if (generation !== state.streamGeneration || state.activeCaseId !== caseId) break;
+        separator = buffer.match(/\r?\n\r?\n/);
+      }
+    };
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        let separator = buffer.match(/\r?\n\r?\n/);
-        while (separator) {
-          const index = buffer.search(/\r?\n\r?\n/);
-          if (index < 0) break;
-          const frame = buffer.slice(0, index);
-          buffer = buffer.slice(index + separator[0].length);
-          handleSseFrame(frame, caseId, generation);
-          if (generation !== state.streamGeneration || state.activeCaseId !== caseId) break;
-          separator = buffer.match(/\r?\n\r?\n/);
-        }
+        consumeFrames();
         if (generation !== state.streamGeneration || state.activeCaseId !== caseId) break;
+      }
+      if (generation === state.streamGeneration && state.activeCaseId === caseId) {
+        buffer += decoder.decode();
+        consumeFrames();
+        if (buffer.trim() && handleSseFrame(buffer, caseId, generation)) sawTerminal = true;
       }
     } catch (error) {
       if (generation !== state.streamGeneration || state.activeCaseId !== caseId) {
@@ -185,7 +203,7 @@ async function runEventStreamLoop(caseId, generation) {
     if (state.streamUnsupported) break;
     if (typeof hasActiveRun === "function" && !hasActiveRun()) break;
     state.streamConnecting = true;
-    await waitStreamRetry(generation, 150);
+    await waitStreamRetry(generation, sawTerminal ? 500 : 300);
   }
   if (generation === state.streamGeneration) {
     state.streamConnecting = false;
@@ -195,7 +213,7 @@ async function runEventStreamLoop(caseId, generation) {
 }
 
 function handleSseFrame(frame, caseId, generation) {
-  if (!frame || generation !== state.streamGeneration || state.activeCaseId !== caseId) return;
+  if (!frame || generation !== state.streamGeneration || state.activeCaseId !== caseId) return false;
   const lines = frame.split(/\r?\n/);
   let eventName = "message";
   const dataLines = [];
@@ -208,7 +226,7 @@ function handleSseFrame(frame, caseId, generation) {
     if (field === "event") eventName = value;
     else if (field === "data") dataLines.push(value);
   });
-  if (!dataLines.length) return;
+  if (!dataLines.length) return false;
   const raw = dataLines.join("\n");
   if (eventName === "heartbeat") {
     try {
@@ -220,20 +238,22 @@ function handleSseFrame(frame, caseId, generation) {
     } catch (_) {
       // ignore malformed heartbeat frames
     }
-    return;
+    return false;
   }
-  if (eventName !== "event" && eventName !== "message") return;
+  if (eventName !== "event" && eventName !== "message") return false;
   let parsed = null;
   try {
     parsed = JSON.parse(raw);
   } catch (_) {
-    return;
+    return false;
   }
   const seq = Number(parsed && parsed.seq);
   if (Number.isFinite(seq)) {
     state.streamAfterSeq = Math.max(Number(state.streamAfterSeq) || 0, seq);
   }
   onStreamEvent(caseId, parsed);
+  const eventType = String((parsed && parsed.type) || "");
+  return eventType === "run_completed" || eventType === "run_cancelled";
 }
 
 function onStreamEvent(caseId, eventData) {

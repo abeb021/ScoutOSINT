@@ -1,0 +1,472 @@
+/* Local watchlists manager */
+
+.watchlists-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.watchlists-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.watchlists-header h1 {
+  margin: 4px 0 6px;
+  font-size: clamp(22px, 3vw, 28px);
+  line-height: 1.15;
+}
+.watchlists-header .hint,
+.watchlist-detail .hint {
+  color: var(--muted);
+  font-size: 12.5px;
+  max-width: 72ch;
+  line-height: 1.5;
+}
+.watchlists-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.watchlists-status {
+  min-height: 18px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.watchlists-status.is-error { color: var(--red); }
+
+.watchlists-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.watchlist-list-pane,
+.watchlist-detail {
+  min-height: 0;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px;
+}
+.watchlist-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow: hidden;
+}
+.watchlist-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.watchlist-list-head,
+.watchlist-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.watchlist-list-head .eyebrow {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+  color: var(--faint);
+}
+.watchlist-list-head .count,
+.watchlist-section-head .count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.watchlist-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.watchlist-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.watchlist-card:hover { border-color: var(--border-strong); }
+.watchlist-card.active {
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+  background: color-mix(in srgb, var(--surface-2) 82%, var(--accent) 8%);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.watchlist-card.is-disabled .watchlist-card-name,
+.watchlist-card.is-disabled .watchlist-card-selector { color: var(--muted); }
+
+.watchlist-card-select {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px 10px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.watchlist-card-select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: 9px 9px 0 0;
+}
+.watchlist-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.watchlist-card-name {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.watchlist-card-selector {
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--accent) 62%, var(--muted));
+  overflow-wrap: anywhere;
+}
+.watchlist-card-question {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.watchlist-card-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.watchlist-card-error {
+  color: var(--red);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.watchlist-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px 8px;
+  border-top: 1px solid var(--border);
+}
+.watchlist-card-case {
+  font-size: 10.5px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.watchlist-toggle,
+.watchlist-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1.4;
+}
+.watchlist-toggle input[type="checkbox"],
+.watchlist-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.watchlist-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.watchlist-detail-head h2 {
+  margin: 3px 0 7px;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.watchlist-detail-actions {
+  align-items: center;
+}
+.watchlist-detail-actions .btn { white-space: nowrap; }
+
+.watchlist-question {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 11px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watchlist-question .lbl,
+.watchlist-summary-line .lbl,
+.watchlist-fact .lbl {
+  display: block;
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+  margin-bottom: 3px;
+}
+.watchlist-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.watchlist-fact {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.watchlist-fact .val {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watchlist-summary-line {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watchlist-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  flex-wrap: wrap;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 42%, var(--border));
+  border-radius: 8px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.watchlist-detail-links {
+  align-items: center;
+}
+.watchlist-detail-links .btn { text-decoration: none; }
+
+.watchlist-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.watchlist-section h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+}
+.watchlist-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.watchlist-change-card,
+.watchlist-run-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 10px;
+  min-width: 0;
+}
+.watchlist-change-card summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  list-style-position: inside;
+}
+.watchlist-change-summary-text {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.watchlist-change-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.watchlist-change-time {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.watchlist-change-body {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.watchlist-change-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.watchlist-change-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.watchlist-change-group h4 {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+}
+.watchlist-change-subgroup { min-width: 0; }
+.watchlist-change-subgroup-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.watchlist-change-list {
+  margin: 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.watchlist-change-entry {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watchlist-change-entry-id {
+  color: color-mix(in srgb, var(--accent) 58%, var(--text));
+  margin-right: 6px;
+}
+.watchlist-change-entry-meta { color: var(--muted); }
+.watchlist-fingerprint { overflow-wrap: anywhere; }
+
+.watchlist-run-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.watchlist-run-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.watchlist-run-meta { overflow-wrap: anywhere; line-height: 1.45; }
+.watchlist-run-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.watchlist-run-error { font-size: 11.5px; overflow-wrap: anywhere; }
+.watchlist-run-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+
+.watchlist-form .watchlist-check {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+.watchlist-form .field select,
+.watchlist-form .field input,
+.watchlist-form .field textarea { width: 100%; }
+.watchlist-form .form-error { margin: 0; }
+
+@media (max-width: 1050px) {
+  .watchlists-layout { grid-template-columns: minmax(0, 1fr); }
+  .watchlists-view { overflow: visible; }
+  .watchlist-list-pane { max-height: 360px; }
+  .watchlist-detail { overflow-y: visible; }
+}
+@media (max-width: 640px) {
+  .watchlists-header-actions { width: 100%; }
+  .watchlists-header-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .watchlist-detail-head { flex-direction: column; }
+  .watchlist-detail-actions { width: 100%; }
+  .watchlist-detail-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .watchlist-change-time { margin-left: 0; }
+  .watchlist-facts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .watchlist-card { transition: none !important; }
+}
