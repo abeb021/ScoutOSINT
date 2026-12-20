@@ -54,6 +54,32 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    from .runtime.service import ScoutService
+
+    service = ScoutService(data_dir=args.data_dir, auto_prune=False)
+    try:
+        payload: dict[str, Any] = {
+            "data_dir": str(service.data_dir),
+            "config_path": str(service.mcp_config_store.path),
+            "seeded_first_run": service.onboarded_first_run,
+            "servers": [config.id for config in service.mcp_config_store.load()],
+            "provider": service.provider.name,
+            "provider_model": service.provider.model,
+        }
+    finally:
+        service.close()
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"Scout data dir: {payload['data_dir']}")
+        print(f"MCP config: {payload['config_path']} ({', '.join(payload['servers'])})")
+        if payload["seeded_first_run"]:
+            print("Seeded built-in public web sources (web-public-sources).")
+        print(f"Planner/provider: {payload['provider']} / {payload['provider_model']}")
+    return 0
+
+
 def _cmd_benchmark(args: argparse.Namespace) -> int:
     from .benchmarks.live import run_live_benchmark
     from .benchmarks.runner import run_benchmark
@@ -167,7 +193,12 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         or os.environ.get("SCOUT_DATA_DIR")
         or (Path.home() / ".local" / "share" / "scout")
     ).expanduser()
-    service = ScoutService(data_dir=data_dir, provider=DemoProvider(), token="cli-prune-token")
+    service = ScoutService(
+        data_dir=data_dir,
+        provider=DemoProvider(),
+        token="cli-prune-token",
+        auto_prune=False,
+    )
     try:
         result = service.prune_expired(
             case_id=args.case_id,
@@ -408,6 +439,14 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--data-dir", default=None)
     serve.add_argument("--log-level", default="info")
     serve.set_defaults(func=_cmd_serve)
+
+    init = sub.add_parser(
+        "init",
+        help="Initialize a local data dir (seed default public-web config on first run)",
+    )
+    init.add_argument("--data-dir", default=None)
+    init.add_argument("--json", action="store_true")
+    init.set_defaults(func=_cmd_init)
 
     benchmark = sub.add_parser("benchmark", help="Run the benchmark suite")
     benchmark.add_argument(

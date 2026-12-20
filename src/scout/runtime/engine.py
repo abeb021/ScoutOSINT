@@ -46,6 +46,7 @@ from .prompts import (
 )
 from .redaction import Redactor
 from .report import ReportBuilder
+from .tool_results import classify_tool_result
 
 MAX_TOOL_CALLS = 12
 MAX_TOKENS = 120_000
@@ -97,6 +98,8 @@ class RunEngine:
         if run is None:
             raise KeyError(f"run not found: {run_id}")
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
+            if run.status is RunStatus.CANCELLED:
+                self._external_stop(run)
             return run
         self.reporter = ReportBuilder(self.store, branch_id=run.branch_id)
         try:
@@ -106,6 +109,7 @@ class RunEngine:
 
         run.status = RunStatus.RUNNING
         run.error = None
+        run.ended_at = None
         if run.started_at is None:
             run.started_at = utc_now()
         self.store.save_run(run)
@@ -611,6 +615,7 @@ class RunEngine:
                 "status": "error",
             }
 
+        classification = classify_tool_result(result.raw_text, result.parsed_json)
         redacted_text, redactions = self.redactor.redact(result.raw_text)
         raw_bytes = redacted_text.encode("utf-8")
         sha256, size_bytes, blob_ref = self.store.blobs.put(raw_bytes)
@@ -652,20 +657,25 @@ class RunEngine:
                 f"({result.content_type}, {size_bytes} bytes)"
             ),
         )
+        executed_payload: dict[str, Any] = {
+            "tool_call_id": tool_call_id,
+            "tool_id": manifest.id,
+            "tool_name": manifest.name,
+            "status": classification.status,
+            "duration_ms": round(result.duration_ms, 2),
+            "evidence_id": evidence_id,
+            "content_type": result.content_type,
+            "size_bytes": size_bytes,
+            "cached": result.cached,
+        }
+        if classification.error is not None:
+            executed_payload["error"] = classification.error
+        if classification.note is not None:
+            executed_payload["note"] = classification.note
         self.store.append_event(
             EventType.TOOL_CALL_EXECUTED,
             Actor.AGENT,
-            {
-                "tool_call_id": tool_call_id,
-                "tool_id": manifest.id,
-                "tool_name": manifest.name,
-                "status": "ok",
-                "duration_ms": round(result.duration_ms, 2),
-                "evidence_id": evidence_id,
-                "content_type": result.content_type,
-                "size_bytes": size_bytes,
-                "cached": result.cached,
-            },
+            executed_payload,
             run_id=run.id,
         )
         self.store.append_event(
@@ -680,13 +690,18 @@ class RunEngine:
             {"node": evidence_node.model_dump(mode="json")},
             run_id=run.id,
         )
-        return {
+        observation: dict[str, Any] = {
             "tool_id": manifest.id,
             "tool_name": manifest.name,
             "evidence_id": evidence_id,
             "result_text": redacted_text[:PROMPT_OBSERVATION_CHARS],
-            "status": "ok",
+            "status": classification.status,
         }
+        if classification.error is not None:
+            observation["error"] = classification.error
+        if classification.note is not None:
+            observation["note"] = classification.note
+        return observation
 
     def _handle_propose_finding(
         self,
@@ -1455,15 +1470,18 @@ class RunEngine:
         for obs in observations[-PROMPT_OBSERVATION_WINDOW:]:
             if not isinstance(obs, dict):
                 continue
-            trimmed_observations.append(
-                {
-                    "tool_id": obs.get("tool_id"),
-                    "tool_name": obs.get("tool_name"),
-                    "evidence_id": obs.get("evidence_id"),
-                    "result_text": str(obs.get("result_text") or "")[:PROMPT_OBSERVATION_CHARS],
-                    "status": obs.get("status"),
-                }
-            )
+            trimmed = {
+                "tool_id": obs.get("tool_id"),
+                "tool_name": obs.get("tool_name"),
+                "evidence_id": obs.get("evidence_id"),
+                "result_text": str(obs.get("result_text") or "")[:PROMPT_OBSERVATION_CHARS],
+                "status": obs.get("status"),
+            }
+            if obs.get("error"):
+                trimmed["error"] = obs.get("error")
+            if obs.get("note"):
+                trimmed["note"] = obs.get("note")
+            trimmed_observations.append(trimmed)
         return {
             "case": {
                 "id": self.case.id,

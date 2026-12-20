@@ -534,7 +534,7 @@ def _build_methodology(
             executed += 1
             status = str(event.payload.get("status") or "").strip().lower()
             tool_name = str(event.payload.get("tool_name") or "").strip()
-            if status == "ok":
+            if status in {"ok", "partial"}:
                 succeeded += 1
                 if tool_name:
                     tools_used.add(tool_name)
@@ -576,20 +576,24 @@ def _build_limitations(
         if isinstance(node, HypothesisNode) and node.status is HypothesisStatus.OPEN
     ]
     failed_tool_calls: list[dict[str, str]] = []
+    partial_tool_calls: list[dict[str, str]] = []
     for event in events:
         if event.type is not EventType.TOOL_CALL_EXECUTED:
             continue
-        if str(event.payload.get("status") or "").strip().lower() != "error":
+        event_status = str(event.payload.get("status") or "").strip().lower()
+        if event_status not in {"error", "partial"}:
             continue
         tool_id = str(event.payload.get("tool_id") or "").strip()
-        failed_tool_calls.append(
-            {
-                "tool_call_id": str(event.payload.get("tool_call_id") or "").strip(),
-                "tool_id": tool_id,
-                "tool_name": str(event.payload.get("tool_name") or tool_id).strip(),
-                "error": str(event.payload.get("error") or "").strip(),
-            }
-        )
+        entry = {
+            "tool_call_id": str(event.payload.get("tool_call_id") or "").strip(),
+            "tool_id": tool_id,
+            "tool_name": str(event.payload.get("tool_name") or tool_id).strip(),
+            "error": str(event.payload.get("error") or "").strip(),
+        }
+        if event_status == "partial":
+            partial_tool_calls.append(entry)
+        else:
+            failed_tool_calls.append(entry)
     pending_identity_candidates = [
         {
             "id": edge.id,
@@ -605,6 +609,7 @@ def _build_limitations(
         "open_gaps": open_gaps,
         "open_hypotheses": open_hypotheses,
         "failed_tool_calls": failed_tool_calls,
+        "partial_tool_calls": partial_tool_calls,
         "pending_identity_candidates": pending_identity_candidates,
     }
 
@@ -1114,6 +1119,16 @@ def format_dossier_markdown(dossier: dict[str, Any]) -> str:
             suffix = f" (`{call_id}`)" if call_id else ""
             limitation_lines.append(
                 f"- Tool call failed (not an empty result): `{tool}`{suffix} — {error}"
+            )
+    partial_calls = limitations.get("partial_tool_calls") or []
+    for partial in partial_calls[:10]:
+        if isinstance(partial, dict):
+            tool = partial.get("tool_name") or partial.get("tool_id") or "tool"
+            call_id = partial.get("tool_call_id") or ""
+            error = partial.get("error") or "provider error"
+            suffix = f" (`{call_id}`)" if call_id else ""
+            limitation_lines.append(
+                f"- Tool call returned partial results: `{tool}`{suffix} — {error}"
             )
     pending_identities = limitations.get("pending_identity_candidates") or []
     for candidate in pending_identities[:10]:

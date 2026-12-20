@@ -18,7 +18,7 @@ from .demo import DemoProvider
 
 def _parse_obs(obs: dict[str, Any]) -> dict[str, Any]:
     status = obs.get("status")
-    if status != "ok":
+    if status not in {"ok", "partial"}:
         return {}
     try:
         parsed = json.loads(str(obs.get("result_text", "")))
