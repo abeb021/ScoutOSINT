@@ -47,19 +47,82 @@ include breaking changes).
   `ARCHITECTURE.md`, root issue/PR templates, Dependabot,
   provenance-tagged external benchmark task files (`scout benchmark --tasks`),
   and local validation pilot artifacts in `validation/`.
+- **Optional encrypted case databases:** `SCOUT_DB_PASSPHRASE` opens case
+  databases through SQLCipher (AES-256) with immediate wrong-passphrase errors;
+  `scout encrypt` and `scout decrypt --yes` migrate a data directory in place
+  with atomic replacement and validation; export/import, backup/restore, and
+  `scout verify` remain compatible. Scope is database-only — evidence blobs stay
+  plaintext `0600` files and this is documented in `SECURITY.md`.
+- **Signal-weighted identity resolution & pivot engine:** catalogued
+  strong/medium/weak/negative signals, noisy-OR combination, negative
+  subtraction, multiplicative path decay, rarity weighting, Jaro-Winkler +
+  Soundex fuzzy matching with ASCII-fold/token-coverage safeguards, and
+  per-signal candidate explanations; optional dHash avatar correlation with
+  degenerate rejection plus `POST /api/cases/{id}/entities/{entity_id}/avatar-hash`
+  / SDK compute-and-store support; pure bounded `PivotEngine` (hard depth
+  ceiling 3, decayed threshold, normalized dedupe, bounded permutations,
+  interactive approval callback); deterministic target classifier with API,
+  SDK, and `scout classify` CLI.
+- **Expanded OSINT + intel MCP tools:** OSINT server now exposes 27 tools
+  (22 passive default, 1 opt-in on-chain, 4 active opt-in) adding local
+  OpenSanctions screening, OCCRP Aleph public search, opt-in EVM/ENS on-chain
+  lookup (Etherscan v2, ENS, Chainalysis oracle, OpenSanctions wallet screening,
+  local labels, bounded 1-hop exposure), website profile, HTTPS security
+  posture, offline phone parsing, and bounded RSS/Atom; new `intel` server
+  exposes 9 tools (Tranco rank, URLhaus, Gravatar, PGP, mail/BIMI profile,
+  website fingerprint, keyed on-chain scam reports, active-gated handle presence
+  and public-target TCP port check) with `intel-sources` template and no bundled
+  datasets/secrets.
+- **Polite fetching & prompt-injection boundaries:** two-lane fetcher
+  (`direct`/crawl-lane `robots.txt`), per-host rate limiting, bounded shared
+  per-server TTL cache, safe XML parser rejecting DTD/entity declarations;
+  planner state wrapped in per-request random-nonce untrusted-data delimiters
+  with delimiter scrubbing and deterministic report source/risk assembly;
+  web MCP server reuses one fetcher so cache/rate limits span calls.
+- **Watchlist false-positive gating, notifications & deploy scripts:**
+  canonical/volatile-field-aware snapshots, unavailable-source (failed/partial/
+  denied tool) suppression of false removals, last-completed baseline gating,
+  opt-in contentless Telegram/SMTP change notifications (`SCOUT_NOTIFY_*`,
+  target name + "changed" only), and systemd/cron/Windows deployment templates
+  under `deploy/`.
 - **Benchmarks/checks:** expanded hermetic suite (9 tasks) with adversarial
   identity false-match guard and metric, plus live fixture-fallback baseline
-  documentation and 430 passing tests / 15 opt-in skips.
+  documentation and 15 opt-in skips.
 
 ### Changed
 
+- **UI smoothness, mobile, and frontend foundation:** keyed chat-message
+  reconciliation and per-panel render-signature caching reduce polling/SSE DOM
+  churn; rAF-throttled drag/scroll/timeline updates; passive diagram pointers;
+  standardized motion tokens with hover-jitter/brightness-filter/glow-shadow
+  removal and expanded reduced-motion coverage; dynamic visualViewport height
+  sync, safe-area insets, 44px coarse-pointer targets, 16px mobile inputs,
+  momentum/overscroll-contained panes, on-screen keyboard-safe delivery menu,
+  touch-safe resizers, and preserved flat 3-dots/non-selectable mobile Enter
+  newline fixes. Converted 23 static JS files to explicit ES modules with one
+  `app.js` entry (`package.json`, `jsconfig.json`, `scripts/check_js_modules.mjs`,
+  Node `node:test` unit tests, optional `tsc` JSDoc check) with no runtime build
+  step.
 - Docker build copies `LICENSE`; package metadata declares MIT; README rewritten
   around current features, quickstart, docs, OSINT tools, and security posture.
 - Tests/typing fully green: `mypy src tests` zero errors, ruff/format and JS
-  syntax checks clean.
+  syntax/module/unit checks clean.
 
 ### Security
 
+- Optional SQLCipher at-rest encryption for case databases (`SCOUT_DB_PASSPHRASE`,
+  `scout encrypt`/`decrypt`) with wrong-passphrase validation and atomic
+  migration; evidence blobs remain plaintext `0600` (documented residual scope).
+- Per-request random-nonce untrusted-data boundaries around planner state plus
+  delimiter scrubbing; deterministic report sources/citations/risk reasons;
+  safe XML parsing rejecting DTD/entity declarations; direct/crawl-lane
+  `robots.txt` enforcement, per-host rate limits, and bounded fetch caching.
+- On-chain lookup, active handle presence, and port checks are hidden/refused by
+  default; port checks refuse non-public targets; optional external datasets are
+  never bundled/auto-downloaded and licensing notices are returned (OpenSanctions
+  CC-BY-NC 4.0).
+- Contentless watchlist notification API structurally passes only target name +
+  "changed"; failures are swallowed without leaking content or credentials.
 - Host-header allowlist middleware + `no-store` index responses to block
   DNS-rebinding token exposure; nonce-based CSP and security headers across UI/
   reports/SVG/raw downloads; raw evidence always served as sandboxed attachment

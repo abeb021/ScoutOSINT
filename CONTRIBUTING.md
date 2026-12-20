@@ -10,7 +10,7 @@ Requirements:
 
 - Python 3.12+
 - [`uv`](https://docs.astral.sh/uv/)
-- Node.js (optional, for `node --check` JavaScript syntax checks)
+- Node.js (optional, for JavaScript ES-module graph validation, `node --test` UI unit tests, and syntax checks; `scripts/check.sh` skips these if Node is absent)
 - Docker / Docker Compose (optional, for container and attachment-sandbox smoke tests)
 
 ```bash
@@ -37,7 +37,10 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
-for f in src/scout/web/static/js/*.js src/scout/web/static/app.js; do node --check "$f"; done
+for f in src/scout/web/static/js/*.js; do node --check "$f"; done
+node scripts/check_js_modules.mjs   # ES module graph + single entry check
+node --test tests/js/*.test.mjs     # JS unit tests
+tsc -p jsconfig.json                # optional JSDoc typecheck when tsc is installed
 ```
 
 Or use the convenience script (it also runs the static asset/forbidden-substring test inside pytest):
@@ -71,11 +74,12 @@ The default test suite is hermetic: it must pass offline without real provider k
 The repository layout and data flow are documented in [ARCHITECTURE.md](ARCHITECTURE.md). In short:
 
 - `src/scout/domain/` — strict Pydantic contracts for cases, events, evidence, research map, identity entities, tools, and policy.
-- `src/scout/store/` — SQLite case store, hash-chained event log, projections, content-addressed blobs, export/import.
-- `src/scout/runtime/` — playbooks, prompts, run engine, claim verifier, reports, dossiers, diagrams, redaction, service layer.
+- `src/scout/store/` — SQLite/SQLCipher case store, hash-chained event log, projections, content-addressed blobs, export/import, optional DB encryption/migration helpers.
+- `src/scout/runtime/` — playbooks, nonce-bounded prompts, run engine, claim verifier, reports, dossiers, diagrams, redaction, watchlist gating, notifications, service layer.
 - `src/scout/tools/` — stdio JSON-RPC MCP gateway, sandbox launch modes, tool manifests, output validation, benchmark cache.
-- `src/scout/web_tools/`, `dns_tools/`, `osint_tools/` and matching `*_mcp/` servers — built-in source tools and stdio MCP servers.
-- `src/scout/api/` and `src/scout/web/static/` — local FastAPI API and self-contained static UI (no frontend build step).
+- `src/scout/web_tools/`, `dns_tools/`, `osint_tools/`, `intel_tools/` and matching `*_mcp/` servers — built-in source tools and stdio MCP servers.
+- `src/scout/identity*.py`, `pivot.py`, `target_classifier.py` — signal-weighted identity matching, dHash avatar correlation, bounded pivot engine, deterministic selector classification.
+- `src/scout/api/` and `src/scout/web/static/` — local FastAPI API and self-contained static UI (no mandatory frontend build step).
 - `src/scout/benchmarks/` — hermetic and live-web-style benchmark suites and provenance-tagged task files.
 
 ### MCP and tool contribution rules
@@ -99,7 +103,7 @@ Provider adapters implement the `LLMProvider` contract in `src/scout/providers/`
 
 ### UI contribution rules
 
-The UI is plain static HTML/CSS/JS served by FastAPI; there is no frontend build step. Keep it accessible (semantics, focus handling, ARIA, reduced motion), responsive, and self-contained. Product-facing static UI must not advertise internal demo/fixture/synthetic labels; `tests/test_ui_static.py` enforces this and also checks that referenced static assets are served. If you add a JS file, include it in `index.html` (in dependency order) and make sure `node --check` passes.
+The UI is self-contained static HTML/CSS/ES-module JS served by FastAPI with no mandatory runtime frontend build step. Keep it accessible (semantics, focus handling, ARIA, reduced motion), responsive/touch-friendly (safe areas, 44px targets, 16px mobile inputs, no hover-only affordances), CSP-safe (no inline scripts/styles), and self-contained. Product-facing static UI must not advertise internal demo/fixture/synthetic labels; `tests/test_ui_static.py` and `tests/test_ui_mobile_smooth.py` enforce markers and check that referenced static assets are served. When adding JS modules, export/import explicitly through the module graph (single `app.js` entry), keep `scripts/check_js_modules.mjs` and `node --test tests/js/*.test.mjs` passing, run `node --check`/optional `tsc -p jsconfig.json`, and update JSDoc where useful.
 
 ### Benchmark contributions
 

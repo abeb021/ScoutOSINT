@@ -24,28 +24,29 @@ Core invariants:
 | Path | Responsibility |
 | --- | --- |
 | `src/scout/domain/` | Strict Pydantic contracts: `case`, `events`, `evidence`, `research_map` (nodes/edges/identity entities), `tools` (manifests/classes/noise/rate limits), `policy` (autonomy/rules/decisions), `attachment`, `export`. |
-| `src/scout/store/` | `StoreManager` + per-case `CaseStore` (SQLite WAL), append-only hash-chained events, projections/research maps, branches/forks, runs/approvals, content-addressed `BlobStore` (`blobs/sha256/<prefix>/<hash>`), export/import bundles. |
-| `src/scout/runtime/` | `ScoutService` orchestration, `RunEngine` planner→executor→verifier→reporter loop, playbooks, prompts/schema validation, claim verifier, dossiers, reports (JSON/Markdown/HTML/PDF), link-chart/diagram exports, redaction, retention/prune, backup/verify. |
+| `src/scout/store/` | `StoreManager` + per-case `CaseStore` (SQLite WAL, optional SQLCipher via `SCOUT_DB_PASSPHRASE`), append-only hash-chained events, projections/research maps, branches/forks, runs/approvals, content-addressed `BlobStore` (`blobs/sha256/<prefix>/<hash>`; plaintext `0600` files), schema migrations, export/import bundles, and `encryption.py` migration helpers (`scout encrypt`/`decrypt`). |
+| `src/scout/runtime/` | `ScoutService` orchestration, `RunEngine` planner→executor→verifier→reporter loop, playbooks, nonce-bounded prompts/schema validation, claim verifier, dossiers, reports (JSON/Markdown/HTML/PDF), link-chart/diagram exports, redaction, retention/prune, backup/verify, watchlist snapshot/diff gating. |
 | `src/scout/policy/` | Deterministic `PolicyEngine` evaluating tool manifests against autonomy mode, explicit allow/ask/deny rules, budgets, rate limits, and URL risk reasons. |
 | `src/scout/tools/` | Stdio JSON-RPC MCP `MCPGateway`, server configs and env placeholders, sandbox launch (`direct`/`bubblewrap`/`docker`), output schema validation/caps, circuit breakers/rate limits, `CachingMCPGateway` for reproducible live benchmarks. |
 | `src/scout/providers/` | `LLMProvider` adapters: OpenAI-compatible (DeepSeek/OpenRouter/Ollama/vLLM/etc.), Anthropic Messages, OpenCode API/legacy command, deterministic `web-local`/`DemoProvider`/`ScriptedProvider` test aids, provider profiles and write-only secret storage. |
 | `src/scout/mcp_config.py` | Local MCP server config store (`<data_dir>/mcp_servers.json`), templates, validation/testing, placeholder-only secret references. |
-| `src/scout/web_tools/` + `web_mcp/` | Public web `web_search` and SSRF-safe `web_fetch`, Wikipedia/Wikidata/GitHub, crt.sh, Wayback, Shodan InternetDB, RDAP IP tools and their stdio MCP server. |
+| `src/scout/web_tools/` + `web_mcp/` | Public web `web_search` and SSRF-safe `web_fetch` with direct/crawl lanes, crawl-lane `robots.txt`, per-host rate limiting, bounded shared-server TTL cache, Wikipedia/Wikidata/GitHub, crt.sh, Wayback, Shodan InternetDB, RDAP IP tools and their stdio MCP server. |
 | `src/scout/dns_tools/` + `dns_mcp/` | Passive DoH DNS, SPF/DKIM/DMARC, RDAP WHOIS, domain age/security profile, optional local bank-domain allowlist, and their stdio MCP server. |
-| `src/scout/osint_tools/` + `osint_mcp/` | Passive-by-default OSINT ecosystem tools (RDAP, Shodan, VirusTotal, IP2Location, ipinfo, paste, GitHub, HIBP, AbuseIPDB, Censys, dorks) plus gated active CLI wrappers (Holehe, Sherlock, Sublist3r, PhoneInfoga) and their stdio MCP server. |
+| `src/scout/osint_tools/` + `osint_mcp/` | Passive-by-default OSINT ecosystem tools (RDAP, Shodan, VirusTotal, IP2Location, ipinfo, paste, GitHub, HIBP, AbuseIPDB, Censys, dorks, photo metadata/reverse links, local OpenSanctions screening, OCCRP Aleph, website profile, HTTPS security posture, offline phone parsing, RSS/Atom) plus opt-in on-chain lookup (ENS/Etherscan/Chainalysis oracle/OpenSanctions wallets/local labels) and gated active CLI wrappers (Holehe, Sherlock, Sublist3r, PhoneInfoga) in their stdio MCP server. |
+| `src/scout/intel_tools/` + `intel_mcp/` | Extended source server: Tranco rank, URLhaus host reputation, hashed-email Gravatar, keys.openpgp.org PGP, mail-provider/BIMI/SPF/DMARC profile, website fingerprint (headers/tech/favicon hash/analytics IDs), keyed on-chain scam reports, and active-gated handle presence + TCP port check (public-target bounded). |
 | `src/scout/mcp_fixture/` | Deterministic synthetic fixture MCP server used by hermetic tests, benchmarks, and offline demos. |
 | `src/scout/mcp_server/` | Scout-as-MCP-server exposing cases, maps, runs, approvals, dossiers, diagrams, skills, entities/relationships, and benchmark runs to external MCP clients over stdio. |
-| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts). |
+| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts), DNS-pinned HTTP transport, bounded HTTP helpers, safe XML parsing (DTD/entity rejection), atomic file writes, sandbox env scrubbing. |
 | `src/scout/attachment_sandbox.py` | Safe attachment filename/type checks, static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF flags, archive entries, extracted indicators), and isolated Docker/bubblewrap command execution. |
-| `src/scout/identity.py` | Heuristic (and optional embedding) identity candidate matcher with scores/reasons/confidence. |
+| `src/scout/identity.py`, `identity_signals.py`, `identity_images.py`, `pivot.py`, `target_classifier.py` | Signal-weighted candidate matcher (strong/medium/weak/negative catalog, noisy-OR/negatives, rarity, Jaro-Winkler+Soundex safeguards, path decay, per-signal breakdown; optional embedding), dHash avatar correlation, bounded auto/approval-gated pivot engine, and deterministic selector classifier. |
 | `src/scout/benchmarks/` | Hermetic `runner.py`, live-web-style `live.py`, provenance-tagged task loading `tasks.py`. |
 | `src/scout/media.py`, `search.py`, `streaming.py`, `branch_ops.py`, `pagination.py` | Authenticated SSRF-safe raster media proxy/cache; cross-case/case-scoped search; SSE event streaming; branch diff/merge conflict operations; opaque cursor pagination helpers. |
-| `src/scout/runtime/watchlists.py` + `store/watchlist_store.py` | Local watchlist records, deterministic change detection/history, and opt-in scheduler runner. |
+| `src/scout/runtime/watchlists.py` + `store/watchlist_store.py` + `notifications.py` | Local watchlist records, canonical/volatile-aware change detection with unavailable-source suppression and baseline gating, opt-in scheduler runner, and opt-in contentless Telegram/SMTP notifications. |
 | `src/scout/api/` | FastAPI app, auth/RBAC dependencies, security middleware (Host allowlist/CSP/body caps), request models, static UI serving + SPA deep-link fallback, health/search/media/case/run/evidence/dossier/diagram/attachment/provider/MCP/team/benchmark/watchlist endpoints, mutation audit middleware. |
-| `src/scout/web/static/` | Self-contained HTML/CSS/JS UI (no build step): routed chat workspace + watchlists view, dark/light themes, SSE live updates, global search, artifacts tabs (Dossier, Map, Link chart, Evidence, Approvals, Runs, Report, Benchmark, Team), identity edit/merge/media, modals, providers/MCP managers. |
+| `src/scout/web/static/` | Self-contained HTML/CSS/ES-module JS UI (no runtime build step): single `js/app.js` module entry with explicit imports, routed chat workspace + watchlists view, dark/light themes, SSE live updates, global search, artifacts tabs (Dossier, Map, Link chart, Evidence, Approvals, Runs, Report, Benchmark, Team), identity edit/merge/media, modals, providers/MCP managers, keyed chat reconciliation/render caching, responsive/touch-safe layout and reduced-motion handling. |
 | `src/scout/knowledge/` | Built-in MIT-attributed OSINT methodology skills pack (`skills.json`). |
 | `src/scout/team.py` | Local member roles (`admin`/`analyst`/`viewer`) with hashed tokens in `<data_dir>/team.json` (mode 0600); owner implicit via local API token. |
-| `src/scout/sdk.py`, `cli.py`, `doctor.py`, `observability.py`, `backup.py` | Local Python client SDK, `scout` CLI (serve/benchmark/mcp-server/connect/cases/runs/exports/team/diagnostics/backup/prune), preflight doctor, JSONL diagnostics, backup/restore/verify. |
+| `src/scout/sdk.py`, `cli.py`, `doctor.py`, `observability.py`, `backup.py` | Local Python client SDK, `scout` CLI (serve/benchmark/mcp-server/connect/cases/runs/exports/team/diagnostics/backup/prune/encrypt/decrypt/classify), preflight doctor, JSONL diagnostics, backup/restore/verify. |
 
 ## Runtime topology
 
@@ -55,8 +56,8 @@ Core invariants:
             ▼                                        ▼
    FastAPI local API (`scout.api.app`)  ◄──►  ScoutService (`runtime.service`)
             │                                        │
-            │                                        ├─ Case stores (SQLite + hash-chained events)
-            │                                        ├─ BlobStore (content-addressed evidence)
+            │                                        ├─ Case stores (SQLite / optional SQLCipher + hash-chained events)
+            │                                        ├─ BlobStore (content-addressed plaintext 0600 evidence, sha256 verified)
             │                                        ├─ Diagnostics JSONL / backups / exports
             │                                        ├─ Provider config + Provider adapters ──► LLM HTTP APIs
             │                                        ├─ Provider secrets (local 0600)
@@ -65,7 +66,7 @@ Core invariants:
             │                                        │  policy + URL risk + approvals
             │                                        ▼
             │                                 MCPGateway (stdio JSON-RPC)
-            │                                   ├─ built-in web / dns / osint / fixture MCP servers
+            │                                   ├─ built-in web / dns / osint / intel / fixture MCP servers
             │                                   └─ user/third-party MCP servers (direct/bwrap/docker)
             └─ `/static` mount; index.html token injection
 ```
@@ -89,7 +90,9 @@ Scout as a separate stdio MCP server against the same local data model.
    loops with checkpoint/resume state:
    - builds planner state from the case, active research map, registered tool
      manifests, recent observations, budgets, playbook, steering notes, and any
-     compacted context summary;
+     compacted context summary; the serialized state is scrubbed of delimiter-shaped
+     tokens and wrapped in a fresh random-nonce untrusted-data block before being
+     sent to LLM providers;
    - calls the provider (with JSON Schema structured output when supported),
      parses/validates the action against `PLANNER_ACTIONS`, retries/repairs
      malformed JSON up to `SCOUT_PLANNER_MAX_REPAIR`, and records redacted
@@ -119,9 +122,12 @@ Each case event is appended with sequence + previous/event SHA-256 hashes;
 Under `<data_dir>/`:
 
 - `cases/<case_id>/case.sqlite` — case info, events, evidence index, attachments,
-  runs, approvals (WAL mode).
+  runs, approvals (WAL mode; SQLCipher-encrypted when `SCOUT_DB_PASSPHRASE` is set).
 - `cases/<case_id>/blobs/sha256/<prefix>/<hash>` — raw evidence bytes, verified
-  by SHA-256 on read.
+  by SHA-256 on read (plaintext `0600` files; not encrypted by SQLCipher mode).
+- `scout encrypt`/`scout decrypt --yes` migrate all case databases for a data dir
+  between plaintext SQLite and SQLCipher; export bundles stay portable plaintext
+  and import re-encrypts when a passphrase is configured.
 - `api_token` — per-install local API token (mode 0600, injected into served
   index HTML; excluded from backups).
 - `team.json` — local members/roles/hashed tokens (mode 0600).
@@ -155,9 +161,12 @@ before execution. `CachingMCPGateway` hashes `(tool_id, arguments)` to cached ra
 outputs for reproducible benchmark reruns.
 
 Built-in servers are themselves stdio MCP servers, so the same boundary applies
-to Scout's own web/DNS/OSINT tools. Passive-by-default behavior is enforced in
-the OSINT server (`--allow-active`/`SCOUT_OSINT_ALLOW_ACTIVE=1` plus Scout's
-restricted-mode policy/approvals).
+to Scout's own web/DNS/OSINT/intel tools. Passive-by-default behavior is enforced
+in the OSINT server (`--allow-active`/`SCOUT_OSINT_ALLOW_ACTIVE=1` for active
+CLIs, `--allow-onchain`/`SCOUT_OSINT_ALLOW_ONCHAIN=1` for `onchain_lookup`, plus
+restricted-mode policy/approvals) and the intel server
+(`--allow-active`/`SCOUT_INTEL_ALLOW_ACTIVE=1` for `handle_presence` and
+`port_check`).
 
 ## Evidence, verification, and reporting
 
@@ -172,7 +181,9 @@ restricted-mode policy/approvals).
 - **Dossier/report builders** aggregate the typed research map, events,
   evidence cards, queries/search trail, findings, contradictions, gaps,
   timeline, identity candidates, methodology, and limitations into JSON,
-  Markdown, self-contained HTML, and pure-Python PDF exports.
+  Markdown, self-contained HTML, and pure-Python PDF exports. Sources/citations
+  and risk reasons are assembled deterministically from stored evidence/map data,
+  not model output.
 - **Redaction** runs configured presets/custom regexes before evidence/log
   retention and supports redacted case export.
 
@@ -187,13 +198,24 @@ families encode shape (identity circle, infrastructure square, artifact/photo
 diamond, contact triangle, unknown hollow) and status drives ring/strike/hatch
 semantics in the UI.
 
-`identity.py` scores candidate pairs with explainable reasons (`shared
-identifier`, normalized name similarity, same entity type, shared attributes);
-embedding matching is optional and bring-your-own-endpoint. Suggestions are
-analyst-reviewed: `propose_same_as_link` creates a `same_as` candidate edge;
-analysts confirm/reject via `decide_edge`; merges/reviews are event-logged. The
-link chart exports `scout.link_chart.v1` JSON, Markdown, Mermaid, and standalone
-SVG (including evidence IDs and identity fields).
+`identity.py` scores candidate pairs with a structured signal breakdown:
+catalogued strong/medium/weak/negative signals combine via noisy-OR with
+weighted negative subtraction, strength scaled by rarity/entropy, and fuzzy
+name matching uses Jaro-Winkler + Soundex with ASCII-fold survival and weakest-token
+coverage safeguards. Optional stored `avatar_dhash` values contribute a dHash
+`avatar_phash_match` signal (degenerate/placeholder hashes rejected; Hamming
+distance explained). Embedding matching remains optional and bring-your-own-endpoint.
+`identity_images.py` computes dHash; `POST /api/cases/{id}/entities/{entity_id}/avatar-hash`
+(or SDK `compute_entity_avatar_hash`) fetches through the SSRF-safe media proxy and
+persists the hash via an audited entity update. `pivot.py` provides a bounded
+auto/interactive identifier-expansion engine (hard depth ceiling 3, multiplicative
+path decay, threshold gating, normalized dedupe, bounded handle permutations)
+with an approval callback for interactive/person-conservative expansion.
+`target_classifier.py` deterministically classifies selectors and feeds playbook
+inference. Suggestions are analyst-reviewed: `propose_same_as_link` creates a
+`same_as` candidate edge; analysts confirm/reject via `decide_edge`; merges/reviews
+are event-logged. The link chart exports `scout.link_chart.v1` JSON, Markdown,
+Mermaid, and standalone SVG (including evidence IDs and identity fields).
 
 ## Policy and security boundaries
 
@@ -205,8 +227,17 @@ SVG (including evidence IDs and identity fields).
   redirect hop, blocks private/loopback/link-local/reserved/special addresses,
   enforces timeouts and byte/text/link caps, and never executes page scripts.
 - **Prompt-injection isolation** treats all tool/page/attachment content as
-  evidence; the planner prompt and verifier enforce grounding, and benchmark
-  checks test a fixture injection string.
+  evidence; planner state is wrapped in a per-request random-nonce delimiter block
+  with delimiter-shaped tokens scrubbed; the planner prompt and verifier enforce
+  grounding, report sources/risk reasons are deterministic, and benchmark checks
+  test a fixture injection string.
+- **Watchlist notification boundary:** change notifications are opt-in and
+  structurally contentless — the notifier API receives only the target name and
+  sends a fixed "changed" message (no findings/report/evidence content) via
+  Telegram or SMTP; failures are swallowed without blocking change persistence.
+- **At-rest encryption boundary:** SQLCipher protects case databases when
+  `SCOUT_DB_PASSPHRASE` is set; evidence blobs remain plaintext under `0700` case
+  dirs / `0600` files, and the passphrase is not stored by Scout.
 - **Untrusted MCP code** is launched with placeholders only, optional
   bubblewrap/Docker isolation, schema/caps; attachments are statically analyzed
   and only executed in explicit isolated Docker/bubblewrap sandboxes (network
@@ -220,15 +251,25 @@ SVG (including evidence IDs and identity fields).
 ## UI routing and asset serving
 
 `scout serve` serves `src/scout/web/static/index.html` at `/` with the local API
-token injected into a meta tag, and mounts `/static` for CSS/JS/HTML assets.
-There is no frontend build or bundler: `index.html` loads classic scripts in
-order (`core`, `shell`, `markdown`, `chat`, `map`, `diagram`, `evidence`,
-`review`, `runs`, `report`, `benchmark`, `dossier`, `actions`, `team`, `modals`,
-`providers`, `resize`, `app`; `static/app.js` is a compatibility shim). The
-sidebar lists sessions; the main workspace switches chat and the artifacts pane
-(Dossier, Research map, Link chart, Evidence, Approvals, Runs & replay, Report,
-Benchmark, Team). `tests/test_ui_static.py` checks asset serving, UI markers, and
-forbidden product-facing demo/fixture/synthetic substrings.
+token injected into a meta tag and nonce CSP, and mounts `/static` for
+CSS/JS/HTML assets. There is no frontend build or bundler at runtime:
+`index.html` loads a single ES-module entry (`<script type="module"
+src="/static/js/app.js">`), and the 23 static JS modules use explicit
+imports/exports with shared helpers/state in `core.js` (only documented
+`window.scoutLegacyHooks` compatibility remains). The sidebar lists sessions;
+the main workspace switches chat and the artifacts pane (Dossier, Research map,
+Link chart, Evidence, Approvals, Runs & replay, Report, Benchmark, Team).
+Smoothness/mobile work includes keyed chat-node reconciliation, per-panel render
+signature caching, rAF-throttled drag/scroll/timeline work, passive diagram
+pointers, compositor-friendly motion tokens, visualViewport/`100dvh` height
+sync, safe-area insets, 44px coarse-pointer targets, 16px mobile inputs,
+momentum/overscroll-contained panes, and touch-safe resizers/menus.
+Node is only used for local checks: `scripts/check_js_modules.mjs` validates the
+module graph/single entry, `tests/js/*.test.mjs` run Node unit tests,
+`jsconfig.json` enables optional `tsc -p jsconfig.json` JSDoc checking, and
+`tests/test_ui_static.py`/`tests/test_ui_mobile_smooth.py` check asset serving,
+UI/mobile markers, and forbidden product-facing demo/fixture/synthetic
+substrings.
 
 ## Extension points
 
@@ -239,8 +280,9 @@ forbidden product-facing demo/fixture/synthetic substrings.
   redaction, and tests.
 - Add playbooks as versioned `src/scout/playbooks/*.json` documents and
   benchmark tasks via the provenance-tagged JSON format in [BENCHMARK.md](BENCHMARK.md).
-- Add UI modules as static scripts with accessible/responsive behavior and no
-  build step.
+- Add UI modules as static ES modules imported through the existing module
+  graph with accessible/responsive/touch-friendly behavior and no runtime build
+  step; run JS syntax/module/test checks described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [BENCHMARK.md](BENCHMARK.md),
 [SECURITY.md](SECURITY.md), and [RELEASING.md](RELEASING.md) for contributor
