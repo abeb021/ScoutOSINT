@@ -133,7 +133,10 @@ async function inspectRun(runId) {
     state.selectedRunId = runId;
     state.replay = await api(`/api/cases/${state.activeCaseId}/runs/${runId}/replay`, { method: "POST" });
     renderReplay();
-    document.getElementById("replay-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById("replay-panel").scrollIntoView({
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      block: "start",
+    });
   } catch (error) {
     toast(error.message, true);
   }

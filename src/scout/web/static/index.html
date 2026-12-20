@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="scout-token" content="__SCOUT_TOKEN__">
   <title>Scout — Local OSINT Harness</title>
   <link rel="stylesheet" href="/static/styles.css">
@@ -34,15 +34,17 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.2 7 10 4-1.8 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5.5a3 3 0 0 1 0 5.8M18 20a6 6 0 0 0-3-5.2"/></symbol>
     <symbol id="i-network" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="8" r="2.2"/><circle cx="12" cy="18" r="2.2"/><path d="m8 6.3 8 1.4M7.2 7.8l3.7 8.2M16.7 9.8l-3.6 6.4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   </svg>
-  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <div class="app-shell">
-    <aside class="sidebar" id="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Sessions">
       <div class="sidebar-brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <span class="brand-name">Scout</span>
         <span class="sr-only">AI / OSINT HARNESS</span>
+        <button class="icon-btn sidebar-close-btn" id="sidebar-close-btn" type="button" title="Close sessions" aria-label="Close sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"></use></svg></button>
       </div>
       <div class="case-search-wrap">
         <label class="sr-only" for="case-search">Search sessions</label>
@@ -59,26 +61,26 @@
       </div>
     </aside>
     <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="190" aria-valuemax="400" aria-valuenow="240" tabindex="0" title="Drag to resize · double-click to reset"></div>
-    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
     <div class="workspace">
       <header class="topbar">
-        <button class="icon-btn" id="sidebar-toggle-btn" type="button" title="Sessions" aria-label="Toggle sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg></button>
+        <button class="icon-btn" id="sidebar-toggle-btn" type="button" title="Sessions" aria-label="Toggle sessions" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg></button>
         <div class="topbar-current-wrap">
-          <span class="topbar-current" id="topbar-case-label">New chat</span>
+          <span class="topbar-current" id="topbar-case-label" title="New chat">New chat</span>
         </div>
         <details class="topbar-menu" id="topbar-menu">
-          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Menu"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
-          <div class="topbar-menu-pop" id="topbar-menu-pop">
-            <button class="menu-item" id="artifacts-toggle-btn" type="button" title="Artifacts appear as Scout works" aria-expanded="false" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Artifacts <span class="menu-count hidden" id="artifact-count-badge">0</span></button>
-            <button class="menu-item" id="open-providers-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plug"></use></svg> Connect AI</button>
-            <button class="menu-item" id="open-mcp-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-tools"></use></svg> MCP tools</button>
-            <button class="menu-item" id="refresh-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
-            <button class="menu-item" id="export-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
-            <label class="menu-item" for="import-file"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import</label>
-            <button class="menu-item" id="empty-new-case-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> Advanced setup</button>
-            <button class="menu-item" id="reset-layout-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Reset layout</button>
-            <button class="menu-item" id="open-config-btn" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg> Settings</button>
+          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Session menu" aria-haspopup="menu"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
+          <div class="topbar-menu-pop" id="topbar-menu-pop" role="menu" aria-label="Session menu">
+            <button class="menu-item" id="artifacts-toggle-btn" type="button" role="menuitem" title="Artifacts appear as Scout works" aria-expanded="false" aria-controls="artifacts-pane" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Artifacts <span class="menu-count hidden" id="artifact-count-badge">0</span></button>
+            <button class="menu-item" id="open-providers-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plug"></use></svg> Connect AI</button>
+            <button class="menu-item" id="open-mcp-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-tools"></use></svg> MCP tools</button>
+            <button class="menu-item" id="refresh-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
+            <button class="menu-item" id="export-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
+            <button class="menu-item" id="import-menu-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import</button>
+            <button class="menu-item" id="empty-new-case-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> Advanced setup</button>
+            <button class="menu-item" id="reset-layout-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Reset layout</button>
+            <button class="menu-item" id="open-config-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg> Settings</button>
           </div>
         </details>
         <input type="file" id="import-file" accept=".zip,application/zip" hidden>
@@ -92,8 +94,9 @@
         <span class="badge" id="actor-badge"></span>
       </div>
 
-      <main class="main" id="main-content">
+      <main class="main" id="main-content" tabindex="-1">
         <section id="empty-state" class="empty-state chat-empty-state">
+          <h1 class="sr-only">Start an investigation with Scout</h1>
           <div class="empty-card chat-hero">
             <div class="chat-new-composer">
               <label class="sr-only" for="chat-new-input">Message Scout</label>
@@ -128,9 +131,14 @@
                 <span id="active-run-status" class="run-status-pill hidden"></span>
               </div>
               <div id="artifact-discovery" class="hidden" hidden aria-hidden="true"></div>
-              <div id="chat-thread" class="chat-thread" aria-live="polite"></div>
+              <div id="chat-thread" class="chat-thread" role="log" aria-live="off" aria-label="Conversation"></div>
+              <div id="chat-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
               <div class="chat-composer-wrap">
+                <button type="button" id="chat-jump-latest" class="chat-jump-latest hidden" aria-label="Jump to latest message">
+                  <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg>
+                  <span>Jump to latest</span>
+                </button>
                 <div class="chat-composer">
                   <label class="sr-only" for="chat-message-input">Message Scout</label>
                   <textarea
@@ -147,6 +155,7 @@
                         <option value="unrestricted">Full access</option>
                       </select>
                       <select id="run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
+                      <button type="button" id="composer-delivery-btn" class="delivery-mode-btn hidden" aria-haspopup="menu" aria-controls="delivery-menu" aria-expanded="false" title="Choose how messages are delivered while the agent runs">Steer</button>
                     </div>
                     <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send message" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
                   </div>
@@ -163,32 +172,32 @@
                 <button id="start-run-btn" type="button"></button>
               </div>
             </section>
-            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="75" aria-valuenow="56" tabindex="0" title="Drag to resize · double-click to reset"></div>
+            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="72" aria-valuenow="56" tabindex="0" title="Drag to resize · double-click to reset"></div>
 
             <section id="artifacts-pane" class="artifacts-pane hidden" aria-label="Artifacts">
               <div class="artifacts-head">
                 <h2>Artifacts</h2>
                 <div class="artifacts-more">
-                  <button type="button" class="artifact-more-btn" id="artifact-more-btn" aria-haspopup="true" aria-expanded="false">More <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg></button>
-                  <div id="artifact-more-menu" class="artifact-more-menu hidden">
-                    <button type="button" class="tab tab-secondary" data-tab="benchmark" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg> Benchmark</button>
-                    <button type="button" class="tab tab-secondary" data-tab="team" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"></use></svg> Team <span class="count" id="tab-count-team">0</span></button>
+                  <button type="button" class="artifact-more-btn" id="artifact-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="artifact-more-menu">More <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg></button>
+                  <div id="artifact-more-menu" class="artifact-more-menu hidden" role="menu" aria-label="More artifacts">
+                    <button type="button" class="tab tab-secondary" id="tab-btn-benchmark" data-tab="benchmark" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg> Benchmark</button>
+                    <button type="button" class="tab tab-secondary" id="tab-btn-team" data-tab="team" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"></use></svg> Team <span class="count" id="tab-count-team">0</span></button>
                   </div>
                 </div>
               </div>
 
               <nav class="tabs" id="tabs" role="tablist" aria-label="Artifacts">
-                <button class="tab hidden" data-tab="dossier" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Dossier <span class="count" id="tab-count-dossier">0</span></button>
-                <button class="tab hidden" data-tab="map" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map"></use></svg> Map <span class="count" id="tab-count-map">0</span></button>
-                <button class="tab hidden" data-tab="diagram" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-network"></use></svg> Link chart <span class="count" id="tab-count-diagram">0</span></button>
-                <button class="tab hidden" data-tab="evidence" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-evidence"></use></svg> Evidence <span class="count" id="tab-count-evidence">0</span></button>
-                <button class="tab hidden" data-tab="review" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg> Review <span class="count" id="tab-count-review">0</span></button>
-                <button class="tab hidden" data-tab="runs" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-history"></use></svg> Runs <span class="count" id="tab-count-runs">0</span></button>
-                <button class="tab hidden" data-tab="report" role="tab"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Report</button>
+                <button class="tab hidden" id="tab-btn-dossier" data-tab="dossier" role="tab" aria-selected="false" aria-controls="tab-dossier" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Dossier <span class="count" id="tab-count-dossier">0</span></button>
+                <button class="tab hidden" id="tab-btn-map" data-tab="map" role="tab" aria-selected="false" aria-controls="tab-map" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-map"></use></svg> Map <span class="count" id="tab-count-map">0</span></button>
+                <button class="tab hidden" id="tab-btn-diagram" data-tab="diagram" role="tab" aria-selected="false" aria-controls="tab-diagram" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-network"></use></svg> Link chart <span class="count" id="tab-count-diagram">0</span></button>
+                <button class="tab hidden" id="tab-btn-evidence" data-tab="evidence" role="tab" aria-selected="false" aria-controls="tab-evidence" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-evidence"></use></svg> Evidence <span class="count" id="tab-count-evidence">0</span></button>
+                <button class="tab hidden" id="tab-btn-review" data-tab="review" role="tab" aria-selected="false" aria-controls="tab-review" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg> Review <span class="count" id="tab-count-review">0</span></button>
+                <button class="tab hidden" id="tab-btn-runs" data-tab="runs" role="tab" aria-selected="false" aria-controls="tab-runs" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-history"></use></svg> Runs <span class="count" id="tab-count-runs">0</span></button>
+                <button class="tab hidden" id="tab-btn-report" data-tab="report" role="tab" aria-selected="false" aria-controls="tab-report" tabindex="-1"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-document"></use></svg> Report</button>
               </nav>
 
               <div class="artifacts-body">
-                <section id="tab-dossier" class="tab-panel card dossier-panel">
+                <section id="tab-dossier" class="tab-panel card dossier-panel" role="tabpanel" aria-labelledby="tab-btn-dossier" tabindex="0">
                   <div class="panel-head dossier-panel-head">
                     <div>
                       <div class="eyebrow accent">SUBJECT DOSSIER</div>
@@ -203,7 +212,7 @@
                   <div id="dossier-body"></div>
                 </section>
 
-                <section id="tab-diagram" class="tab-panel card hidden">
+                <section id="tab-diagram" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-diagram" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow accent">IDENTITY LINK CHART</div>
@@ -243,7 +252,7 @@
                   <div id="diagram-body"></div>
                 </section>
 
-                <section id="tab-map" class="tab-panel card hidden">
+                <section id="tab-map" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-map" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
@@ -274,7 +283,7 @@
                   </div>
                 </section>
 
-                <section id="tab-evidence" class="tab-panel card hidden">
+                <section id="tab-evidence" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-evidence" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">PROVENANCE STORE</div>
@@ -290,7 +299,7 @@
                   </div>
                 </section>
 
-                <section id="tab-review" class="tab-panel card hidden">
+                <section id="tab-review" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-review" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">HUMAN-IN-THE-LOOP</div>
@@ -318,7 +327,7 @@
                   </div>
                 </section>
 
-                <section id="tab-runs" class="tab-panel card hidden">
+                <section id="tab-runs" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-runs" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">REPLAYABLE EXECUTION</div>
@@ -327,8 +336,8 @@
                     <div class="muted small">append-only · hash-chained events</div>
                   </div>
                   <div class="steer-row">
-                    <input id="steer-note" placeholder="Steer an active run with an analyst note…">
-                    <button class="btn btn-ghost btn-sm" id="steer-btn">Send steer</button>
+                    <input id="steer-note" placeholder="Steer an active run with an analyst note…" aria-label="Steer an active run with an analyst note">
+                    <button class="btn btn-ghost btn-sm" id="steer-btn" type="button">Send steer</button>
                   </div>
                   <div id="run-list" class="run-list"></div>
                   <div id="replay-panel" class="replay-panel hidden">
@@ -344,7 +353,7 @@
                   </div>
                 </section>
 
-                <section id="tab-report" class="tab-panel card hidden">
+                <section id="tab-report" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-report" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">SOURCE-LINKED OUTPUT</div>
@@ -363,7 +372,7 @@
                   <div id="report-body"></div>
                 </section>
 
-                <section id="tab-benchmark" class="tab-panel card hidden">
+                <section id="tab-benchmark" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-benchmark" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">MEASURED QUALITY</div>
@@ -374,10 +383,10 @@
                       <button class="btn btn-ghost btn-sm" id="run-live-benchmark-btn">Run live-web suite</button>
                     </div>
                   </div>
-                  <div id="benchmark-body"><div class="muted">Loading…</div></div>
+                  <div id="benchmark-body" aria-live="polite"><div class="empty-note" role="status">Loading benchmark…</div></div>
                 </section>
 
-                <section id="tab-team" class="tab-panel card hidden">
+                <section id="tab-team" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-team" tabindex="0">
                   <div class="panel-head">
                     <div>
                       <div class="eyebrow">LOCAL TEAM · ROLES · TOKENS</div>
@@ -385,7 +394,7 @@
                     </div>
                     <div class="muted small">hashed local tokens · no hosted accounts</div>
                   </div>
-                  <div id="team-body"><div class="muted">Loading team…</div></div>
+                  <div id="team-body" aria-live="polite"><div class="empty-note" role="status">Loading team…</div></div>
                 </section>
               </div>
             </section>
@@ -396,24 +405,24 @@
   </div>
 
   <div id="delivery-menu" class="delivery-menu hidden" role="menu" aria-label="Message delivery mode">
-    <button type="button" class="delivery-menu-item" data-delivery-mode="steer" role="menuitemradio" aria-checked="true">
+    <button type="button" class="delivery-menu-item" data-delivery-mode="steer" role="menuitemradio" aria-checked="true" tabindex="-1">
       <span class="delivery-menu-title">Steer</span>
       <span class="delivery-menu-hint">Guide the active run now</span>
     </button>
-    <button type="button" class="delivery-menu-item" data-delivery-mode="queue" role="menuitemradio" aria-checked="false">
+    <button type="button" class="delivery-menu-item" data-delivery-mode="queue" role="menuitemradio" aria-checked="false" tabindex="-1">
       <span class="delivery-menu-title">Queue</span>
       <span class="delivery-menu-hint">Send after current run</span>
     </button>
   </div>
 
-  <div id="modal-overlay" class="modal-overlay hidden">
-    <div class="modal card" id="modal">
+  <div id="modal-overlay" class="modal-overlay hidden" aria-hidden="true">
+    <div class="modal card" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
       <div class="modal-head">
         <div>
           <div class="eyebrow accent" id="modal-eyebrow">NEW SESSION</div>
           <h2 id="modal-title">Create investigation session</h2>
         </div>
-        <button class="btn btn-ghost btn-sm" id="close-modal-btn">Close</button>
+        <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button" title="Close dialog">Close</button>
       </div>
       <div id="modal-content"></div>
     </div>

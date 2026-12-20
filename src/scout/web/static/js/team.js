@@ -17,6 +17,16 @@ async function loadTeam() {
     if (counter) counter.textContent = state.team.length;
     renderTeam();
   } catch (error) {
+    const box = document.getElementById("team-body");
+    if (box) {
+      box.innerHTML = `
+        <div class="empty-note" role="alert">
+          Could not load team members: ${esc(error.message)}
+          <br><button type="button" class="btn btn-ghost btn-sm" id="retry-team-btn">Retry</button>
+        </div>
+      `;
+      box.querySelector("#retry-team-btn")?.addEventListener("click", () => loadTeam());
+    }
     toast(error.message, true);
   }
 }
@@ -25,7 +35,7 @@ function renderTeam() {
   const box = document.getElementById("team-body");
   if (!box) return;
   if (!state.team) {
-    box.innerHTML = `<div class="muted">Loading team…</div>`;
+    box.innerHTML = `<div class="empty-note" role="status">Loading team…</div>`;
     return;
   }
   const actor = state.actor;
@@ -35,10 +45,10 @@ function renderTeam() {
     const isSelf = actor && actor.id === member.id;
     const controls = canManage && !isOwner ? `
       <div class="row wrap gap-sm">
-        <select data-team-role="${esc(member.id)}">
+        <select data-team-role="${esc(member.id)}" aria-label="Role for ${esc(member.name)}">
           ${["viewer", "analyst", "admin"].map((role) => `<option value="${role}" ${member.role === role ? "selected" : ""}>${role}</option>`).join("")}
         </select>
-        <button class="btn btn-danger btn-sm" data-team-remove="${esc(member.id)}">Remove</button>
+        <button type="button" class="btn btn-danger btn-sm" data-team-remove="${esc(member.id)}" aria-label="Remove ${esc(member.name)}">Remove</button>
       </div>
     ` : "";
     return `
@@ -56,8 +66,8 @@ function renderTeam() {
         <div><strong>Token for ${esc(state.newMemberToken.memberName)}</strong> — shown once; store it safely:</div>
         <div style="margin-top:6px">${esc(state.newMemberToken.token)}</div>
         <div class="item-card-actions">
-          <button class="btn btn-ghost btn-sm" id="copy-team-token-btn">Copy token</button>
-          <button class="btn btn-ghost btn-sm" id="dismiss-team-token-btn">Dismiss</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="copy-team-token-btn">Copy token</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="dismiss-team-token-btn">Dismiss</button>
         </div>
       </div>`
     : "";
@@ -77,7 +87,7 @@ function renderTeam() {
               <option value="admin">admin · manage team/import</option>
             </select>
           </div>
-          <button class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
+          <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
         </div>
         <p class="hint">Tokens are generated locally and stored only as SHA-256 hashes in team.json.</p>
       </div>`

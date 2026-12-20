@@ -1067,7 +1067,7 @@ async function testProviderRequest(body, label, button) {
   state.providersTestResult = { testing: true, label };
   renderProviderTestResult();
   const box = document.getElementById("provider-test-result");
-  if (box) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (box) box.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
   try {
     const result = await api("/api/providers/test", { method: "POST", body });
     state.providersTestResult = { testing: false, label, result };
@@ -1180,8 +1180,21 @@ function providerPresetChipLabel(preset) {
   return labels[preset?.key] || preset?.name || "";
 }
 
+function setProviderFormError(message) {
+  const box = document.getElementById("provider-form-error");
+  if (!box) return;
+  if (!message) {
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.textContent = message;
+}
+
 function renderProvidersModal() {
   if (state.modalMode !== "providers") return;
+  const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
   document.getElementById("modal-eyebrow").textContent = "AI PROVIDERS";
@@ -1211,7 +1224,7 @@ function renderProvidersModal() {
   const baseFieldHtml = `
     <div class="field ${selectedKind === "opencode" || selectedKind === "env" ? "hidden" : ""}" data-provider-field="base_url">
       <label for="provider-base-url">Base URL</label>
-      <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off">
+      <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off" aria-describedby="provider-base-url-hint">
       <span class="hint" id="provider-base-url-hint">OpenAI-compatible endpoint URL.</span>
     </div>
   `;
@@ -1219,7 +1232,7 @@ function renderProvidersModal() {
     ? `
       <div class="field" data-provider-field="api_key">
         <label for="provider-api-key">API key</label>
-        <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…">
+        <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…" aria-describedby="provider-api-key-hint">
         <span class="hint" id="provider-api-key-hint">Stored locally, never returned.</span>
       </div>
     `
@@ -1287,6 +1300,7 @@ function renderProvidersModal() {
               <label class="checkbox-line" data-provider-field="json_mode"><input type="checkbox" id="provider-json-mode" checked> JSON mode</label>
             </div>
           </details>
+          <div id="provider-form-error" class="form-error hidden" role="alert"></div>
           <div class="provider-form-actions">
             <button type="button" class="btn btn-primary btn-sm" id="provider-save-btn">${editing ? "Save & use" : "Connect"}</button>
             <button type="button" class="btn btn-ghost btn-sm" id="provider-test-form-btn">Test connection</button>
@@ -1294,7 +1308,7 @@ function renderProvidersModal() {
           </div>
         </div>
       </section>
-      <div id="provider-test-result" class="provider-test-result hidden"></div>
+      <div id="provider-test-result" class="provider-test-result hidden" role="status" aria-live="polite"></div>
       <section class="provider-block">
         <div class="provider-simple-head">
           <h3>Saved providers</h3>
@@ -1357,6 +1371,16 @@ function renderProvidersModal() {
       state.providersTestResult = null;
       renderProvidersModal();
     });
+  }
+  document.getElementById("modal-content")?.querySelectorAll("input, select, textarea").forEach((field) => {
+    field.addEventListener("input", () => setProviderFormError(""));
+  });
+  if (!restoreModalFocusToken(focusToken)) {
+    const fallback = document.getElementById("provider-api-key")
+      || document.getElementById("provider-base-url")
+      || document.getElementById("provider-model")
+      || document.querySelector("#modal-content button:not([disabled])");
+    if (fallback && typeof fallback.focus === "function") fallback.focus({ preventScroll: true });
   }
 }
 
@@ -1422,11 +1446,13 @@ async function deleteProviderProfile(profileId) {
 }
 
 async function saveProviderProfile() {
+  setProviderFormError("");
   let profile;
   try {
     profile = providerFormConfig();
     validateProviderProfile(profile, { requireId: true });
   } catch (error) {
+    setProviderFormError(error.message);
     toast(error.message, true);
     return;
   }
@@ -1451,6 +1477,7 @@ async function saveProviderProfile() {
     renderProvidersModal();
     toast(editingId ? `Profile updated: ${editingId}` : `Connected: ${profile.label}`);
   } catch (error) {
+    setProviderFormError(error.message);
     toast(error.message, true);
   } finally {
     if (button) button.disabled = false;
@@ -1458,11 +1485,13 @@ async function saveProviderProfile() {
 }
 
 async function testProviderForm() {
+  setProviderFormError("");
   let profile;
   try {
     profile = providerFormConfig();
     validateProviderProfile(profile, { requireId: true });
   } catch (error) {
+    setProviderFormError(error.message);
     toast(error.message, true);
     return;
   }

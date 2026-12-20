@@ -234,6 +234,10 @@ function renderDossier() {
   const dossier = state.dossier;
   if (!dossier || typeof dossier !== "object") {
     if (generated) generated.textContent = "";
+    if (state.dossierLoading) {
+      container.innerHTML = `<div class="empty-note" role="status">Loading dossier…</div>`;
+      return;
+    }
     container.innerHTML = dossierEmptyMarkup();
     bindDossierEvents(container);
     return;
@@ -665,7 +669,7 @@ function bindDossierEvents(container) {
     btn.addEventListener("click", () => {
       const panel = document.querySelector(".chat-composer");
       if (panel) {
-        panel.scrollIntoView({ behavior: "smooth", block: "center" });
+        panel.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
         panel.classList.add("run-panel-highlight");
         setTimeout(() => panel.classList.remove("run-panel-highlight"), 1600);
       }

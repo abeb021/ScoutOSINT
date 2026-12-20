@@ -12,7 +12,7 @@ function renderReview() {
         <p class="muted small" style="margin-top:6px">${esc(item.rationale || "Analyst approval required")}</p>
         <pre class="raw" style="margin-top:8px;max-height:120px">${esc(JSON.stringify(item.arguments, null, 2))}</pre>
         <div class="item-card-actions">
-          <input id="approval-note-${esc(item.id)}" placeholder="Optional decision note…">
+          <input id="approval-note-${esc(item.id)}" placeholder="Optional decision note…" aria-label="Decision note for ${esc(item.tool_id)}">
           <button class="btn btn-green btn-sm" data-approve="${esc(item.id)}">Approve</button>
           <button class="btn btn-danger btn-sm" data-deny="${esc(item.id)}">Deny</button>
         </div>
@@ -105,7 +105,7 @@ function renderReview() {
             <span class="item-card-title">${esc(left.name)} → ${esc(right.name)}</span>
           </div>
           <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) ↔ ${esc(right.name)} (${esc(edge.target_id)}) · ${esc(edge.id)}${edge.note ? ` · ${esc(edge.note)}` : ""}</div>
-          <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…">
+          <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…" aria-label="Analyst note for identity edge ${esc(edge.id)}">
           <div class="item-card-actions">
             <button class="btn btn-green btn-sm" data-edge-decision="confirm" data-edge="${esc(edge.id)}">Confirm match</button>
             <button class="btn btn-danger btn-sm" data-edge-decision="reject" data-edge="${esc(edge.id)}">Reject</button>
@@ -170,7 +170,7 @@ async function decideEdge(edgeId, decision, note) {
 function findingCard(node, withActions) {
   const statusClass = node.status === "confirmed" ? "pass" : (node.status === "rejected" ? "fail" : "status-awaiting_approval");
   const actions = withActions ? `
-    <input id="review-note-${esc(node.id)}" placeholder="Analyst note…">
+    <input id="review-note-${esc(node.id)}" placeholder="Analyst note…" aria-label="Analyst note for finding ${esc(node.id)}">
     <div class="item-card-actions">
       <button class="btn btn-green btn-sm" data-decide="confirm" data-finding="${esc(node.id)}">Confirm</button>
       <button class="btn btn-danger btn-sm" data-decide="reject" data-finding="${esc(node.id)}">Reject</button>

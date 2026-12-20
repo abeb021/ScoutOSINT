@@ -2,7 +2,7 @@ function renderReport() {
   const container = document.getElementById("report-body");
   const report = state.report;
   if (!report) {
-    container.innerHTML = `<div class="empty-note">Loading report…</div>`;
+    container.innerHTML = `<div class="empty-note" role="status">Loading report…</div>`;
     return;
   }
   const summary = report.summary;

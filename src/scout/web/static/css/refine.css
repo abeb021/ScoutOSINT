@@ -1,0 +1,549 @@
+/* Scout UI refinement layer — accessibility, hierarchy, states, responsive
+   and motion cohesion. Imported last so it can refine module styles without
+   rewriting the graph-specific modules. */
+
+/* --------------------------------------------------------------------------
+   Base typography, wrapping and scroll behavior
+   -------------------------------------------------------------------------- */
+h1, h2, h3, h4, label, summary, th, td, dt, dd, p, li { overflow-wrap: break-word; }
+button, [role="button"], summary, .tab { touch-action: manipulation; }
+
+.stat-value,
+.data-table td,
+.kv-table td,
+.pill,
+.count { font-variant-numeric: tabular-nums; }
+
+.chat-message-tag { font-size: 10.5px; }
+.queued-remove-btn,
+.activity-args,
+.activity-result,
+.activity-duration,
+.activity-kind,
+.chat-step-tag,
+.chat-msg-meta,
+.provider-meta,
+.provider-advanced > summary,
+.mcp-meta,
+.delivery-menu-hint,
+.menu-count { font-size: 11px; }
+.stat-label { font-size: 11.5px; }
+.provider-current-main .eyebrow,
+.provider-summary-card .eyebrow,
+.provider-form-head .eyebrow,
+.provider-section-head .eyebrow,
+.artifacts-head .eyebrow,
+.artifacts-body .panel-head .eyebrow,
+.dossier-fact .lbl,
+.entity-attr .lbl,
+.scope-row .lbl,
+.dossier-timeline-time,
+.timeline-seq,
+.timeline-type { font-size: 11px; }
+
+.chat-thread {
+  scroll-behavior: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.case-list,
+.evidence-list,
+.timeline,
+.edge-list,
+.map-timeline-list,
+.artifacts-body { overscroll-behavior: contain; }
+
+.dossier-generated { white-space: normal; text-align: right; }
+
+/* --------------------------------------------------------------------------
+   Focus visibility — one clear ring everywhere, never removed without one
+   -------------------------------------------------------------------------- */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.case-search-wrap input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.chat-composer textarea:focus-visible,
+.chat-new-composer textarea:focus-visible { outline: none; }
+.chat-composer:focus-within,
+.chat-new-composer:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  outline: 2px solid color-mix(in srgb, var(--focus) 70%, transparent);
+  outline-offset: 1px;
+}
+summary:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.case-item:focus-visible,
+.artifacts-pane .tab:focus-visible,
+.artifact-more-menu .tab:focus-visible,
+.tab-panel:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.delivery-menu-item:focus-visible {
+  background: var(--surface-3);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.queued-remove-btn:focus-visible,
+.provider-pill:focus-visible,
+.view-btn:focus-visible,
+.artifact-more-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.btn:focus-visible,
+.icon-btn:focus-visible,
+.chat-send-btn:focus-visible,
+.mode-select:focus-visible,
+.model-select:focus-visible,
+.composer-select:focus-visible,
+.delivery-mode-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.field select:focus-visible,
+.field input:focus-visible,
+.field textarea:focus-visible,
+.mcp-grid select:focus-visible,
+.mcp-grid input:focus-visible,
+.mcp-grid textarea:focus-visible,
+.team-member select:focus-visible,
+.steer-row input:focus-visible,
+.item-card input:focus-visible,
+.item-card select:focus-visible,
+.item-card textarea:focus-visible,
+.chat-approval-actions input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.sidebar-close-btn { display: none; }
+
+/* --------------------------------------------------------------------------
+   Controls, forms and states
+   -------------------------------------------------------------------------- */
+.field select,
+.field input,
+.field textarea,
+.mcp-grid select,
+.mcp-grid input,
+.mcp-grid textarea,
+.team-member select,
+.steer-row input,
+.item-card input,
+.item-card select,
+.item-card textarea { min-height: 34px; }
+.item-card textarea,
+.field textarea { min-height: 68px; }
+.checkbox-line input,
+.item-card input[type="checkbox"],
+.item-card input[type="radio"] { min-height: 0; }
+
+.mode-select,
+.model-select,
+.composer-select {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%238f96a1' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding-right: 23px;
+  background-color: transparent;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 9px 6px;
+}
+.mode-select:hover,
+.model-select:hover,
+.composer-select:hover {
+  background-color: var(--surface-2);
+  background-image: var(--select-chevron);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.mode-select:focus-visible,
+.model-select:focus-visible,
+.composer-select:focus-visible {
+  background-color: var(--surface-2);
+  background-image: var(--select-chevron);
+  border-color: var(--focus);
+  color: var(--text);
+}
+.mode-select:disabled,
+.model-select:disabled,
+.composer-select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.btn { max-width: 100%; }
+.btn:disabled,
+.icon-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn:disabled:hover {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+.btn-primary:disabled:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.menu-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.menu-item:disabled:hover { background: transparent; transform: none; }
+
+.form-error {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 38%, var(--border));
+  border-radius: 7px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.form-error.hidden { display: none !important; }
+#provider-test-result,
+#mcp-test-result { overflow-wrap: anywhere; }
+
+/* --------------------------------------------------------------------------
+   Shell, topbar, sidebar
+   -------------------------------------------------------------------------- */
+.app-shell,
+.workspace { height: 100vh; height: 100dvh; }
+.topbar { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+.topbar-current { max-width: 100%; }
+.topbar-menu-pop {
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.menu-item { min-height: 34px; }
+.sidebar-close-btn {
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  color: var(--sidebar-muted);
+}
+.sidebar-close-btn:hover { background: var(--sidebar-2); color: var(--sidebar-text); }
+
+.case-search-wrap input { min-height: 34px; }
+.case-item { min-height: 34px; }
+.case-item:focus-visible { outline-offset: -2px; }
+.case-item-title { min-width: 0; }
+.sidebar .empty-note { font-size: 12px; padding: 10px; }
+
+#new-case-btn { min-height: 36px; }
+
+/* --------------------------------------------------------------------------
+   Chat thread, activity, composer
+   -------------------------------------------------------------------------- */
+.chat-msg-meta {
+  display: flex !important;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+}
+.chat-msg.assistant .chat-msg-meta { margin-top: 4px; padding: 0 2px; }
+.chat-activity > summary { min-height: 28px; }
+.chat-activity > summary:focus-visible { outline-offset: 2px; }
+.chat-approval-actions input { min-height: 34px; }
+
+.queued-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.queued-remove-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.chat-composer-wrap { position: relative; min-width: 0; }
+.chat-jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+.chat-jump-latest:hover { background: var(--surface-3); border-color: var(--accent); }
+.chat-jump-latest .icon { width: 12px; height: 12px; }
+.chat-jump-latest:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.chat-send-btn.is-idle {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--border);
+  box-shadow: none;
+}
+.chat-send-btn.is-idle:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.chat-send-btn.is-stop:disabled { opacity: 0.6; }
+
+.delivery-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+.delivery-mode-btn::after { content: "▾"; color: var(--muted); font-size: 10px; }
+.delivery-mode-btn:hover { background: var(--surface-3); border-color: var(--accent); }
+.delivery-mode-btn.hidden { display: none !important; }
+
+.delivery-menu { z-index: calc(var(--z-toast) + 10); }
+.delivery-menu-item { min-height: 38px; }
+
+/* --------------------------------------------------------------------------
+   Tabs, artifacts and menus
+   -------------------------------------------------------------------------- */
+.artifacts-pane .tabs { padding-bottom: 6px; }
+.artifacts-pane .tab { min-height: 30px; }
+.artifacts-pane .tab::after { bottom: -4px; }
+.artifacts-pane .tab.active { background: color-mix(in srgb, var(--surface-2) 86%, var(--accent) 14%); }
+.artifacts-body { scrollbar-width: thin; }
+.artifact-more-btn { min-height: 30px; }
+.artifact-more-btn[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+.artifact-more-menu { padding: 5px; min-width: 180px; }
+.artifact-more-menu .tab { min-height: 34px; padding: 7px 9px; }
+.artifact-more-menu .tab:focus-visible { outline-offset: -2px; }
+
+/* Primary artifact tabs already carry a visible underline; keep active state
+   readable without relying on color alone. */
+.artifacts-pane .tab[aria-selected="true"] { font-weight: 650; }
+
+/* --------------------------------------------------------------------------
+   Panels, cards, tables and empty/error states
+   -------------------------------------------------------------------------- */
+.profile-card:hover,
+.entity-card:hover,
+.source-card:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--border-strong);
+}
+.empty-note { color: var(--muted); line-height: 1.5; }
+.empty-note .btn { margin-top: 8px; }
+.data-table th { white-space: nowrap; }
+.data-table-wrap,
+.table-scroll { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+.data-table {
+  min-width: 560px;
+  font-variant-numeric: tabular-nums;
+}
+#tab-benchmark .data-table { min-width: 760px; }
+.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+.kv-table td:first-child { color: var(--muted); }
+.token-box { border-color: var(--border-strong); }
+.provider-row:hover {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.provider-connect-card { animation: none; }
+.item-card-meta,
+.evidence-sha,
+.activity-args,
+.activity-duration,
+.activity-result,
+.activity-kind,
+.citation-domain,
+.dossier-generated { color: var(--faint); }
+.dossier-panel-head .hint { max-width: 70ch; }
+
+/* --------------------------------------------------------------------------
+   Modal, menus and toast
+   -------------------------------------------------------------------------- */
+.modal-overlay { z-index: var(--z-modal); }
+.main:focus { outline: none; }
+.main:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; }
+.modal {
+  --modal-pad: 20px;
+  padding: var(--modal-pad);
+  scroll-padding-block-start: 76px;
+  min-width: min(320px, 100%);
+  max-width: 100%;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.modal:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: calc(-1 * var(--modal-pad)) calc(-1 * var(--modal-pad)) 14px;
+  padding: calc(var(--modal-pad) - 2px) var(--modal-pad) 11px;
+  background: var(--surface);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.modal-head h2 { overflow-wrap: anywhere; }
+.modal-actions { justify-content: flex-end; }
+.modal-form { margin: 0; }
+
+.toast {
+  z-index: var(--z-toast);
+  max-width: min(360px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive refinements
+   -------------------------------------------------------------------------- */
+@media (max-width: 1100px) {
+  body .app-shell,
+  body .workspace,
+  body .sidebar { height: 100vh; height: 100dvh; }
+  body .sidebar {
+    visibility: hidden;
+    transition:
+      transform var(--motion-slow) var(--ease-decelerate),
+      visibility 0s linear var(--motion-slow);
+    will-change: auto;
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+  body .app-shell.sidebar-open .sidebar {
+    visibility: visible;
+    transition:
+      transform var(--motion-slow) var(--ease-decelerate),
+      visibility 0s linear 0s;
+  }
+  body .sidebar-close-btn { display: inline-flex; }
+  body .sidebar-backdrop { cursor: pointer; }
+  body .topbar {
+    height: calc(42px + env(safe-area-inset-top));
+    min-height: calc(42px + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+  }
+  body .topbar-menu-pop { top: calc(46px + env(safe-area-inset-top)); }
+  body .main { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  body .artifacts-pane { max-height: 46vh; min-height: 0; }
+  body .session-workspace.artifacts-visible #chat-pane { min-height: 34vh; }
+  body .artifacts-pane .tabs { padding-bottom: 7px; }
+}
+
+@media (max-width: 640px) {
+  body .modal-overlay { padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  body .modal {
+    --modal-pad: 14px;
+    resize: none;
+    width: 100%;
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
+    border-radius: 12px;
+  }
+  body .modal-head { border-radius: 12px 12px 0 0; }
+  body .modal-actions .btn,
+  body .mcp-form-actions .btn,
+  body .provider-form-actions .btn { flex: 1 1 auto; white-space: normal; }
+  body .kv-table td:first-child { width: 104px; padding-right: 8px; }
+  body .toast {
+    top: calc(50px + env(safe-area-inset-top));
+    bottom: auto;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+  body .chat-composer-wrap { padding-bottom: env(safe-area-inset-bottom); }
+  body .queued-remove-btn { min-height: 32px; padding: 4px 9px; }
+  body .steer-row input,
+  body .steer-row .btn { width: 100%; }
+  body .steer-row .btn { flex: 1 1 100%; }
+}
+
+/* --------------------------------------------------------------------------
+   Touch targets and reduced motion
+   -------------------------------------------------------------------------- */
+@media (pointer: coarse) {
+  .icon-btn { width: 40px; height: 40px; }
+  .topbar { height: 46px; min-height: 46px; }
+  body .topbar-menu-pop { top: 52px; }
+  .menu-item { min-height: 44px; }
+  .case-item { min-height: 44px; }
+  .case-search-wrap input { min-height: 42px; }
+  #new-case-btn { min-height: 44px; }
+  .chat-send-btn,
+  .chat-new-composer-foot .chat-send-btn { width: 40px; height: 40px; }
+  .mode-select,
+  .model-select,
+  .composer-select,
+  .delivery-mode-btn { height: 40px; }
+  .delivery-menu-item { min-height: 44px; }
+  .btn-sm { min-height: 38px; padding-left: 11px; padding-right: 11px; }
+  .artifacts-pane .tab,
+  .artifact-more-menu .tab,
+  .view-btn,
+  .artifact-more-btn { min-height: 40px; }
+  .chat-activity > summary { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+  .queued-remove-btn { min-height: 32px; padding: 4px 9px; }
+  .provider-pill { min-height: 38px; padding: 6px 12px; }
+  .chat-jump-latest { min-height: 40px; }
+  .provider-advanced > summary,
+  .composer-details > summary,
+  .dossier-details summary { min-height: 40px; display: flex; align-items: center; }
+  .field select,
+  .field input,
+  .mcp-grid select,
+  .mcp-grid input { min-height: 42px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .provider-connect-card { animation: none !important; }
+  .chat-jump-latest,
+  .delivery-mode-btn { transition: none !important; }
+  body .sidebar,
+  body .app-shell.sidebar-open .sidebar { transition: none !important; }
+}

@@ -81,15 +81,9 @@
 
 .brand-mark {
   transition:
-    transform var(--motion-medium) var(--ease-decelerate),
     box-shadow var(--motion-medium) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard);
-}
-.sidebar-brand:hover .brand-mark {
-  transform: translateY(-1px) rotate(-4deg);
-  color: var(--accent-hover);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 input,
@@ -164,7 +158,6 @@ textarea {
 @media (max-width: 1100px) {
   body .sidebar {
     transition: transform var(--motion-slow) var(--ease-decelerate);
-    will-change: transform;
   }
   body .app-shell.sidebar-open .sidebar {
     box-shadow: 18px 0 48px rgba(0, 0, 0, 0.45);
