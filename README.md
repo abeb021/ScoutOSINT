@@ -16,7 +16,6 @@
 - [`.agents/benchmark.md`](.agents/benchmark.md) — hermetic and live-web benchmark methodology, metrics, and baselines
 - [`.agents/completion-report.md`](.agents/completion-report.md) — actual implementation audit against the product concept (v0.2 MVP A implementation notes in [`mvp-plan.md`](.agents/mvp-plan.md) §11.1)
 - [`docs/osint-mcp-tools.md`](docs/osint-mcp-tools.md) — built-in OSINT ecosystem MCP server (Holehe, Sherlock, WHOIS, Shodan, VirusTotal, IP2Location): keys/CLIs, tool metadata, policy/approval behavior
-- [`AGENTS.md`](AGENTS.md) — workspace and agent-box context
 
 ## Real web agent + Dossier workspace
 
