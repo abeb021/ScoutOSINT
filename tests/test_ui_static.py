@@ -31,6 +31,23 @@ def make_client(tmp_path: Path) -> Iterator[TestClient]:
         service.close()
 
 
+def _module_graph(client: TestClient, entry: str = "/static/js/app.js") -> dict[str, str]:
+    """Fetch the ES module graph reachable from the single browser entrypoint."""
+    seen: dict[str, str] = {}
+    queue = [entry]
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        response = client.get(path)
+        assert response.status_code == 200, path
+        body = response.text
+        seen[path] = body
+        for spec in re.findall(r'^import\s+\{[^}]*\}\s+from\s+"(\./[^"]+)";', body, re.M):
+            queue.append(f"/static/js/{spec[2:]}")
+    return seen
+
+
 def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         index = client.get("/")
@@ -53,8 +70,11 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="diagram-download-markdown-btn"' in text
         assert 'id="diagram-legend"' in text
         assert 'id="dossier-copy-ai-btn"' in text
-        assert "/static/js/diagram.js" in text
-        assert text.index("/static/js/diagram.js") < text.index("/static/js/app.js")
+        assert '<script type="module" src="/static/js/app.js"></script>' in text
+        assert len(re.findall(r'<script[^>]+src="[^"]+"', text)) == 1
+        graph = _module_graph(client)
+        assert "/static/js/diagram.js" in graph
+        assert 'from "./diagram.js"' in graph["/static/js/app.js"]
         assert 'id="sidebar-resizer"' in text
         assert 'id="workspace-resizer"' in text
         assert 'id="sidebar-toggle-btn"' in text
@@ -68,11 +88,11 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="new-run-model-select"' in text
         assert 'id="run-model-select"' in text
         assert 'role="separator"' in text
-        assert "/static/js/providers.js" in text
-        assert "/static/js/markdown.js" in text
-        assert "/static/js/chat.js" in text
-        assert text.index("/static/js/markdown.js") < text.index("/static/js/chat.js")
-        assert text.index("/static/js/resize.js") < text.index("/static/js/app.js")
+        assert "/static/js/providers.js" in graph
+        assert "/static/js/markdown.js" in graph
+        assert "/static/js/chat.js" in graph
+        assert 'from "./markdown.js"' in graph["/static/js/chat.js"]
+        assert 'from "./resize.js"' in graph["/static/js/app.js"]
 
         assets = sorted(set(re.findall(r'(?:src|href)="(/static/[^"]+)"', text)))
         assert any(asset.endswith("/styles.css") for asset in assets)
@@ -167,7 +187,8 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             assert marker in dossier_js
 
         # Product-facing UI must not advertise demo/fixture/synthetic content.
-        static_text = "\n".join(client.get(asset).text for asset in assets) + text
+        css_text = [client.get(asset).text for asset in assets if asset.endswith(".css")]
+        static_text = "\n".join([text, *graph.values(), *css_text])
         lowered = static_text.lower()
         for forbidden in ("@demo", "synthetic", "fixture", "demo"):
             assert forbidden not in lowered, forbidden
@@ -272,14 +293,18 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             'id="watchlist-list"',
             'id="watchlist-detail"',
             'id="watchlist-count"',
+        ):
+            assert marker in index, marker
+        graph = _module_graph(client)
+        for module_path in (
             "/static/js/theme.js",
             "/static/js/stream.js",
             "/static/js/search.js",
             "/static/js/watchlists.js",
             "/static/js/shortcuts.js",
         ):
-            assert marker in index, marker
-        assert index.index("/static/js/watchlists.js") < index.index("/static/js/app.js")
+            assert module_path in graph, module_path
+        assert 'from "./watchlists.js"' in graph["/static/js/app.js"]
 
         styles = client.get("/static/styles.css").text
         assert "css/theme.css" in styles
@@ -464,8 +489,7 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             css_body = client.get(f"/static/{css_path}").text
             css_texts.append(css_body)
             css_queue.extend(re.findall(r'url\("(css/[^"]+)"\)', css_body))
-        js_assets = re.findall(r'src="(/static/js/[^"]+)"', index)
-        js_texts = [client.get(asset).text for asset in js_assets]
+        js_texts = list(graph.values())
         static_text = "\n".join([index, *css_texts, *js_texts]).lower()
         for forbidden in ("@demo", "synthetic", "fixture", "demo"):
             assert forbidden not in static_text, forbidden

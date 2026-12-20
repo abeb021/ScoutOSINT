@@ -1,3 +1,7 @@
+import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, themeColor, toast } from "./core.js";
+import { selectEvidence } from "./evidence.js";
+import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
+
 /* Identity link chart: interactive identity cards, typed relationships, inspector and exports. */
 
 const DIAGRAM_ENTITY_TYPES = [
@@ -1449,9 +1453,18 @@ function bindDiagramInteractions(container) {
     event.preventDefault();
     const svgRect = svg.getBoundingClientRect();
     const scale = svgRect.width > 0 ? width / svgRect.width : 1;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
     const startX = event.clientX;
     const startY = event.clientY;
     let moved = false;
+    let moveFrame = 0;
+    const flushGeometry = () => {
+      if (moveFrame) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      updateDiagramGeometry(svg, positions);
+    };
     const onMove = (moveEvent) => {
       const dx = (moveEvent.clientX - startX) * scale;
       const dy = (moveEvent.clientY - startY) * scale;
@@ -1460,21 +1473,29 @@ function bindDiagramInteractions(container) {
         x: Math.min(Math.max(startPos.x + dx, 8), width - DIAGRAM_CARD_W - 8),
         y: Math.min(Math.max(startPos.y + dy, 8), height - DIAGRAM_CARD_H - 8),
       };
-      updateDiagramGeometry(svg, positions);
+      if (moveFrame) return;
+      moveFrame = requestAnimationFrame(() => {
+        moveFrame = 0;
+        updateDiagramGeometry(svg, positions);
+      });
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       if (moved) {
+        flushGeometry();
         saveDiagramPositions(state.activeCaseId, positions);
         clickSuppressed = true;
         window.setTimeout(() => { clickSuppressed = false; }, 0);
+      } else if (moveFrame) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
       }
     };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerup", onUp, { passive: true });
+    window.addEventListener("pointercancel", onUp, { passive: true });
   });
   svg.addEventListener("click", (event) => {
     if (clickSuppressed) return;
@@ -1555,9 +1576,9 @@ function startDiagramPan(event, wrap, svg) {
       svg.dispatchEvent(new CustomEvent("diagram-panned"));
     }
   };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", onUp);
-  window.addEventListener("pointercancel", onUp);
+  window.addEventListener("pointermove", onMove, { passive: true });
+  window.addEventListener("pointerup", onUp, { passive: true });
+  window.addEventListener("pointercancel", onUp, { passive: true });
 }
 
 function renderDiagram() {
@@ -1568,6 +1589,8 @@ function renderDiagram() {
   const chart = state.diagram;
   const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  if (isRenderUnchanged("diagram", JSON.stringify([theme, chart]))) return;
   if (diagramUi.caseId !== state.activeCaseId) {
     diagramUi.caseId = state.activeCaseId;
     diagramUi.search = "";
@@ -2480,3 +2503,5 @@ function initDiagramControls() {
   bind("dossier-copy-ai-btn", copyDossierAiBrief);
   bind("report-copy-ai-btn", copyReportAiBrief);
 }
+
+export { DIAGRAM_ENTITY_TYPES, DIAGRAM_ENTITY_LABELS, DIAGRAM_ENTITY_COLORS, DIAGRAM_RELATIONSHIP_KINDS, DIAGRAM_STATUSES, DIAGRAM_STATUS_LABELS, DIAGRAM_STATUS_COLORS, DIAGRAM_STATUS_DASH, DIAGRAM_MARK_FAMILIES, DIAGRAM_MARK_SHAPE_BY_TYPE, DIAGRAM_MARK_FAMILY_BY_TYPE, DIAGRAM_CARD_W, DIAGRAM_CARD_H, DIAGRAM_COL_GAP, DIAGRAM_ROW_GAP, DIAGRAM_MARGIN_X, DIAGRAM_MARGIN_TOP, DIAGRAM_MARGIN_BOTTOM, diagramUi, relationshipKindLabel, setDiagramFormError, clearDiagramFormInvalid, bindDiagramFormErrorReset, diagramEntityType, diagramEntityLabel, diagramEntityColor, diagramStatusColor, diagramMarkShape, diagramMarkFamily, diagramCardShapeMarkup, diagramShapeSvg, lcRoundedRectPath, lcStatusRingAttrs, diagramAvatarGeometry, diagramStatus, diagramStatusLabel, diagramInitials, diagramPhotoUrl, lcTruncate, lcEscape, diagramUrlHost, diagramIdentityPairs, diagramSearchText, diagramCardFieldLines, diagramPositionsKey, loadDiagramPositions, saveDiagramPositions, clearDiagramPositions, diagramDefaultLayout, diagramForceLayout, diagramAutoLayout, resolveDiagramPositions, lcEdgeGeometry, diagramEdgeLabel, diagramSvgMarkup, updateDiagramGeometry, updateDiagramFocusOverlay, diagramStatusSwatchSvg, diagramLegendMarkup, diagramRelationshipCards, diagramIdentityAvatarMarkup, bindIdentityPhotoFallbacks, diagramEvidenceItemMarkup, renderDiagramInspector, applyDiagramSelection, applyDiagramFilters, applyDiagramZoom, fitDiagramToView, fitDiagramToWidth, syncDiagramControls, populateDiagramFilterControls, setDiagramHover, bindDiagramInteractions, startDiagramPan, renderDiagram, openDiagramNode, openDiagramEdge, openAddEntityModal, diagramFindEntity, diagramEntityRelationships, openEditEntityModal, openDeleteEntityModal, openMergeEntityModal, openAddRelationshipModal, copyTextForAi, downloadTextFile, copyDiagramAiBrief, downloadDiagramFormat, copyDossierAiBrief, copyReportAiBrief, initDiagramControls };

@@ -52,6 +52,7 @@
   overflow-y: hidden;
   flex-shrink: 0;
   scrollbar-width: thin;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
 .artifacts-pane .tab {

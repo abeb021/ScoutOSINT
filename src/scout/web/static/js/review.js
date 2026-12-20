@@ -1,4 +1,19 @@
-function renderReview() {
+import { decideFinding, loadReport, resolveApproval } from "./actions.js";
+import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+import { refreshCaseData, schedulePoll } from "./shell.js";
+
+function renderReview(options = {}) {
+  const signature = JSON.stringify([
+    state.approvals,
+    state.map?.nodes || [],
+    state.map?.edges || [],
+    state.identityCandidates || [],
+    state.bulkReviewRunning,
+  ]);
+  if (!options.force && isRenderUnchanged("review", signature)) {
+    updateBulkReviewBar();
+    return;
+  }
   if (state.reviewSelectionCaseId !== state.activeCaseId) {
     state.reviewSelectionCaseId = state.activeCaseId;
     state.reviewSelectedApprovals = [];
@@ -193,7 +208,7 @@ function updateBulkReviewBar() {
 function clearReviewSelection() {
   state.reviewSelectedApprovals = [];
   state.reviewSelectedFindings = [];
-  renderReview();
+  renderReview({ force: true });
 }
 
 function showBulkReviewResult(message, options = {}) {
@@ -400,3 +415,5 @@ function bindFindingButtons(container) {
     });
   });
 }
+
+export { renderReview, toggleReviewSelection, updateBulkReviewBar, clearReviewSelection, showBulkReviewResult, bulkResolveApprovals, bulkDecideFindings, initBulkReview, entityInfo, proposeIdentityCandidate, decideEdge, findingCard, bindFindingButtons };

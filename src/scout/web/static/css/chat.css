@@ -306,7 +306,7 @@
   max-width: 860px;
   margin: 0 auto;
   padding: 14px 2px 12px;
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 .chat-msg { display: flex; gap: 9px; max-width: 100%; min-width: 0; }
 .chat-msg.user { justify-content: flex-end; }

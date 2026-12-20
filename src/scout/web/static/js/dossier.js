@@ -1,3 +1,8 @@
+import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, icon, isRenderUnchanged, prefersReducedMotion, safeUrl, state } from "./core.js";
+import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
+import { selectEvidence } from "./evidence.js";
+import { switchTab } from "./shell.js";
+
 function dossierValueText(value) {
   if (value === null || value === undefined) return "";
   if (typeof value === "object") {
@@ -232,6 +237,14 @@ function renderDossier() {
   if (!container) return;
   const generated = document.getElementById("dossier-generated");
   const dossier = state.dossier;
+  const signature = JSON.stringify([
+    state.dossierLoading,
+    dossier,
+    state.activeCase?.title,
+    state.activeCase?.question,
+    state.activeCase?.selector,
+  ]);
+  if (isRenderUnchanged("dossier", signature)) return;
   if (!dossier || typeof dossier !== "object") {
     if (generated) generated.textContent = "";
     if (state.dossierLoading) {
@@ -706,3 +719,5 @@ function bindDossierEvents(container) {
     btn.addEventListener("click", () => switchTab(btn.dataset.dossierOpenTab));
   });
 }
+
+export { dossierValueText, dossierIdentifierList, dossierAttrEntries, dossierStatusClass, dossierFormatArgs, dossierInitials, dossierPhotoUrl, dossierHeroAvatarMarkup, dossierIdentityAvatarMarkup, dossierIdentityFields, dossierIdentityStatusPills, dossierIdentityEvidenceChips, dossierIdentityFieldRows, dossierEmptyMarkup, dossierSection, dossierFindingCard, renderDossier, bindDossierEvents };

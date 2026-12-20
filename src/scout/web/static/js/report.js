@@ -1,6 +1,11 @@
+import { esc, fmtTime, isRenderUnchanged, state } from "./core.js";
+import { selectEvidence } from "./evidence.js";
+import { switchTab } from "./shell.js";
+
 function renderReport() {
   const container = document.getElementById("report-body");
   const report = state.report;
+  if (isRenderUnchanged("report", report ? JSON.stringify(report) : "empty")) return;
   if (!report) {
     container.innerHTML = `<div class="empty-note" role="status">Loading report…</div>`;
     return;
@@ -94,3 +99,5 @@ function renderReport() {
     });
   });
 }
+
+export { renderReport };

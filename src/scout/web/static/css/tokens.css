@@ -125,13 +125,13 @@
 
   /* Motion system — compact Material-style durations and easing.
      Enters use decelerate curves; exits use accelerate curves. */
-  --motion-instant: 120ms;
-  --motion-fast: 160ms;
-  --motion-medium: 220ms;
-  --motion-slow: 280ms;
+  --motion-instant: 110ms;
+  --motion-fast: 150ms;
+  --motion-medium: 200ms;
+  --motion-slow: 240ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
-  --ease-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
 }
 
 * { box-sizing: border-box; }

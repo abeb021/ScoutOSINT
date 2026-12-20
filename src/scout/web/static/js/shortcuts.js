@@ -1,3 +1,8 @@
+import { resetToNewChat } from "./chat.js";
+import { isEditableTarget, state } from "./core.js";
+import { closeSearchOverlay, openSearchOverlay } from "./search.js";
+import { openModal } from "./shell.js";
+
 function openShortcutsHelp() {
   if (typeof openModal !== "function") return;
   openModal("KEYBOARD", "Keyboard shortcuts", `
@@ -49,3 +54,5 @@ function initKeyboardShortcuts() {
     }
   });
 }
+
+export { openShortcutsHelp, initKeyboardShortcuts };

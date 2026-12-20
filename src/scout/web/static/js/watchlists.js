@@ -1,3 +1,11 @@
+import { api, esc, fmtTime, state, syncRoute, toast } from "./core.js";
+import { inspectRun } from "./runs.js";
+import { closeModal, openModal, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
+import { stopLiveUpdates } from "./stream.js";
+
+let watchlistListRenderSignature = "";
+let watchlistDetailRenderSignature = "";
+
 // Local watchlists manager: list, create/edit, run checks, and review history.
 
 const WATCHLIST_STATUS_LABELS = {
@@ -188,6 +196,15 @@ function renderWatchlistList() {
   updateWatchlistsStatus();
   if (!container) return;
   container.setAttribute("aria-busy", state.watchlistsLoading ? "true" : "false");
+  const listSignature = JSON.stringify([
+    state.watchlists,
+    state.watchlistsLoading,
+    state.watchlistsError,
+    state.watchlistId,
+    state.watchlistBusy,
+  ]);
+  if (listSignature === watchlistListRenderSignature && container.firstElementChild) return;
+  watchlistListRenderSignature = listSignature;
   if (state.watchlistsLoading && !state.watchlists.length) {
     container.innerHTML = `<div class="empty-note" role="status">Loading watchlists…</div>`;
     return;
@@ -409,6 +426,18 @@ function renderWatchlistDetail() {
   updateWatchlistsTopbarTitle();
   container.setAttribute("aria-busy", state.watchlistDetailLoading ? "true" : "false");
   const id = state.watchlistId;
+  const detailSignature = JSON.stringify([
+    id,
+    state.watchlists,
+    state.watchlistsLoading,
+    state.watchlistChanges,
+    state.watchlistRuns,
+    state.watchlistDetailLoading,
+    state.watchlistDetailError,
+    state.watchlistBusy,
+  ]);
+  if (detailSignature === watchlistDetailRenderSignature && container.firstElementChild) return;
+  watchlistDetailRenderSignature = detailSignature;
   if (!id) {
     if (state.watchlistDetailError) {
       container.innerHTML = `
@@ -1131,3 +1160,5 @@ function initWatchlists() {
     refreshWatchlistsView().catch((error) => toast(error.message, true));
   });
 }
+
+export { WATCHLIST_STATUS_LABELS, updateWatchlistsNavState, updateWatchlistsTopbarTitle, WATCHLIST_CHANGE_GROUPS, watchlistStatusLabel, watchlistStatusPill, watchlistModeLabel, watchlistFormatInterval, watchlistShortValue, watchlistPlaybookOptions, watchlistProviderOptions, isWatchlistBusy, setWatchlistBusy, clearWatchlistPoll, setWatchlistNotice, updateWatchlistsStatus, clearWatchlistHistory, renderWatchlistList, watchlistFact, watchlistChangeEntryMarkup, watchlistChangeMarkup, watchlistRunMarkup, renderWatchlistDetail, loadWatchlists, loadWatchlistDetail, selectWatchlist, refreshWatchlistsView, openWatchlistsView, leaveWatchlistsView, scheduleWatchlistPoll, runWatchlistNow, toggleWatchlist, deleteWatchlist, openWatchlistCase, openWatchlistForm, initWatchlists };

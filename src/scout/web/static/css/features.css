@@ -19,6 +19,7 @@
 .search-panel {
   width: min(780px, 100%);
   max-height: calc(100vh - 12vh);
+  max-height: calc(100dvh - 12vh);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -573,8 +574,15 @@ kbd {
 .shortcut-note { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 
 @media (max-width: 760px) {
-  .search-overlay { padding: 10px 8px; }
-  .search-panel { max-height: calc(100vh - 20px); padding: 14px; }
+  .search-overlay {
+    padding: max(10px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  .search-panel {
+    max-height: calc(100vh - 20px);
+    max-height: calc(var(--app-height, 100vh) - 20px);
+    padding: 14px;
+  }
   .search-panel-head { align-items: flex-start; }
   .search-controls { align-items: stretch; }
   .search-input-wrap { flex-basis: 100%; }

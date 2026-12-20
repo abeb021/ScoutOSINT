@@ -643,20 +643,8 @@ def test_markdown_renderer_escapes_html_and_unsafe_links() -> None:
     if node is None:
         pytest.skip("node executable is unavailable")
     script = r"""
-const fs = require('fs');
-const vm = require('vm');
-const ctx = {
-  document: { querySelector: () => ({ content: 'test-token' }) },
-  window: { location: { origin: 'http://localhost', pathname: '/', search: '' } },
-  URL, URLSearchParams, console, Date, Math, JSON, Map, Set, Number,
-  String, Boolean, Object, Array, Error, RegExp, Intl,
-};
-vm.createContext(ctx);
-vm.runInContext(fs.readFileSync('src/scout/web/static/js/core.js', 'utf8') +
-  '\n;globalThis.esc=esc;globalThis.safeUrl=safeUrl;', ctx);
-vm.runInContext(fs.readFileSync('src/scout/web/static/js/markdown.js', 'utf8') +
-  '\n;globalThis.renderMarkdown=renderMarkdown;', ctx);
-const out = ctx.renderMarkdown(
+import { renderMarkdown } from './src/scout/web/static/js/markdown.js';
+const out = renderMarkdown(
   '<img src=x onerror=alert(1)> [click](javascript:alert(1)) ' +
   '[ok](https://example.com/a?b=1&c=2) **bold**'
 );
@@ -669,7 +657,7 @@ if (
 }
 """
     result = subprocess.run(
-        [node, "-e", script],
+        [node, "--input-type=module", "-e", script],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,

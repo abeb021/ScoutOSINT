@@ -5,8 +5,20 @@
 /* --------------------------------------------------------------------------
    Base typography, wrapping and scroll behavior
    -------------------------------------------------------------------------- */
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+body {
+  min-height: 100%;
+  overflow-x: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
 h1, h2, h3, h4, label, summary, th, td, dt, dd, p, li { overflow-wrap: break-word; }
-button, [role="button"], summary, .tab { touch-action: manipulation; }
+button, [role="button"], summary, .tab, a, input, select, textarea { touch-action: manipulation; }
 
 .stat-value,
 .data-table td,
@@ -51,7 +63,28 @@ button, [role="button"], summary, .tab { touch-action: manipulation; }
 .timeline,
 .edge-list,
 .map-timeline-list,
-.artifacts-body { overscroll-behavior: contain; }
+.artifacts-body,
+.chat-thread,
+.search-results,
+.identity-inspector,
+.link-chart-wrap,
+.watchlist-list,
+.watchlist-detail,
+.topbar-menu-pop,
+.modal,
+.watchlists-view,
+.data-table-wrap,
+.table-scroll,
+.kv-table-wrapper,
+.map-board {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.artifacts-pane .tabs { overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+.panel-head > *,
+.artifacts-head > *,
+.chat-composer-controls,
+.chat-composer-bar { min-width: 0; }
 
 .dossier-generated { white-space: normal; text-align: right; }
 
@@ -227,6 +260,7 @@ a:focus-visible {
 .topbar-current { max-width: 100%; }
 .topbar-menu-pop {
   max-height: calc(100vh - 60px);
+  max-height: calc(var(--app-height, 100vh) - 60px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -442,11 +476,22 @@ a:focus-visible {
 .modal-actions { justify-content: flex-end; }
 .modal-form { margin: 0; }
 
+.modal {
+  max-height: 90vh;
+  max-height: min(90vh, 90dvh);
+  max-height: calc(var(--app-height, 100vh) - 36px);
+}
+body .modal-overlay {
+  padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+    max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+}
 .toast {
   z-index: var(--z-toast);
   max-width: min(360px, calc(100vw - 32px));
   overflow-wrap: anywhere;
   pointer-events: auto;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
 }
 
 /* --------------------------------------------------------------------------
@@ -455,13 +500,21 @@ a:focus-visible {
 @media (max-width: 1100px) {
   body .app-shell,
   body .workspace,
-  body .sidebar { height: 100vh; height: 100dvh; }
+  body .sidebar {
+    height: 100vh;
+    height: 100dvh;
+    height: var(--app-height, 100vh);
+  }
   body .sidebar {
     visibility: hidden;
     transition:
       transform var(--motion-slow) var(--ease-decelerate),
       visibility 0s linear var(--motion-slow);
     will-change: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-top: calc(12px + env(safe-area-inset-top));
     padding-left: max(10px, env(safe-area-inset-left));
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
   }
@@ -470,6 +523,7 @@ a:focus-visible {
     transition:
       transform var(--motion-slow) var(--ease-decelerate),
       visibility 0s linear 0s;
+    box-shadow: 6px 0 20px var(--diagram-shadow-strong);
   }
   body .sidebar-close-btn { display: inline-flex; }
   body .sidebar-backdrop { cursor: pointer; }
@@ -478,24 +532,64 @@ a:focus-visible {
     min-height: calc(42px + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
   }
-  body .topbar-menu-pop { top: calc(46px + env(safe-area-inset-top)); }
-  body .main { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
-  body .artifacts-pane { max-height: 46vh; min-height: 0; }
-  body .session-workspace.artifacts-visible #chat-pane { min-height: 34vh; }
+  body .topbar-menu-pop {
+    top: calc(46px + env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+    width: min(240px, calc(100vw - 16px));
+    max-height: calc(100vh - 54px - env(safe-area-inset-top));
+    max-height: calc(var(--app-height, 100vh) - 54px - env(safe-area-inset-top));
+  }
+  body .main {
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+  body .modal-overlay,
+  body .search-overlay {
+    height: 100vh;
+    height: 100dvh;
+    height: var(--app-height, 100vh);
+  }
+  body .artifacts-pane { max-height: 46vh; max-height: 46dvh; min-height: 0; }
+  body .session-workspace.artifacts-visible #chat-pane { min-height: 32vh; }
   body .artifacts-pane .tabs { padding-bottom: 7px; }
+  body .artifacts-body { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+}
+@media (max-width: 1100px), (pointer: coarse) {
+  body .modal-overlay,
+  body .search-overlay,
+  body .app-shell.sidebar-open .sidebar-backdrop {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }
 
 @media (max-width: 640px) {
-  body .modal-overlay { padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  body .modal-overlay {
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
   .shortcut-table td { padding: 7px 4px; }
   .shortcut-table td:first-child { width: 92px; white-space: normal; }
-  .topbar-menu-pop { max-height: calc(100vh - 64px); }
+  .topbar-menu-pop {
+    max-height: calc(100vh - 64px);
+    max-height: calc(var(--app-height, 100vh) - 64px);
+  }
+  body .search-overlay {
+    padding: max(10px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  body .search-panel {
+    max-height: calc(100vh - 20px);
+    max-height: calc(var(--app-height, 100vh) - 20px);
+  }
   body .modal {
     --modal-pad: 14px;
     resize: none;
     width: 100%;
     max-height: calc(100vh - 20px);
     max-height: calc(100dvh - 20px);
+    max-height: calc(var(--app-height, 100vh) - 20px);
     border-radius: 12px;
   }
   body .modal-head { border-radius: 12px 12px 0 0; }
@@ -506,11 +600,20 @@ a:focus-visible {
   body .toast {
     top: calc(50px + env(safe-area-inset-top));
     bottom: auto;
-    left: 12px;
-    right: 12px;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
     max-width: none;
   }
-  body .chat-composer-wrap { padding-bottom: env(safe-area-inset-bottom); }
+  body .chat-composer-wrap { padding-bottom: 0; }
+  body .chat-pane { padding: 8px 8px 8px; }
+  body .chat-composer { border-radius: 14px; padding: 8px 8px 7px; }
+  body .chat-composer textarea { min-height: 52px; padding: 4px 4px 8px; line-height: 1.45; }
+  body .chat-composer-bar { gap: 6px; align-items: flex-end; }
+  body .chat-composer-controls { gap: 6px; max-width: 100%; }
+  body .mode-select { max-width: min(150px, 40vw); }
+  body .model-select { max-width: min(190px, 46vw); }
+  body .chat-new-composer { border-radius: 14px; }
+  body .chat-hero { padding-left: 2px; padding-right: 2px; }
   body .queued-remove-btn { min-height: 32px; padding: 4px 9px; }
   body .steer-row input,
   body .steer-row .btn { width: 100%; }
@@ -522,44 +625,68 @@ a:focus-visible {
    -------------------------------------------------------------------------- */
 @media (pointer: coarse) {
   .icon-btn { width: 44px; height: 44px; }
-  .sidebar-close-btn { width: 40px; height: 40px; }
+  .sidebar-close-btn { width: 44px; height: 44px; }
   .topbar { height: 46px; min-height: 46px; }
   body .topbar-menu-pop { top: calc(52px + env(safe-area-inset-top)); }
   .menu-item { min-height: 44px; }
   .case-item { min-height: 44px; }
-  .case-search-wrap input { min-height: 42px; }
+  .case-search-wrap input { min-height: 44px; }
   #new-case-btn { min-height: 44px; }
+  .btn,
+  .btn-sm { min-height: 44px; }
+  .btn-sm { padding-left: 11px; padding-right: 11px; }
   .chat-send-btn,
-  .chat-new-composer-foot .chat-send-btn { width: 40px; height: 40px; }
+  .chat-new-composer-foot .chat-send-btn { width: 44px; height: 44px; }
   .mode-select,
   .model-select,
   .composer-select,
-  .delivery-mode-btn { height: 40px; }
+  .delivery-mode-btn { height: 44px; }
   .delivery-menu-item { min-height: 44px; }
-  .btn-sm { min-height: 38px; padding-left: 11px; padding-right: 11px; }
   .artifacts-pane .tab,
   .artifact-more-menu .tab,
   .view-btn,
-  .artifact-more-btn { min-height: 40px; }
-  .chat-activity > summary { min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+  .artifact-more-btn { min-height: 44px; }
+  .chat-activity > summary { min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
   .queued-remove-btn { min-height: 32px; padding: 4px 9px; }
-  .provider-pill { min-height: 38px; padding: 6px 12px; }
+  .provider-pill { min-height: 44px; padding: 6px 12px; }
   .search-controls select,
-  .branch-policy-row select { min-height: 40px; }
+  .branch-policy-row select,
+  .identity-toolbar select { min-height: 44px; }
+  .search-input-wrap,
+  .identity-search-wrap { min-height: 44px; }
+  .search-input-wrap input,
+  .identity-search-wrap input { height: 42px; }
   .search-result,
   .watchlist-change-card summary,
   .evidence-compare-toggle,
+  .evidence-item,
   .identity-rel-item,
   .identity-endpoint-btn,
   .identity-mini-item { min-height: 44px; }
-  .chat-jump-latest { min-height: 40px; }
+  .chat-jump-latest { min-height: 44px; }
   .provider-advanced > summary,
   .composer-details > summary,
-  .dossier-details summary { min-height: 40px; display: flex; align-items: center; }
+  .dossier-details summary { min-height: 44px; display: flex; align-items: center; }
   .field select,
   .field input,
+  .field textarea,
   .mcp-grid select,
-  .mcp-grid input { min-height: 42px; }
+  .mcp-grid input,
+  .team-member select,
+  .steer-row input,
+  .item-card input,
+  .item-card select,
+  .item-card textarea { min-height: 44px; }
+  .chat-composer textarea { min-height: 52px; }
+}
+@media (pointer: coarse) and (hover: none) {
+  .sidebar-resizer,
+  .workspace-resizer { display: none !important; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea { font-size: 16px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

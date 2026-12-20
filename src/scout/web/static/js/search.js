@@ -1,3 +1,10 @@
+import { api, esc, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
+import { openDiagramNode } from "./diagram.js";
+import { selectEvidence } from "./evidence.js";
+import { nodeTitle } from "./map.js";
+import { inspectRun } from "./runs.js";
+import { ALL_ARTIFACT_TABS, selectCase, setModalBackgroundInert, switchTab, updateArtifactVisibility } from "./shell.js";
+
 const SEARCH_KIND_ORDER = ["case", "node", "edge", "evidence", "event", "report"];
 const SEARCH_KIND_LABELS = {
   case: "Cases",
@@ -553,3 +560,5 @@ function initGlobalSearch() {
     });
   }
 }
+
+export { SEARCH_KIND_ORDER, SEARCH_KIND_LABELS, searchDebounceTimer, highlightSearchText, searchResultFocusables, focusSearchResult, clearSearchQuery, searchActiveCaseId, updateSearchScopeSelect, openSearchOverlay, closeSearchOverlay, localSearchFallback, runGlobalSearch, searchResultGroups, renderSearchResults, navigateToSearchResult, initGlobalSearch };

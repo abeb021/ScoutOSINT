@@ -124,8 +124,8 @@
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
 }
 :root[data-theme="light"] .lc-node:hover .lc-card,
-:root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); filter: drop-shadow(0 6px 12px var(--diagram-shadow)); }
-:root[data-theme="light"] .lc-node.is-selected .lc-card { fill: var(--diagram-card-selected); filter: drop-shadow(0 6px 14px var(--diagram-shadow-strong)); }
+:root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); }
+:root[data-theme="light"] .lc-node.is-selected .lc-card { fill: var(--diagram-card-selected); }
 :root[data-theme="light"] .lc-node.is-connected .lc-card { fill: var(--diagram-card-connected); }
 :root[data-theme="light"] .lc-node.is-hover-neighbor .lc-card { fill: var(--diagram-card-neighbor); }
 :root[data-theme="light"] .lc-node.lc-status-excluded .lc-card { fill: var(--diagram-card-excluded); }

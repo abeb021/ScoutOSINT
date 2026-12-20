@@ -81,7 +81,6 @@
 
 .brand-mark {
   transition:
-    box-shadow var(--motion-medium) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard);
 }
@@ -103,9 +102,7 @@ textarea {
 .case-item {
   transition:
     background var(--motion-fast) var(--ease-standard),
-    color var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard),
-    transform var(--motion-instant) var(--ease-standard);
+    color var(--motion-fast) var(--ease-standard);
 }
 .case-item::before {
   transition:
@@ -113,8 +110,8 @@ textarea {
     border-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard);
 }
-.case-item:hover { transform: translateX(1px); }
-.case-item:active { transform: scale(0.99); }
+.case-item:hover { background: var(--surface-2); }
+.case-item:active { background: var(--surface-2); }
 .case-item.active {
   background: var(--surface-2);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -127,7 +124,7 @@ textarea {
 
 @media (min-width: 1101px) {
   .app-shell {
-    transition: grid-template-columns var(--motion-slow) var(--ease-decelerate);
+    transition: grid-template-columns var(--motion-medium) var(--ease-standard);
   }
   body.is-resizing .app-shell { transition: none; }
 
@@ -204,12 +201,10 @@ textarea {
     background var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard),
     transform var(--motion-instant) var(--ease-standard);
 }
 
-.icon-btn:hover { transform: translateY(-1px); }
-.icon-btn:active { transform: scale(0.93); }
+.icon-btn:active { transform: scale(0.95); }
 
 .topbar-menu > summary { transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), transform var(--motion-instant) var(--ease-standard); }
 .topbar-menu[open] > summary {
@@ -230,9 +225,8 @@ textarea {
 
 .menu-item:hover:not(:disabled) {
   background: var(--surface-2);
-  transform: translateX(1px);
 }
-.menu-item:active:not(:disabled) { transform: scale(0.985); }
+.menu-item:active:not(:disabled) { background: var(--surface-3); }
 .menu-item .icon { transition: color var(--motion-fast) var(--ease-standard); }
 .menu-item:hover:not(:disabled) .icon,
 .menu-item.is-open .icon { color: var(--accent); }
@@ -244,7 +238,7 @@ textarea {
 .tab:active,
 .view-btn:active,
 .provider-pill:active,
-.chip-link:active { transform: scale(0.97); }
+.chip-link:active { opacity: 0.82; }
 .view-btn.active {
   background: var(--surface-3);
   color: var(--text);
@@ -319,14 +313,10 @@ textarea {
 }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn-primary {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 4px 14px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset;
 }
 .btn-primary:hover:not(:disabled) {
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.16) inset,
-    0 6px 18px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset;
 }
 .chat-send-btn.is-stop { box-shadow: none; }
 .chat-send-btn.is-stop:hover:not(:disabled) {
@@ -337,11 +327,9 @@ textarea {
     background var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard),
     color var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard),
     transform var(--motion-instant) var(--ease-standard);
 }
-.chat-send-btn:hover:not(:disabled) { transform: translateY(-1px); }
-.chat-send-btn:active:not(:disabled) { transform: scale(0.92); }
+.chat-send-btn:active:not(:disabled) { transform: scale(0.94); }
 .chat-send-btn .icon { transition: transform var(--motion-fast) var(--ease-decelerate); }
 .chat-send-btn.is-stop:hover:not(:disabled) .icon { transform: scale(0.92); }
 
@@ -460,8 +448,7 @@ textarea {
   transition:
     border-color var(--motion-fast) var(--ease-standard),
     background var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard),
-    transform var(--motion-fast) var(--ease-standard);
+    box-shadow var(--motion-fast) var(--ease-standard);
 }
 .item-card:hover,
 .approval-card:hover,
@@ -486,16 +473,7 @@ textarea {
 .source-card:hover,
 .starter-card:hover,
 .preset-card:hover {
-  transform: translateY(-1px);
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-hover);
-}
-.evidence-item:active,
-.node-card:active,
-.diagram-relationship-card:active,
-.starter-card:active,
-.preset-card:active {
-  transform: scale(0.985);
 }
 .evidence-item.active {
   box-shadow: inset 2px 0 0 var(--accent);
@@ -529,7 +507,6 @@ textarea {
 .provider-pill:hover {
   border-color: var(--border-strong);
   color: var(--text);
-  transform: translateY(-1px);
 }
 .provider-pill.active,
 .provider-pill.is-active {
@@ -545,19 +522,15 @@ textarea {
     background var(--motion-fast) var(--ease-standard),
     box-shadow var(--motion-medium) var(--ease-standard);
 }
-.provider-connect-card {
-  animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;
-}
+.provider-connect-card { animation: none; }
 .provider-row {
   transition:
     border-color var(--motion-fast) var(--ease-standard),
-    background var(--motion-fast) var(--ease-standard),
-    transform var(--motion-fast) var(--ease-standard);
+    background var(--motion-fast) var(--ease-standard);
 }
 .provider-row:hover {
   border-color: var(--border-strong);
   background: var(--surface-3);
-  transform: translateY(-1px);
 }
 .provider-test-result:not(.hidden) {
   animation: scout-rise var(--motion-fast) var(--ease-decelerate) both;

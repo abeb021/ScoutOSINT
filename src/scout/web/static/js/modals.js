@@ -1,3 +1,6 @@
+import { TOKEN, api, esc, state, toast } from "./core.js";
+import { captureModalFocusToken, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
+
 async function openConfigModal() {
   const config = state.config;
   if (!config) {
@@ -581,3 +584,5 @@ function renderMCPModal() {
 }
 
 // ------------------------------------------------------------------ BYO AI providers
+
+export { openConfigModal, openMCPModal, setMcpFormError, mcpFormDefaults, fillMCPForm, mcpFormConfig, renderMCPModal };

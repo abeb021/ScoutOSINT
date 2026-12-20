@@ -1,3 +1,6 @@
+import { api, esc, prefersReducedMotion, state, toast } from "./core.js";
+import { captureModalFocusToken, hasActiveRun, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
+
 const PROVIDER_PRESETS = [
   {
     key: "openai",
@@ -1505,3 +1508,5 @@ async function testProviderForm() {
     button
   );
 }
+
+export { PROVIDER_PRESETS, DEFAULT_PROVIDER_PRESET_KEY, CUSTOM_MODEL_VALUE, filterProviderProfiles, sanitizeProviderDefaultId, providerPresetByKey, providerSelectedPreset, providerPresetModels, providerSlug, providerModelOptionsHtml, providerModelValue, _openCodeCatalog, loadOpenCodeCatalog, applyOpenCodeCatalogOptions, presetKeyForProfile, providerPayloadFromConfig, applyProvidersPayload, loadProviders, providerProfilesList, MODEL_SELECTION_STORAGE_KEY, humanizeProviderName, providerLabelFromBaseUrl, providerDisplayName, providerDisplayNameFromRun, providerLabelForRun, composerVisibleProfiles, providerModelFingerprint, providerRemoteModelEntry, providerModelsForProfile, composerModelOptions, loadProviderModels, invalidateProviderModelCache, selectedComposerModel, renderComposerModelSelectors, initComposerModelSelectors, followDefaultComposerModel, providerBuiltins, providerEditingProfile, providerFormDefaults, generateProviderProfileId, syncProviderFormState, fillProviderForm, providerFormConfig, validateProviderProfile, renderProviderTestResult, testProviderRequest, renderProviderStatusPills, renderProviderCard, renderProviderActiveSummary, providerPresetChipLabel, setProviderFormError, renderProvidersModal, openProvidersModal, refreshProvidersAfterChange, setDefaultProviderProfile, deleteProviderProfile, saveProviderProfile, testProviderForm };
