@@ -397,6 +397,28 @@ class ScoutClient:
             self._request("DELETE", f"/api/cases/{case_id}/entities/{entity_id}"),
         )
 
+    def compute_entity_avatar_hash(self, case_id: str, entity_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/entities/{entity_id}/avatar-hash",
+            ),
+        )
+
+    def classify_target(
+        self,
+        value: str,
+        override: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"value": value}
+        if override is not None:
+            params["override"] = override
+        return cast(
+            dict[str, Any],
+            self._request("GET", "/api/classify", params=params),
+        )
+
     def merge_entities(
         self,
         case_id: str,

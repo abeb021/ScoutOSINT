@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -45,9 +46,11 @@ from ..domain.research_map import (
     ResearchMap,
     ResearchNode,
     SameAsStatus,
+    safe_http_url,
 )
 from ..dossier import build_dossier
 from ..identity import IdentityMatcher, get_identity_matcher_from_env
+from ..identity_images import dhash_from_bytes
 from ..knowledge import (
     OsintSkill,
     format_skill_markdown,
@@ -96,6 +99,7 @@ from ..store.models import (
     WatchlistRunRecord,
 )
 from ..store.watchlist_store import WatchlistStore
+from ..target_classifier import classify_target as classify_target_value
 from ..team import TeamManager
 from ..tools.gateway import (
     MCPGateway,
@@ -127,6 +131,19 @@ def infer_playbook_name(selector: str, question: str = "") -> str:
     """Choose a playbook automatically when the caller does not specify one."""
     selector_text = selector.strip()
     combined = f"{selector_text} {question}".strip()
+    classification = None
+    if selector_text:
+        try:
+            classification = classify_target_value(selector_text)
+        except ValueError:
+            classification = None
+    if classification is not None and classification.type in {
+        "email",
+        "domain",
+        "url",
+        "ens",
+    }:
+        return "domain_infrastructure"
     if (
         _EMAIL_RE.search(combined)
         or _DOMAIN_RE.search(selector_text)
@@ -135,6 +152,8 @@ def infer_playbook_name(selector: str, question: str = "") -> str:
         or _DOMAIN_RE.search(question)
     ):
         return "domain_infrastructure"
+    if classification is not None and classification.type == "company":
+        return "company_registry"
     lowered = combined.lower()
     company_markers = (
         "company",
@@ -377,6 +396,96 @@ class ScoutService:
 
     def fetch_media(self, url: str) -> MediaResult:
         return self.media_proxy.fetch(url)
+
+    def compute_entity_avatar_hash(
+        self,
+        case_id: str,
+        entity_id: str,
+        *,
+        fetcher: Callable[[str], Any] | bytes | bytearray | None = None,
+        image_bytes: bytes | bytearray | None = None,
+        operator: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch an entity photo via the SSRF-safe media proxy, compute its
+        perceptual dHash, and persist ``attributes["avatar_dhash"]`` through
+        the normal entity update/NODE_UPDATED audit path.
+        """
+        store = self.manager.get_store(case_id)
+        research_map = store.get_map(case_id)
+        node = next((item for item in research_map.nodes if item.id == entity_id), None)
+        if node is None:
+            raise KeyError(f"entity not found: {entity_id}")
+        if not isinstance(node, EntityNode):
+            raise ValueError("only entity nodes can have an avatar hash")
+        photo_url = node.photo_url
+        if not photo_url:
+            raw_fallback = node.attributes.get("avatar_url") or node.attributes.get("photo_url")
+            if isinstance(raw_fallback, str) and raw_fallback.strip():
+                cleaned = safe_http_url(raw_fallback)
+                if cleaned is None:
+                    raise ValueError("entity avatar URL is invalid")
+                photo_url = cleaned
+        if not photo_url:
+            raise ValueError("entity has no photo_url/avatar_url to hash")
+
+        content: bytes
+        if image_bytes is not None:
+            if not isinstance(image_bytes, (bytes, bytearray)):
+                raise ValueError("image_bytes must be bytes")
+            content = bytes(image_bytes)
+        elif fetcher is None:
+            result = self.media_proxy.fetch(photo_url)
+            content = result.content
+        elif isinstance(fetcher, (bytes, bytearray)):
+            content = bytes(fetcher)
+        elif callable(fetcher):
+            try:
+                fetched = fetcher(photo_url)
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise ValueError(f"avatar fetch failed: {exc}") from exc
+            if isinstance(fetched, (bytes, bytearray)):
+                content = bytes(fetched)
+            elif isinstance(fetched, MediaResult):
+                content = fetched.content
+            else:
+                fetched_content = getattr(fetched, "content", None)
+                if isinstance(fetched_content, (bytes, bytearray)):
+                    content = bytes(fetched_content)
+                else:
+                    raise ValueError("avatar fetcher must return image bytes")
+        else:
+            raise ValueError("avatar fetcher must be bytes, a callable, or None")
+
+        digest = dhash_from_bytes(content)
+        attributes = dict(node.attributes)
+        attributes["avatar_dhash"] = digest
+        updated = self.update_entity(
+            case_id,
+            entity_id,
+            updates={"attributes": attributes},
+            operator=operator,
+        )
+        self.diagnostics.log(
+            "info",
+            "entity_avatar_hash_computed",
+            case_id=case_id,
+            entity_id=entity_id,
+            avatar_dhash=digest,
+        )
+        return {
+            "case_id": case_id,
+            "entity_id": entity_id,
+            "avatar_dhash": digest,
+            "node": updated["node"],
+            "updated_fields": updated["updated_fields"],
+            "map": updated["map"],
+        }
+
+    def classify_target(self, value: str, override: str | None = None) -> dict[str, Any]:
+        """Classify a selector/target deterministically (see target_classifier)."""
+        return classify_target_value(value, override=override).model_dump(mode="json")
 
     # ------------------------------------------------------------------- MCP UI
 
