@@ -152,6 +152,71 @@ def mcp_templates() -> list[MCPTemplate]:
             requires_env=[],
         ),
         MCPTemplate(
+            id="osint-tools",
+            name="Open-source OSINT ecosystem tools (Holehe, Sherlock, WHOIS, APIs)",
+            description=(
+                "Built-in OSINT ecosystem server: passive RDAP WHOIS, Shodan host "
+                "(SHODAN_API_KEY), VirusTotal v3 (VIRUSTOTAL_API_KEY), IP2Location.io "
+                "(IP2LOCATION_API_KEY), plus active optional CLI tools: Holehe email "
+                "check and Sherlock username search. Keys are env placeholders only; "
+                "startup needs none. Holehe/Sherlock are active/high-noise and require "
+                "approval in restricted mode plus local `holehe`/`sherlock-project` "
+                "binaries (or SCOUT_HOLEHE_BIN/SCOUT_SHERLOCK_BIN)."
+            ),
+            category="osint",
+            config=MCPServerConfig(
+                id="osint",
+                command=sys.executable,
+                args=["-m", "scout.osint_mcp.server"],
+                env={
+                    "SHODAN_API_KEY": "${SHODAN_API_KEY:-}",
+                    "VIRUSTOTAL_API_KEY": "${VIRUSTOTAL_API_KEY:-}",
+                    "IP2LOCATION_API_KEY": "${IP2LOCATION_API_KEY:-}",
+                    "SCOUT_HOLEHE_BIN": "${SCOUT_HOLEHE_BIN:-}",
+                    "SCOUT_SHERLOCK_BIN": "${SCOUT_SHERLOCK_BIN:-}",
+                },
+                sandbox=SandboxMode.DIRECT,
+                allow_network=True,
+                timeout_seconds=60,
+                tool_overrides={
+                    "holehe_check": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=3, per_seconds=300),
+                    ),
+                    "sherlock_search": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=3, per_seconds=300),
+                    ),
+                    "whois_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "shodan_host_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                        auth_requirements=["SHODAN_API_KEY"],
+                    ),
+                    "virustotal_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=4, per_seconds=60),
+                        auth_requirements=["VIRUSTOTAL_API_KEY"],
+                    ),
+                    "ip2location_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                        auth_requirements=["IP2LOCATION_API_KEY"],
+                    ),
+                },
+            ),
+            requires_env=["SHODAN_API_KEY", "VIRUSTOTAL_API_KEY", "IP2LOCATION_API_KEY"],
+        ),
+        MCPTemplate(
             id="passive-dns-whois",
             name="Passive DNS / WHOIS MCP (template)",
             description=(

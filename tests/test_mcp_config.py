@@ -57,6 +57,7 @@ def test_mcp_templates_and_server_test() -> None:
     assert ids == {
         "web-public-sources",
         "dns-auth-builtin",
+        "osint-tools",
         "passive-dns-whois",
         "public-search",
         "internal-data",
