@@ -1,27 +1,269 @@
 function renderEvidenceList() {
   const container = document.getElementById("evidence-list");
+  const knownIds = new Set(state.evidence.map((item) => item.id));
+  const previousCount = state.evidenceCompareIds.length;
+  state.evidenceCompareIds = state.evidenceCompareIds.filter((id) => knownIds.has(id));
+  if (state.evidenceCompareIds.length !== previousCount) {
+    Object.keys(state.evidenceCompareData || {}).forEach((id) => {
+      if (!knownIds.has(id)) delete state.evidenceCompareData[id];
+    });
+    if (state.evidenceCompareIds.length < 2) state.evidenceCompareOpen = false;
+  }
   if (!state.evidence.length) {
     container.innerHTML = `<div class="empty-note">No evidence retained yet. Start a run with a passive tool.</div>`;
+    updateEvidenceCompareBar();
+    renderEvidenceCompare();
     return;
   }
-  container.innerHTML = state.evidence.map((item) => `
-    <button class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}">
-      <div class="evidence-id">${esc(item.id)}</div>
-      <div class="evidence-url">${esc(item.source_url)}</div>
-      <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}… · ${item.size_bytes} bytes</div>
-    </button>
-  `).join("");
+  container.innerHTML = state.evidence.map((item) => {
+    const selectedForCompare = state.evidenceCompareIds.includes(item.id);
+    return `
+      <div class="evidence-row">
+        <button class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}">
+          <div class="evidence-id">${esc(item.id)}</div>
+          <div class="evidence-url">${esc(item.source_url)}</div>
+          <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}… · ${item.size_bytes} bytes</div>
+        </button>
+        <label class="evidence-compare-toggle ${selectedForCompare ? "is-selected" : ""}" title="Select for side-by-side comparison">
+          <input type="checkbox" data-evidence-compare="${esc(item.id)}" ${selectedForCompare ? "checked" : ""} aria-label="Select evidence ${esc(item.id)} for comparison">
+          <span>Compare</span>
+        </label>
+      </div>
+    `;
+  }).join("");
   container.querySelectorAll("[data-evidence-id]").forEach((btn) => {
     btn.addEventListener("click", () => selectEvidence(btn.dataset.evidenceId));
   });
+  container.querySelectorAll("[data-evidence-compare]").forEach((checkbox) => {
+    checkbox.addEventListener("change", () => {
+      toggleEvidenceCompareSelection(checkbox.dataset.evidenceCompare, checkbox.checked);
+    });
+  });
+  updateEvidenceCompareBar();
+  renderEvidenceCompare();
 }
 
-async function selectEvidence(evidenceId) {
+function updateEvidenceCompareBar() {
+  const count = state.evidenceCompareIds.length;
+  const status = document.getElementById("evidence-compare-status");
+  const openBtn = document.getElementById("evidence-compare-open-btn");
+  const clearBtn = document.getElementById("evidence-compare-clear-btn");
+  if (status) {
+    status.textContent = count
+      ? `${count} evidence item${count === 1 ? "" : "s"} selected${count < 2 ? " · select at least 2 to compare" : ""}`
+      : "Select two or more evidence items to compare side by side.";
+  }
+  if (openBtn) openBtn.disabled = count < 2;
+  if (clearBtn) clearBtn.disabled = count === 0;
+}
+
+function toggleEvidenceCompareSelection(evidenceId, selected) {
+  if (!evidenceId) return;
+  const existing = new Set(state.evidenceCompareIds);
+  if (selected) existing.add(evidenceId);
+  else {
+    existing.delete(evidenceId);
+    if (state.evidenceCompareData) delete state.evidenceCompareData[evidenceId];
+  }
+  state.evidenceCompareIds = state.evidence.filter((item) => existing.has(item.id)).map((item) => item.id);
+  if (state.evidenceCompareIds.length < 2) {
+    state.evidenceCompareOpen = false;
+    state.evidenceCompareLoading = false;
+    state.evidenceCompareError = "";
+  }
+  const list = document.getElementById("evidence-list");
+  if (list) {
+    const checkbox = list.querySelector(`[data-evidence-compare="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(evidenceId) : evidenceId}"]`);
+    const label = checkbox ? checkbox.closest(".evidence-compare-toggle") : null;
+    if (label) label.classList.toggle("is-selected", Boolean(selected) && state.evidenceCompareIds.includes(evidenceId));
+  }
+  updateEvidenceCompareBar();
+  if (state.evidenceCompareOpen && state.evidenceCompareIds.length >= 2) {
+    loadEvidenceComparison();
+  } else {
+    renderEvidenceCompare();
+  }
+}
+
+async function openEvidenceCompare() {
+  if (state.evidenceCompareIds.length < 2) {
+    toast("Select at least two evidence items to compare", true);
+    return;
+  }
+  state.evidenceCompareOpen = true;
+  await loadEvidenceComparison();
+}
+
+function clearEvidenceCompare() {
+  state.evidenceCompareIds = [];
+  state.evidenceCompareData = {};
+  state.evidenceCompareOpen = false;
+  state.evidenceCompareLoading = false;
+  state.evidenceCompareError = "";
+  renderEvidenceList();
+}
+
+async function loadEvidenceComparison() {
+  const caseId = state.activeCaseId;
+  const ids = [...state.evidenceCompareIds];
+  if (!caseId || ids.length < 2) return;
+  state.evidenceCompareOpen = true;
+  state.evidenceCompareLoading = true;
+  state.evidenceCompareError = "";
+  renderEvidenceCompare();
+  try {
+    const missing = ids.filter((id) => !state.evidenceCompareData[id]);
+    if (missing.length) {
+      const loaded = await Promise.all(missing.map(async (id) => {
+        try {
+          const detail = await api(`/api/cases/${caseId}/evidence/${id}`);
+          return [id, detail];
+        } catch (error) {
+          return [id, { __error: error.message || "Could not load evidence" }];
+        }
+      }));
+      if (state.activeCaseId !== caseId) return;
+      loaded.forEach(([id, detail]) => {
+        state.evidenceCompareData[id] = detail;
+      });
+    }
+    if (state.activeCaseId !== caseId) return;
+    const failed = ids.filter((id) => state.evidenceCompareData[id]?.__error);
+    state.evidenceCompareError = failed.length
+      ? `Some evidence details could not be loaded (${failed.join(", ")}).`
+      : "";
+    state.evidenceCompareLoading = false;
+    renderEvidenceCompare();
+  } catch (error) {
+    if (state.activeCaseId !== caseId) return;
+    state.evidenceCompareError = error.message || "Could not load evidence comparison";
+    state.evidenceCompareLoading = false;
+    renderEvidenceCompare();
+  }
+}
+
+const EVIDENCE_COMPARE_FIELDS = [
+  ["source_url", "Source URL"],
+  ["retrieved_at", "Retrieved"],
+  ["content_type", "Content type"],
+  ["sha256", "SHA-256"],
+  ["size_bytes", "Size"],
+  ["blob_exists", "Blob present"],
+  ["tool_call_id", "Tool call"],
+  ["parser_version", "Parser"],
+  ["run_id", "Run"],
+  ["branch_id", "Branch"],
+  ["retention_policy", "Retention"],
+  ["redactions", "Redactions"],
+];
+
+function evidenceCompareFieldValue(detail, key) {
+  if (!detail) return "";
+  const value = detail[key];
+  if (key === "retrieved_at") return fmtTime(value);
+  if (key === "size_bytes") return `${value ?? 0} bytes`;
+  if (key === "blob_exists") return value ? "yes" : "NO";
+  if (key === "redactions") return Array.isArray(value) ? (value.join(", ") || "—") : "—";
+  if (value === null || value === undefined || value === "") return "—";
+  return String(value);
+}
+
+function renderEvidenceCompare() {
+  const panel = document.getElementById("evidence-compare-panel");
+  if (!panel) return;
+  const ids = state.evidenceCompareIds;
+  if (!state.evidenceCompareOpen || ids.length < 2) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+  panel.classList.remove("hidden");
+  const details = ids.map((id) => ({ id, detail: state.evidenceCompareData[id] || null }));
+  const loadedDetails = details.map((item) => item.detail).filter((detail) => detail && !detail.__error);
+  const differing = new Set();
+  if (loadedDetails.length >= 2) {
+    EVIDENCE_COMPARE_FIELDS.forEach(([key]) => {
+      const values = new Set(loadedDetails.map((detail) => evidenceCompareFieldValue(detail, key)));
+      if (values.size > 1) differing.add(key);
+    });
+  }
+  const header = `
+    <div class="evidence-compare-head">
+      <div>
+        <div class="eyebrow accent">EVIDENCE COMPARISON</div>
+        <h3>Compare ${ids.length} evidence snapshots</h3>
+        <p class="muted small">Metadata differences are highlighted; raw snapshots scroll side by side.</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="evidence-compare-close-btn">Close comparison</button>
+    </div>
+  `;
+  const status = state.evidenceCompareLoading
+    ? `<div class="empty-note" role="status">Loading evidence details…</div>`
+    : state.evidenceCompareError
+      ? `<div class="empty-note" role="alert">${esc(state.evidenceCompareError)}</div>`
+      : "";
+  const columns = details.map(({ id, detail }) => {
+    if (!detail) {
+      return `
+        <div class="evidence-compare-col">
+          <h4>${esc(id)}</h4>
+          <div class="empty-note" role="status">Loading…</div>
+        </div>
+      `;
+    }
+    if (detail.__error) {
+      return `
+        <div class="evidence-compare-col">
+          <h4>${esc(id)}</h4>
+          <div class="empty-note" role="alert">${esc(detail.__error)}</div>
+        </div>
+      `;
+    }
+    const rows = EVIDENCE_COMPARE_FIELDS.map(([key, label]) => {
+      const value = evidenceCompareFieldValue(detail, key);
+      const cls = differing.has(key) ? " is-different" : "";
+      return `
+        <div class="evidence-compare-row${cls}">
+          <span class="lbl">${esc(label)}</span>
+          <span class="val${["sha256", "source_url", "run_id", "branch_id", "tool_call_id"].includes(key) ? " mono" : ""}">${esc(value)}</span>
+        </div>
+      `;
+    }).join("");
+    return `
+      <div class="evidence-compare-col" data-compare-evidence="${esc(id)}">
+        <h4>${esc(id)}</h4>
+        <div class="evidence-compare-rows">${rows}</div>
+        <h4>Raw snapshot ${detail.truncated ? "(truncated for display)" : ""}</h4>
+        <pre class="raw">${esc(detail.raw_text || "")}</pre>
+      </div>
+    `;
+  }).join("");
+  panel.innerHTML = `${header}${status}<div class="evidence-compare-grid">${columns}</div>`;
+  const closeBtn = document.getElementById("evidence-compare-close-btn");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => {
+      state.evidenceCompareOpen = false;
+      renderEvidenceCompare();
+    });
+  }
+}
+
+function initEvidenceCompare() {
+  const openBtn = document.getElementById("evidence-compare-open-btn");
+  if (openBtn) openBtn.addEventListener("click", openEvidenceCompare);
+  const clearBtn = document.getElementById("evidence-compare-clear-btn");
+  if (clearBtn) clearBtn.addEventListener("click", clearEvidenceCompare);
+  updateEvidenceCompareBar();
+}
+
+async function selectEvidence(evidenceId, options = {}) {
   state.selectedEvidenceId = evidenceId;
+  if (!options.skipRouteSync) syncRoute();
   renderEvidenceList();
   const detailBox = document.getElementById("evidence-detail");
   try {
     const detail = await api(`/api/cases/${state.activeCaseId}/evidence/${evidenceId}`);
+    if (state.activeCaseId && state.selectedEvidenceId !== evidenceId) return;
     state.selectedEvidenceDetail = detail;
     renderEvidenceDetail();
   } catch (error) {

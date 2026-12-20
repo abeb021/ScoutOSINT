@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
-from scout.api.app import create_app
+from scout.api.app import WEB_STATIC_DIR, create_app
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
 
@@ -205,3 +208,192 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         app_js = client.get("/static/js/app.js").text
         assert "handleComposerSend" in app_js
         assert "initComposerDeliveryMenu" in app_js
+
+
+def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        for deep_link in (
+            "/cases/case_example",
+            "/cases/case_example/artifacts/dossier",
+            "/cases/case_example/artifacts/map",
+            "/cases/case_example/evidence/ev_example",
+            "/cases/case_example/runs/run_example",
+            "/search?q=alice",
+        ):
+            response = client.get(deep_link)
+            assert response.status_code == 200, deep_link
+            assert response.headers["content-type"].startswith("text/html"), deep_link
+            assert 'name="scout-token" content="test-token"' in response.text
+            assert "Scout — Local OSINT Harness" in response.text
+            assert 'id="artifacts-pane" class="artifacts-pane hidden"' in response.text
+
+        missing_api = client.get("/api/definitely-not-a-route")
+        assert missing_api.status_code == 404
+        assert missing_api.headers["content-type"].startswith("application/json")
+        assert missing_api.json()["detail"] == "Not Found"
+
+        missing_static = client.get("/static/does-not-exist.js")
+        assert missing_static.status_code == 404
+        assert "Scout — Local OSINT Harness" not in missing_static.text
+
+        file_like = client.get("/favicon.ico")
+        assert file_like.status_code == 404
+        assert "Scout — Local OSINT Harness" not in file_like.text
+
+        index = client.get("/").text
+        for marker in (
+            'data-theme="dark"',
+            'id="theme-toggle-btn"',
+            'id="theme-toggle-label"',
+            'id="global-search-btn"',
+            'id="global-search-menu-btn"',
+            'id="search-overlay"',
+            'id="global-search-input"',
+            'id="global-search-results"',
+            'id="global-search-scope"',
+            'id="evidence-compare-bar"',
+            'id="evidence-compare-panel"',
+            'id="bulk-review-bar"',
+            'id="bulk-approve-approvals"',
+            'id="bulk-deny-approvals"',
+            'id="bulk-confirm-findings"',
+            'id="bulk-reject-findings"',
+            'id="branch-merge-panel"',
+            'id="shortcuts-btn"',
+            "/static/js/theme.js",
+            "/static/js/stream.js",
+            "/static/js/search.js",
+            "/static/js/shortcuts.js",
+        ):
+            assert marker in index, marker
+
+        styles = client.get("/static/styles.css").text
+        assert "css/theme.css" in styles
+        assert "css/features.css" in styles
+        theme_css = client.get("/static/css/theme.css").text
+        assert ':root[data-theme="light"]' in theme_css
+        assert "--bg:" in theme_css and "--accent:" in theme_css
+        assert ".lc-node:hover .lc-card" in theme_css
+        features_css = client.get("/static/css/features.css").text
+        assert ".search-overlay" in features_css
+        assert ".evidence-compare-grid" in features_css
+        assert ".bulk-review-bar" in features_css
+        assert ".branch-diff-columns" in features_css
+        assert ".timeline-filter-bar" in features_css
+
+        core_js = client.get("/static/js/core.js").text
+        for marker in (
+            "parseAppRoute",
+            "routeUrlForState",
+            "syncRoute",
+            "ROUTE_SEGMENT_PATTERN",
+            "themeColor",
+            "error.status",
+        ):
+            assert marker in core_js, marker
+        theme_js = client.get("/static/js/theme.js").text
+        assert 'THEME_STORAGE_KEY = "scout-theme"' in theme_js
+        assert "applyTheme" in theme_js and "toggleTheme" in theme_js
+        stream_js = client.get("/static/js/stream.js").text
+        for marker in (
+            "/events/stream?after_seq=",
+            "text/event-stream",
+            "X-Scout-Token",
+            "getReader",
+            "AbortController",
+            "stopLiveUpdates",
+            "ensureLiveStream",
+            "startPollTimer",
+            "heartbeat",
+        ):
+            assert marker in stream_js, marker
+        search_js = client.get("/static/js/search.js").text
+        for marker in (
+            "/api/search?",
+            "openSearchOverlay",
+            "closeSearchOverlay",
+            "navigateToSearchResult",
+            "localSearchFallback",
+            "runGlobalSearch",
+        ):
+            assert marker in search_js, marker
+        runs_js = client.get("/static/js/runs.js").text
+        for marker in (
+            "openBranchMergePanel",
+            "mergeBranchSelection",
+            "conflict_policy",
+            "node_ids",
+            "edge_ids",
+            "conflict_count",
+            "/diff/",
+            "mergeConflicts",
+        ):
+            assert marker in runs_js, marker
+        evidence_js = client.get("/static/js/evidence.js").text
+        for marker in (
+            "evidenceCompareIds",
+            "loadEvidenceComparison",
+            "renderEvidenceCompare",
+            "raw_text",
+            "is-different",
+        ):
+            assert marker in evidence_js, marker
+        review_js = client.get("/static/js/review.js").text
+        for marker in (
+            "bulkResolveApprovals",
+            "bulkDecideFindings",
+            "reviewSelectedApprovals",
+            "reviewSelectedFindings",
+            "window.confirm",
+        ):
+            assert marker in review_js, marker
+        map_js = client.get("/static/js/map.js").text
+        for marker in (
+            "timeline-search",
+            "timeline-type-filter",
+            "timeline-date-from",
+            "timeline-date-to",
+            "filterTimelineEntries",
+            "themeColor",
+        ):
+            assert marker in map_js, marker
+        diagram_js = client.get("/static/js/diagram.js").text
+        assert "themeColor" in diagram_js
+        app_js = client.get("/static/js/app.js").text
+        assert "popstate" in app_js
+        assert "applyAppRoute" in app_js
+        assert "parseAppRoute" in app_js
+
+        # Scan every served static asset (including imported CSS) for forbidden
+        # product-facing demo/fixture/synthetic wording.
+        css_queue = [asset for asset in re.findall(r'"(css/[^"]+)"', styles)]
+        css_texts: list[str] = [styles]
+        while css_queue:
+            css_path = css_queue.pop()
+            if not css_path.startswith("css/"):
+                continue
+            css_body = client.get(f"/static/{css_path}").text
+            css_texts.append(css_body)
+            css_queue.extend(re.findall(r'url\("(css/[^"]+)"\)', css_body))
+        js_assets = re.findall(r'src="(/static/js/[^"]+)"', index)
+        js_texts = [client.get(asset).text for asset in js_assets]
+        static_text = "\n".join([index, *css_texts, *js_texts]).lower()
+        for forbidden in ("@demo", "synthetic", "fixture", "demo"):
+            assert forbidden not in static_text, forbidden
+
+
+def test_static_js_files_pass_node_syntax_check() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable is unavailable")
+    js_dir = WEB_STATIC_DIR / "js"
+    files = sorted(js_dir.glob("*.js"))
+    assert files
+    for path in files:
+        result = subprocess.run(
+            [node, "--check", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, f"{path.name}: {result.stderr}"

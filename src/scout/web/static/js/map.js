@@ -62,7 +62,16 @@ function mapEntityType(node) {
 }
 
 function mapEntityColor(node) {
-  return MAP_ENTITY_COLORS[mapEntityType(node)] || MAP_ENTITY_COLORS.other;
+  const type = mapEntityType(node);
+  return themeColor(`--entity-${type}`, MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other);
+}
+
+function mapStatusColor(status, fallback = "") {
+  return themeColor(`--status-${status}`, fallback || MAP_STATUS_COLORS[status] || MAP_STATUS_COLORS.confirmed);
+}
+
+function mapNodeColor(kind) {
+  return themeColor(`--node-${kind}`, NODE_COLORS[kind] || "#8aa3a0");
 }
 
 function mapEntityLabel(node) {
@@ -144,7 +153,7 @@ function mapEntityBodyMarkup(shape, color, radius = 25) {
   return mapShapeGeometryMarkup(
     shape,
     radius,
-    `fill="#16171a" stroke="${stroke}" stroke-width="1.5"`,
+    `fill="${esc(themeColor("--surface", "#16171a"))}" stroke="${stroke}" stroke-width="1.5"`,
     "g-entity-body"
   );
 }
@@ -254,6 +263,7 @@ function renderMap() {
     });
   } else if (state.mapView === "timeline") {
     board.innerHTML = renderTimelineView(map);
+    bindTimelineFilters(board, map);
   } else if (state.mapView === "questions") {
     board.innerHTML = renderQuestionsView(map);
   } else if (state.mapView === "evidence") {
@@ -392,7 +402,7 @@ function renderGraphView(map) {
         const shape = mapMarkShape(type);
         const family = mapMarkFamily(type);
         const status = mapEntityStatus(node);
-        const statusColor = MAP_STATUS_COLORS[status] || color;
+        const statusColor = mapStatusColor(status, color);
         let ringAttrs = "";
         if (status === "candidate") ringAttrs = ' stroke-width="1.8" stroke-dasharray="4 3"';
         else if (status === "open") ringAttrs = ' stroke-width="1.8" pathLength="100" stroke-dasharray="0 8 84 8"';
@@ -401,7 +411,7 @@ function renderGraphView(map) {
         else ringAttrs = ' stroke-width="1.2" stroke-opacity="0.55"';
         const bodyMarkup = mapEntityBodyMarkup(shape, color, 25);
         const excludedMark = status === "excluded"
-          ? `<line class="g-entity-excluded" x1="-16" y1="16" x2="16" y2="-16" stroke="#f08989" stroke-width="1.4" stroke-opacity="0.75"></line>`
+          ? `<line class="g-entity-excluded" x1="-16" y1="16" x2="16" y2="-16" stroke="${esc(themeColor("--status-excluded", "#f08989"))}" stroke-width="1.4" stroke-opacity="0.75"></line>`
           : mapEntityRingMarkup(shape, statusColor, ringAttrs);
         const photo = mapEntityPhoto(node);
         const name = String(node.name || node.id);
@@ -422,7 +432,7 @@ function renderGraphView(map) {
       }
       const label = nodeTitle(node);
       const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
-      const color = NODE_COLORS[node.kind] || "#8aa3a0";
+      const color = mapNodeColor(node.kind);
       return `
         <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})">
           <title>${esc(label)}</title>
@@ -437,10 +447,10 @@ function renderGraphView(map) {
     map.nodes.filter((node) => node.kind === "entity").map((node) => mapEntityType(node))
   )];
   const entityLegend = presentEntityTypes.map((type) => `
-    <span class="legend-item">${mapShapeSvg(mapMarkShape(type), MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other, 11)}${esc(MAP_ENTITY_LABELS[type] || type)}</span>
+    <span class="legend-item">${mapShapeSvg(mapMarkShape(type), themeColor(`--entity-${type}`, MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other), 11)}${esc(MAP_ENTITY_LABELS[type] || type)}</span>
   `).join("");
   const legend = NODE_KINDS.map((kind) => `
-    <span class="legend-item"><span class="legend-dot" style="background:${NODE_COLORS[kind]}"></span>${esc(kind)}</span>
+    <span class="legend-item"><span class="legend-dot" style="background:${mapNodeColor(kind)}"></span>${esc(kind)}</span>
   `).join("");
   return `
     <div class="graph-wrap">
@@ -457,7 +467,7 @@ function renderGraphView(map) {
   `;
 }
 
-function renderTimelineView(map) {
+function mapTimelineEntries(map) {
   const entries = [];
   map.nodes.forEach((node) => {
     entries.push({
@@ -480,20 +490,127 @@ function renderTimelineView(map) {
     });
   });
   entries.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  if (!entries.length) return `<div class="empty-note">No map events to show in the timeline.</div>`;
-  return `
-    <div class="map-timeline-list">
-      ${entries.map((entry) => `
-        <div class="timeline-item">
-          <div class="timeline-seq">${entry.kind === "edge" ? "↔" : "●"}</div>
-          <div class="timeline-type">${esc(entry.type)}<br><span class="muted">${esc(entry.actor)}</span></div>
-          <div class="timeline-body"><span class="timeline-node-time">${esc(fmtTime(entry.at))}</span>
+  return entries;
+}
+
+function filterTimelineEntries(entries) {
+  const filters = state.mapTimelineFilters || {};
+  const query = String(filters.query || "").trim().toLowerCase();
+  const type = String(filters.type || "all");
+  const from = String(filters.from || "");
+  const to = String(filters.to || "");
+  return entries.filter((entry) => {
+    if (type !== "all" && entry.type !== type) return false;
+    if (query) {
+      const haystack = `${entry.type} ${entry.label} ${entry.id} ${entry.actor}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    const date = String(entry.at || "").slice(0, 10);
+    if (from && (!date || date < from)) return false;
+    if (to && (!date || date > to)) return false;
+    return true;
+  });
+}
+
+function renderTimelineEntries(entries) {
+  if (!entries.length) {
+    return `<div class="empty-note">No timeline entries match these filters.</div>`;
+  }
+  return entries.map((entry) => `
+    <div class="timeline-item">
+      <div class="timeline-seq">${entry.kind === "edge" ? "↔" : "●"}</div>
+      <div class="timeline-type">${esc(entry.type)}<br><span class="muted">${esc(entry.actor)}</span></div>
+      <div class="timeline-body"><span class="timeline-node-time">${esc(fmtTime(entry.at))}</span>
 ${esc(entry.label)}
 <span class="muted"> · ${esc(entry.id)}</span></div>
-        </div>
-      `).join("")}
     </div>
+  `).join("");
+}
+
+function renderTimelineView(map) {
+  const entries = mapTimelineEntries(map);
+  if (!entries.length) return `<div class="empty-note">No map events to show in the timeline.</div>`;
+  const filters = state.mapTimelineFilters || { query: "", type: "all", from: "", to: "" };
+  const types = [...new Set(entries.map((entry) => entry.type))].sort();
+  if (filters.type !== "all" && !types.includes(filters.type)) {
+    state.mapTimelineFilters = { ...filters, type: "all" };
+    filters.type = "all";
+  }
+  const typeOptions = [`<option value="all">All types</option>`]
+    .concat(types.map((type) => `<option value="${esc(type)}" ${filters.type === type ? "selected" : ""}>${esc(type)}</option>`))
+    .join("");
+  const filtered = filterTimelineEntries(entries);
+  return `
+    <div class="timeline-filter-bar" role="search" aria-label="Filter map timeline">
+      <div class="filter-field timeline-search-field">
+        <label for="timeline-search">Search timeline</label>
+        <input id="timeline-search" type="search" value="${esc(filters.query || "")}" placeholder="Label, ID, actor, type…" autocomplete="off">
+      </div>
+      <div class="filter-field">
+        <label for="timeline-type-filter">Type</label>
+        <select id="timeline-type-filter">${typeOptions}</select>
+      </div>
+      <div class="filter-field">
+        <label for="timeline-date-from">From date</label>
+        <input id="timeline-date-from" type="date" value="${esc(filters.from || "")}">
+      </div>
+      <div class="filter-field">
+        <label for="timeline-date-to">To date</label>
+        <input id="timeline-date-to" type="date" value="${esc(filters.to || "")}">
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="timeline-filter-clear-btn">Clear</button>
+    </div>
+    <div id="timeline-list" class="map-timeline-list">${renderTimelineEntries(filtered)}</div>
   `;
+}
+
+function bindTimelineFilters(board, map) {
+  const entries = mapTimelineEntries(map);
+  const list = () => document.getElementById("timeline-list");
+  const update = () => {
+    const target = list();
+    if (target) target.innerHTML = renderTimelineEntries(filterTimelineEntries(entries));
+  };
+  const search = document.getElementById("timeline-search");
+  if (search) {
+    search.addEventListener("input", () => {
+      state.mapTimelineFilters.query = search.value || "";
+      update();
+    });
+  }
+  const typeFilter = document.getElementById("timeline-type-filter");
+  if (typeFilter) {
+    typeFilter.addEventListener("change", () => {
+      state.mapTimelineFilters.type = typeFilter.value || "all";
+      update();
+    });
+  }
+  const fromInput = document.getElementById("timeline-date-from");
+  if (fromInput) {
+    fromInput.addEventListener("change", () => {
+      state.mapTimelineFilters.from = fromInput.value || "";
+      update();
+    });
+  }
+  const toInput = document.getElementById("timeline-date-to");
+  if (toInput) {
+    toInput.addEventListener("change", () => {
+      state.mapTimelineFilters.to = toInput.value || "";
+      update();
+    });
+  }
+  const clearBtn = document.getElementById("timeline-filter-clear-btn");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
+      if (search) search.value = "";
+      if (typeFilter) typeFilter.value = "all";
+      if (fromInput) fromInput.value = "";
+      if (toInput) toInput.value = "";
+      update();
+    });
+  }
+  void board;
 }
 
 function renderQuestionsView(map) {
@@ -514,7 +631,7 @@ function renderQuestionsView(map) {
       ${open.map((node) => `
         <div class="question-card">
           <div class="row wrap gap-sm" style="margin-bottom:6px">
-            <span class="pill" style="border-color:${NODE_COLORS[node.kind]};color:${NODE_COLORS[node.kind]}">${esc(node.kind)}</span>
+            <span class="pill" style="border-color:${mapNodeColor(node.kind)};color:${mapNodeColor(node.kind)}">${esc(node.kind)}</span>
             ${node.status ? `<span class="pill">${esc(node.status)}</span>` : ""}
           </div>
           <h4>${esc(nodeTitle(node))}</h4>

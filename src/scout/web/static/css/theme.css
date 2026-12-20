@@ -1,0 +1,134 @@
+/* Light theme overrides. Dark remains the default and preserves the graphite
+   workspace; every surface, border, text, accent, graph and control token is
+   contrast-checked for the light theme. */
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-3: #e5e9f0;
+  --ink: #15181d;
+  --text: #15181d;
+  --muted: #4f5865;
+  --faint: #667080;
+  --border: #d7dce3;
+  --border-strong: #96a0af;
+  --focus: #b45309;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(180, 83, 9, 0.12);
+  --accent-selection: rgba(180, 83, 9, 0.24);
+  --sidebar: #eef0f4;
+  --sidebar-2: #e3e7ee;
+  --sidebar-3: #d7dce6;
+  --sidebar-text: #15181d;
+  --sidebar-muted: #586273;
+  --sidebar-border: #cfd5de;
+  --green: #18794e;
+  --green-soft: rgba(24, 121, 78, 0.12);
+  --amber: #8a5200;
+  --amber-soft: rgba(138, 82, 0, 0.12);
+  --red: #b42318;
+  --red-soft: rgba(180, 35, 24, 0.12);
+  --blue: #1d5fb8;
+  --blue-soft: rgba(29, 95, 184, 0.12);
+  --purple: #6b46c1;
+  --purple-soft: rgba(107, 70, 193, 0.12);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.14);
+  --overlay: rgba(15, 23, 42, 0.42);
+  --backdrop: rgba(15, 23, 42, 0.38);
+  --grid-dot: rgba(15, 23, 42, 0.09);
+
+  --node-question: #1d4ed8;
+  --node-hypothesis: #6d28d9;
+  --node-lead: #92600a;
+  --node-entity: #0e7490;
+  --node-evidence: #c2410c;
+  --node-finding: #15803d;
+  --node-contradiction: #b91c1c;
+  --node-gap: #92600a;
+  --node-report: #475569;
+
+  --entity-person: #1d4ed8;
+  --entity-username: #6d28d9;
+  --entity-profile: #0e7490;
+  --entity-email: #b91c1c;
+  --entity-phone: #b91c1c;
+  --entity-organization: #15803d;
+  --entity-domain: #b45309;
+  --entity-url: #8a5a00;
+  --entity-ip: #475569;
+  --entity-photo: #be185d;
+  --entity-location: #8a6400;
+  --entity-other: #586273;
+
+  --status-confirmed: #15803d;
+  --status-probable: #1d4ed8;
+  --status-candidate: #92600a;
+  --status-open: #b45309;
+  --status-excluded: #b91c1c;
+  --status-unrated: #586273;
+
+  --diagram-bg: #ffffff;
+  --diagram-grid: #f0f2f5;
+  --diagram-card: #ffffff;
+  --diagram-card-hover: #f5f7fa;
+  --diagram-card-selected: #eef2f8;
+  --diagram-card-connected: #f3f6fb;
+  --diagram-card-neighbor: #f5f7fa;
+  --diagram-card-excluded: #f3f4f6;
+  --diagram-avatar-bg: #f0f2f5;
+  --diagram-edge: #96a0af;
+  --diagram-edge-label-bg: #ffffff;
+  --diagram-edge-label: #4f5865;
+  --diagram-divider: #d7dce3;
+}
+
+:root[data-theme="light"] body { background: var(--bg); color: var(--ink); }
+:root[data-theme="light"] .workspace {
+  background: var(--bg);
+}
+:root[data-theme="light"] .modal-overlay { background: var(--overlay); }
+:root[data-theme="light"] body .app-shell.sidebar-open .sidebar-backdrop {
+  background: var(--backdrop);
+}
+:root[data-theme="light"] .delivery-menu,
+:root[data-theme="light"] .topbar-menu-pop,
+:root[data-theme="light"] .artifact-more-menu,
+:root[data-theme="light"] .modal { box-shadow: var(--shadow-md); }
+
+/* Native controls and SVG-embedded select chevron */
+:root[data-theme="light"] .mode-select,
+:root[data-theme="light"] .model-select,
+:root[data-theme="light"] .composer-select {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%234f5865' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+:root[data-theme="light"] select option { background: var(--surface); color: var(--text); }
+:root[data-theme="light"] input,
+:root[data-theme="light"] textarea { background-color: var(--surface); }
+:root[data-theme="light"] input[type="checkbox"],
+:root[data-theme="light"] input[type="radio"] { accent-color: var(--accent); }
+
+/* Link chart canvas and card states */
+:root[data-theme="light"] .link-chart-wrap {
+  background-color: var(--diagram-grid);
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+}
+:root[data-theme="light"] .lc-node:hover .lc-card,
+:root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); filter: drop-shadow(0 6px 12px rgba(15, 23, 42, 0.14)); }
+:root[data-theme="light"] .lc-node.is-selected .lc-card { fill: var(--diagram-card-selected); filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.16)); }
+:root[data-theme="light"] .lc-node.is-connected .lc-card { fill: var(--diagram-card-connected); }
+:root[data-theme="light"] .lc-node.is-hover-neighbor .lc-card { fill: var(--diagram-card-neighbor); }
+:root[data-theme="light"] .lc-node.lc-status-excluded .lc-card { fill: var(--diagram-card-excluded); }
+:root[data-theme="light"] .identity-inspector-hero { background: var(--surface-2); }
+:root[data-theme="light"] .identity-inspector-hero img { background: var(--surface-2); }
+
+/* Native scrollbars and selection */
+:root[data-theme="light"] * { scrollbar-color: var(--border-strong) transparent; }
+:root[data-theme="light"] ::selection { background: var(--accent-selection); color: var(--text); }
+
+/* Focus rings use the darker light-theme accent for WCAG visibility. */
+:root[data-theme="light"] :focus-visible { outline-color: var(--focus); }

@@ -1,12 +1,25 @@
 function renderReview() {
+  if (state.reviewSelectionCaseId !== state.activeCaseId) {
+    state.reviewSelectionCaseId = state.activeCaseId;
+    state.reviewSelectedApprovals = [];
+    state.reviewSelectedFindings = [];
+  }
   const pending = state.approvals.filter((item) => item.status === "pending");
+  const pendingApprovalIds = new Set(pending.map((item) => item.id));
+  state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => pendingApprovalIds.has(id));
   const resolved = state.approvals.filter((item) => item.status !== "pending");
   const approvalsBox = document.getElementById("approval-list");
   if (!pending.length) {
     approvalsBox.innerHTML = `<div class="empty-note">No pending approvals. Restricted runs pause here for active/noisy tools.</div>`;
   } else {
-    approvalsBox.innerHTML = pending.map((item) => `
+    approvalsBox.innerHTML = pending.map((item) => {
+      const checked = state.reviewSelectedApprovals.includes(item.id);
+      return `
       <div class="item-card">
+        <div class="review-select-line">
+          <input type="checkbox" id="bulk-approval-select-${esc(item.id)}" data-review-approval-select="${esc(item.id)}" ${checked ? "checked" : ""} aria-label="Select approval ${esc(item.id)} for bulk decision">
+          <label for="bulk-approval-select-${esc(item.id)}">Select for bulk decision</label>
+        </div>
         <div class="item-card-title">${esc(item.tool_id)}</div>
         <div class="item-card-meta">approval ${esc(item.id)} · run ${esc(item.run_id)} · ${esc(fmtTime(item.created_at))}</div>
         <p class="muted small" style="margin-top:6px">${esc(item.rationale || "Analyst approval required")}</p>
@@ -17,9 +30,16 @@ function renderReview() {
           <button class="btn btn-danger btn-sm" data-deny="${esc(item.id)}">Deny</button>
         </div>
       </div>
-    `).join("");
+    `;
+    }).join("");
     approvalsBox.querySelectorAll("[data-approve]").forEach((btn) => btn.addEventListener("click", () => resolveApproval(btn.dataset.approve, true)));
     approvalsBox.querySelectorAll("[data-deny]").forEach((btn) => btn.addEventListener("click", () => resolveApproval(btn.dataset.deny, false)));
+    approvalsBox.querySelectorAll("[data-review-approval-select]").forEach((checkbox) => {
+      checkbox.addEventListener("change", () => {
+        const id = checkbox.dataset.reviewApprovalSelect;
+        toggleReviewSelection("approvals", id, checkbox.checked);
+      });
+    });
   }
   const historyBox = document.getElementById("approval-history");
   historyBox.innerHTML = resolved.length
@@ -37,12 +57,20 @@ function renderReview() {
 
   const findings = (state.map?.nodes || []).filter((node) => node.kind === "finding");
   const reviewFindings = findings.filter((node) => node.status !== "confirmed" && node.status !== "rejected");
+  const pendingFindingIds = new Set(reviewFindings.map((node) => node.id));
+  state.reviewSelectedFindings = state.reviewSelectedFindings.filter((id) => pendingFindingIds.has(id));
+  state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => pendingApprovalIds.has(id));
   const reviewBox = document.getElementById("review-findings");
   if (!reviewFindings.length) {
     reviewBox.innerHTML = `<div class="empty-note">No findings waiting for analyst review.</div>`;
   } else {
     reviewBox.innerHTML = reviewFindings.map((node) => findingCard(node, true)).join("");
     bindFindingButtons(reviewBox);
+    reviewBox.querySelectorAll("[data-review-finding-select]").forEach((checkbox) => {
+      checkbox.addEventListener("change", () => {
+        toggleReviewSelection("findings", checkbox.dataset.reviewFindingSelect, checkbox.checked);
+      });
+    });
   }
   const allBox = document.getElementById("all-findings");
   allBox.innerHTML = findings.length
@@ -121,6 +149,169 @@ function renderReview() {
       });
     });
   }
+  updateBulkReviewBar();
+}
+
+function toggleReviewSelection(group, id, selected) {
+  if (!id) return;
+  const key = group === "approvals" ? "reviewSelectedApprovals" : "reviewSelectedFindings";
+  const existing = new Set(state[key] || []);
+  if (selected) existing.add(id);
+  else existing.delete(id);
+  state[key] = [...existing];
+  updateBulkReviewBar();
+}
+
+function updateBulkReviewBar() {
+  const approvalCount = state.reviewSelectedApprovals.length;
+  const findingCount = state.reviewSelectedFindings.length;
+  const running = Boolean(state.bulkReviewRunning);
+  const status = document.getElementById("bulk-review-status");
+  if (status) {
+    const bits = [];
+    if (approvalCount) bits.push(`${approvalCount} approval${approvalCount === 1 ? "" : "s"}`);
+    if (findingCount) bits.push(`${findingCount} finding${findingCount === 1 ? "" : "s"}`);
+    status.textContent = bits.length
+      ? `Selected ${bits.join(" and ")} for bulk review.`
+      : "Select pending approvals or findings for bulk review.";
+  }
+  const setDisabled = (id, disabled) => {
+    const button = document.getElementById(id);
+    if (button) button.disabled = Boolean(disabled);
+  };
+  setDisabled("bulk-approve-approvals", running || approvalCount === 0);
+  setDisabled("bulk-deny-approvals", running || approvalCount === 0);
+  setDisabled("bulk-confirm-findings", running || findingCount === 0);
+  setDisabled("bulk-reject-findings", running || findingCount === 0);
+  setDisabled("bulk-clear-review", running || (approvalCount === 0 && findingCount === 0));
+}
+
+function clearReviewSelection() {
+  state.reviewSelectedApprovals = [];
+  state.reviewSelectedFindings = [];
+  renderReview();
+}
+
+function showBulkReviewResult(message, options = {}) {
+  const box = document.getElementById("bulk-review-result");
+  if (!box) return;
+  const details = Array.isArray(options.details) ? options.details : [];
+  box.classList.remove("hidden");
+  box.classList.toggle("is-error", Boolean(options.error));
+  box.setAttribute("role", options.error ? "alert" : "status");
+  box.innerHTML = `
+    <div>${esc(message)}</div>
+    ${details.length ? `<ul>${details.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>` : ""}
+  `;
+}
+
+async function bulkResolveApprovals(approved) {
+  if (state.bulkReviewRunning || !state.activeCaseId) return;
+  const caseId = state.activeCaseId;
+  const pendingIds = new Set(state.approvals.filter((item) => item.status === "pending").map((item) => item.id));
+  const ids = state.reviewSelectedApprovals.filter((id) => pendingIds.has(id));
+  if (!ids.length) {
+    toast("Select at least one pending approval", true);
+    return;
+  }
+  const label = approved ? "Approve" : "Deny";
+  const ok = window.confirm(`${label} ${ids.length} pending approval${ids.length === 1 ? "" : "s"}? Each decision is recorded individually in the audit log.`);
+  if (!ok) return;
+  state.bulkReviewRunning = true;
+  updateBulkReviewBar();
+  const succeeded = [];
+  const failed = [];
+  const note = approved ? "Bulk analyst approval" : "Bulk analyst denial";
+  for (const id of ids) {
+    try {
+      await api(`/api/cases/${caseId}/approvals/${id}`, {
+        method: "POST",
+        body: { approved, note },
+      });
+      succeeded.push(id);
+    } catch (error) {
+      failed.push({ id, error: error.message || "request failed" });
+    }
+  }
+  state.bulkReviewRunning = false;
+  const succeededSet = new Set(succeeded);
+  state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => !succeededSet.has(id));
+  const past = approved ? "Approved" : "Denied";
+  const details = [
+    ...succeeded.map((id) => `${id}: ${approved ? "approved" : "denied"}`),
+    ...failed.map((item) => `${item.id}: ${item.error}`),
+  ];
+  const summary = `${past} ${succeeded.length} of ${ids.length} pending approval${ids.length === 1 ? "" : "s"}.${failed.length ? ` ${failed.length} failed.` : ""}`;
+  showBulkReviewResult(summary, { error: failed.length > 0 && succeeded.length === 0, details });
+  toast(summary, failed.length > 0);
+  try {
+    await refreshCaseData(false);
+    schedulePoll();
+  } catch (_) {
+    // refreshCaseData reports its own errors
+  }
+}
+
+async function bulkDecideFindings(decision) {
+  if (state.bulkReviewRunning || !state.activeCaseId) return;
+  const caseId = state.activeCaseId;
+  const pendingIds = new Set((state.map?.nodes || [])
+    .filter((node) => node.kind === "finding" && node.status !== "confirmed" && node.status !== "rejected")
+    .map((node) => node.id));
+  const ids = state.reviewSelectedFindings.filter((id) => pendingIds.has(id));
+  if (!ids.length) {
+    toast("Select at least one finding needing review", true);
+    return;
+  }
+  const verb = decision === "confirm" ? "Confirm" : "Reject";
+  const ok = window.confirm(`${verb} ${ids.length} finding${ids.length === 1 ? "" : "s"}? Each decision is recorded individually in the audit log.`);
+  if (!ok) return;
+  state.bulkReviewRunning = true;
+  updateBulkReviewBar();
+  const succeeded = [];
+  const failed = [];
+  const note = decision === "confirm" ? "Bulk analyst confirmation" : "Bulk analyst rejection";
+  for (const id of ids) {
+    try {
+      await api(`/api/cases/${caseId}/decisions`, {
+        method: "POST",
+        body: { finding_id: id, decision, note },
+      });
+      succeeded.push(id);
+    } catch (error) {
+      failed.push({ id, error: error.message || "request failed" });
+    }
+  }
+  state.bulkReviewRunning = false;
+  const succeededSet = new Set(succeeded);
+  state.reviewSelectedFindings = state.reviewSelectedFindings.filter((id) => !succeededSet.has(id));
+  const past = decision === "confirm" ? "Confirmed" : "Rejected";
+  const details = [
+    ...succeeded.map((id) => `${id}: ${decision === "confirm" ? "confirmed" : "rejected"}`),
+    ...failed.map((item) => `${item.id}: ${item.error}`),
+  ];
+  const summary = `${past} ${succeeded.length} of ${ids.length} finding${ids.length === 1 ? "" : "s"}.${failed.length ? ` ${failed.length} failed.` : ""}`;
+  showBulkReviewResult(summary, { error: failed.length > 0 && succeeded.length === 0, details });
+  toast(summary, failed.length > 0);
+  try {
+    await refreshCaseData(false);
+    if (state.activeTab === "report") await loadReport(true);
+  } catch (_) {
+    // refreshCaseData reports its own errors
+  }
+}
+
+function initBulkReview() {
+  const bind = (id, handler) => {
+    const button = document.getElementById(id);
+    if (button) button.addEventListener("click", handler);
+  };
+  bind("bulk-approve-approvals", () => bulkResolveApprovals(true));
+  bind("bulk-deny-approvals", () => bulkResolveApprovals(false));
+  bind("bulk-confirm-findings", () => bulkDecideFindings("confirm"));
+  bind("bulk-reject-findings", () => bulkDecideFindings("reject"));
+  bind("bulk-clear-review", clearReviewSelection);
+  updateBulkReviewBar();
 }
 
 function entityInfo(entityId) {
@@ -170,6 +361,10 @@ async function decideEdge(edgeId, decision, note) {
 function findingCard(node, withActions) {
   const statusClass = node.status === "confirmed" ? "pass" : (node.status === "rejected" ? "fail" : "status-awaiting_approval");
   const actions = withActions ? `
+    <div class="review-select-line">
+      <input type="checkbox" id="bulk-finding-select-${esc(node.id)}" data-review-finding-select="${esc(node.id)}" ${state.reviewSelectedFindings.includes(node.id) ? "checked" : ""} aria-label="Select finding ${esc(node.id)} for bulk decision">
+      <label for="bulk-finding-select-${esc(node.id)}">Select for bulk decision</label>
+    </div>
     <input id="review-note-${esc(node.id)}" placeholder="Analyst note…" aria-label="Analyst note for finding ${esc(node.id)}">
     <div class="item-card-actions">
       <button class="btn btn-green btn-sm" data-decide="confirm" data-finding="${esc(node.id)}">Confirm</button>

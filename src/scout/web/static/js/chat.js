@@ -1085,8 +1085,9 @@ function autoResizeTextarea(textarea) {
   }
 }
 
-function resetToNewChat() {
-  if (state.pollTimer) {
+function resetToNewChat(options = {}) {
+  if (typeof stopLiveUpdates === "function") stopLiveUpdates();
+  else if (state.pollTimer) {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
@@ -1100,14 +1101,34 @@ function resetToNewChat() {
   state.dossier = null;
   state.diagram = null;
   state.identityCandidates = [];
+  state.selectedEvidenceId = null;
+  state.selectedEvidenceDetail = null;
+  state.selectedRunId = null;
+  state.replay = null;
+  state.evidenceCompareIds = [];
+  state.evidenceCompareData = {};
+  state.evidenceCompareOpen = false;
+  state.evidenceCompareLoading = false;
+  state.evidenceCompareError = "";
+  state.reviewSelectedApprovals = [];
+  state.reviewSelectedFindings = [];
+  state.reviewSelectionCaseId = null;
+  state.branchDiff = null;
   state.chatEvents = [];
   state.chatSignature = "";
   state._chatSeenKeys = null;
   state._chatSeenCaseId = null;
   state.activeTab = "dossier";
+  state.forcedArtifactsTab = null;
+  state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
   resetArtifactVisibility();
   updateArtifactVisibility();
   closeModal();
+  const bulkResultBox = document.getElementById("bulk-review-result");
+  if (bulkResultBox) {
+    bulkResultBox.classList.add("hidden");
+    bulkResultBox.innerHTML = "";
+  }
   const statusPill = document.getElementById("active-run-status");
   if (statusPill) statusPill.className = "run-status-pill hidden";
   renderCaseList();
@@ -1129,8 +1150,9 @@ function resetToNewChat() {
   const jumpBtn = document.getElementById("chat-jump-latest");
   if (jumpBtn) jumpBtn.classList.add("hidden");
   updateComposerState();
+  if (!options.skipRouteSync) syncRoute();
   const newInput = document.getElementById("chat-new-input");
-  if (newInput) newInput.focus();
+  if (newInput && options.focusNew !== false) newInput.focus();
 }
 
 async function sendNewChat() {
@@ -1187,7 +1209,8 @@ async function stopActiveRun() {
       method: "POST",
     });
     toast("Agent stopped");
-    if (state.pollTimer) {
+    if (typeof stopLiveUpdates === "function") stopLiveUpdates();
+    else if (state.pollTimer) {
       clearInterval(state.pollTimer);
       state.pollTimer = null;
     }

@@ -181,8 +181,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 pass
         return response
 
-    @app.get("/", response_class=HTMLResponse)
-    def index(request: Request) -> HTMLResponse:
+    def render_index(request: Request) -> HTMLResponse:
         index_path = WEB_STATIC_DIR / "index.html"
         if not index_path.exists():
             return HTMLResponse(
@@ -193,6 +192,10 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             "__SCOUT_TOKEN__", html.escape(token, quote=True)
         )
         return HTMLResponse(content)
+
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request) -> HTMLResponse:
+        return render_index(request)
 
     if WEB_STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=WEB_STATIC_DIR), name="static")
@@ -1277,6 +1280,18 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         if result is None:
             return {"available": False}
         return {"available": True, **result}
+
+    @app.get("/{full_path:path}", response_class=HTMLResponse, include_in_schema=False)
+    def spa_fallback(full_path: str, request: Request) -> Response:
+        clean = full_path.strip("/")
+        if clean == "api" or clean.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if clean == "static" or clean.startswith("static/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        last_segment = clean.rsplit("/", 1)[-1] if clean else ""
+        if "." in last_segment:
+            raise HTTPException(status_code=404, detail="Not Found")
+        return render_index(request)
 
     app.state.token = svc.token
     return app
