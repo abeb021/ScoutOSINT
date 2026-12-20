@@ -127,7 +127,13 @@ def test_openai_compatible_opencode_go_headers_and_stable_session_header() -> No
         api_key="oc_sk_test",
         client=client,
     )
-    first = provider.complete([{"role": "user", "content": "{}"}], metadata={"case_id": "case_abc"})
+    assert provider.capabilities.structured_outputs is False
+    assert provider.capabilities.json_schema is False
+    first = provider.complete(
+        [{"role": "user", "content": "{}"}],
+        metadata={"case_id": "case_abc"},
+        response_schema={"type": "object"},
+    )
     second = provider.complete(
         [{"role": "user", "content": "{}"}], metadata={"case_id": "case_abc"}
     )
@@ -146,3 +152,4 @@ def test_openai_compatible_opencode_go_headers_and_stable_session_header() -> No
     assert captured[2]["headers"]["x-opencode-session"] == "ses_case_other"
     assert captured[3]["headers"]["x-opencode-session"] == "ses_scout_default"
     assert captured[0]["body"]["model"] == "deepseek-v4.1-flash"
+    assert captured[0]["body"]["response_format"] == {"type": "json_object"}

@@ -48,11 +48,17 @@ class OpenAICompatibleProvider(LLMProvider):
         self.output_cost_per_million = output_cost_per_million
         self.json_mode = json_mode
         self._client = client
+        # OpenCode Go's DeepSeek gateway currently returns malformed tool-call
+        # JSON when sent OpenAI's ``json_schema`` response_format, while plain
+        # ``json_object`` works correctly. Keep structured output disabled for
+        # that gateway and rely on Scout's local schema validation instead.
+        self._opencode_gateway = "opencode.ai/inference/" in self.base_url.lower()
+        json_schema_supported = json_mode and not self._opencode_gateway
         self.capabilities = ProviderCapabilities(
             tool_calling=False,
-            json_schema=json_mode,
+            json_schema=json_schema_supported,
             native_tool_calling=False,
-            structured_outputs=json_mode,
+            structured_outputs=json_schema_supported,
             streaming=False,
             usage_reporting=True,
             context_limit=None,
@@ -122,7 +128,7 @@ class OpenAICompatibleProvider(LLMProvider):
         }
         response_formats: list[dict[str, Any] | None] = []
         if self.json_mode:
-            if response_schema is not None:
+            if response_schema is not None and not self._opencode_gateway:
                 response_formats.append(
                     {
                         "type": "json_schema",

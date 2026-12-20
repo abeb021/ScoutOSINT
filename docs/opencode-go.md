@@ -65,6 +65,7 @@ curl -X POST "https://opencode.ai/inference/go/openai/v1/chat/completions" \
 - **Stable `x-opencode-session` header** is added automatically by the OpenAI-compatible adapter when the base URL is under `opencode.ai/inference/`. Scout derives it from the **case ID**, so all follow-up runs in one chat session reuse one routing/cache session instead of creating OpenCode sessions.
 - **User-Agent** is set to `ScoutOSINT/0.2 (+local-research-harness)` on provider requests.
 - **Model discovery** special-cases the Go endpoint: `/inference/go/v1/models` instead of appending `/models` to `/openai/v1`.
+- **JSON response format workaround:** OpenCode Go's DeepSeek V4.1 Flash gateway returned corrupted tool-call JSON when sent OpenAI's `json_schema` response format. For OpenCode Go endpoints Scout uses `response_format: {"type":"json_object"}` and relies on its local planner action schema validation/repair loop; other OpenAI-compatible providers keep `json_schema` support.
 - **Legacy OpenCode CLI bridge** is hidden from the provider menu. It remains in backend code only for existing test/legacy profiles, but it should not be used for new provider setup because each invocation creates an OpenCode CLI session.
 
 ## Setup in Scout
