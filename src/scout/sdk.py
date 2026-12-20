@@ -237,10 +237,41 @@ class ScoutClient:
             self._request("DELETE", f"/api/team/members/{member_id}"),
         )
 
+    # ------------------------------------------------------------------ search
+
+    def search(
+        self,
+        query: str,
+        *,
+        case_id: str | None = None,
+        limit: int = 30,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"q": query, "limit": limit, "offset": offset}
+        if case_id is not None:
+            params["case_id"] = case_id
+        return cast(dict[str, Any], self._request("GET", "/api/search", params=params))
+
     # ------------------------------------------------------------------- cases
 
-    def list_cases(self) -> list[dict[str, Any]]:
-        return cast(list[dict[str, Any]], self._request("GET", "/api/cases"))
+    def list_cases(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor is not None:
+            params["cursor"] = cursor
+        return self._request("GET", "/api/cases", params=params or None)
+
+    def list_cases_page(self, *, limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self.list_cases(limit=limit, cursor=cursor),
+        )
 
     def create_case(
         self,
@@ -428,10 +459,34 @@ class ScoutClient:
             self._request("GET", f"/api/cases/{case_id}/diagnostics"),
         )
 
-    def list_evidence(self, case_id: str) -> list[dict[str, Any]]:
+    def list_evidence(
+        self,
+        case_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor is not None:
+            params["cursor"] = cursor
+        return self._request(
+            "GET",
+            f"/api/cases/{case_id}/evidence",
+            params=params or None,
+        )
+
+    def list_evidence_page(
+        self,
+        case_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
         return cast(
-            list[dict[str, Any]],
-            self._request("GET", f"/api/cases/{case_id}/evidence"),
+            dict[str, Any],
+            self.list_evidence(case_id, limit=limit, cursor=cursor),
         )
 
     def get_evidence(self, case_id: str, evidence_id: str) -> dict[str, Any]:
@@ -544,10 +599,34 @@ class ScoutClient:
 
     # -------------------------------------------------------------------- runs
 
-    def list_runs(self, case_id: str) -> list[dict[str, Any]]:
+    def list_runs(
+        self,
+        case_id: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor is not None:
+            params["cursor"] = cursor
+        return self._request(
+            "GET",
+            f"/api/cases/{case_id}/runs",
+            params=params or None,
+        )
+
+    def list_runs_page(
+        self,
+        case_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
         return cast(
-            list[dict[str, Any]],
-            self._request("GET", f"/api/cases/{case_id}/runs"),
+            dict[str, Any],
+            self.list_runs(case_id, limit=limit, cursor=cursor),
         )
 
     def get_run(self, case_id: str, run_id: str) -> dict[str, Any]:
@@ -609,16 +688,37 @@ class ScoutClient:
             return self.wait_for_run(case_id, str(run["id"]), timeout=timeout)
         return run
 
+    def list_case_events(
+        self,
+        case_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {"after_seq": after_seq}
+        if limit is not None:
+            params["limit"] = limit
+        return self._request(
+            "GET",
+            f"/api/cases/{case_id}/events",
+            params=params,
+        )
+
     def list_run_events(
-        self, case_id: str, run_id: str, *, after_seq: int = 0
-    ) -> list[dict[str, Any]]:
-        return cast(
-            list[dict[str, Any]],
-            self._request(
-                "GET",
-                f"/api/cases/{case_id}/runs/{run_id}/events",
-                params={"after_seq": after_seq},
-            ),
+        self,
+        case_id: str,
+        run_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {"after_seq": after_seq}
+        if limit is not None:
+            params["limit"] = limit
+        return self._request(
+            "GET",
+            f"/api/cases/{case_id}/runs/{run_id}/events",
+            params=params,
         )
 
     def pause_run(self, case_id: str, run_id: str) -> dict[str, Any]:
@@ -661,13 +761,70 @@ class ScoutClient:
             self._request("GET", f"/api/cases/{case_id}/runs/{run_a}/diff/{run_b}"),
         )
 
+    def merge_run(
+        self,
+        case_id: str,
+        run_id: str,
+        *,
+        node_ids: list[str] | None = None,
+        edge_ids: list[str] | None = None,
+        conflict_policy: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if node_ids is not None:
+            body["node_ids"] = node_ids
+        if edge_ids is not None:
+            body["edge_ids"] = edge_ids
+        if conflict_policy is not None:
+            body["conflict_policy"] = conflict_policy
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/cases/{case_id}/runs/{run_id}/merge",
+                json_body=body or None,
+            ),
+        )
+
     # --------------------------------------------------------------- approvals
 
-    def list_approvals(self, case_id: str, *, status: str | None = None) -> list[dict[str, Any]]:
-        params = {"status": status} if status is not None else None
+    def list_approvals(
+        self,
+        case_id: str,
+        *,
+        status: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if status is not None:
+            params["status"] = status
+        if limit is not None:
+            params["limit"] = limit
+        if cursor is not None:
+            params["cursor"] = cursor
+        return self._request(
+            "GET",
+            f"/api/cases/{case_id}/approvals",
+            params=params or None,
+        )
+
+    def list_approvals_page(
+        self,
+        case_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
         return cast(
-            list[dict[str, Any]],
-            self._request("GET", f"/api/cases/{case_id}/approvals", params=params),
+            dict[str, Any],
+            self.list_approvals(
+                case_id,
+                status=status,
+                limit=limit,
+                cursor=cursor,
+            ),
         )
 
     def resolve_approval(
