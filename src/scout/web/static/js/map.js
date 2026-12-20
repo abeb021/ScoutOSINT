@@ -110,6 +110,54 @@ function mapShapeSvg(shape, color, size = 11) {
   return `<svg class="identity-legend-shape" width="${size}" height="${size}" viewBox="0 0 12 12" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
 
+function mapShapeGeometryMarkup(shape, radius, attrs = "", className = "") {
+  const cls = className ? ` class="${esc(className)}"` : "";
+  const extra = attrs ? ` ${attrs}` : "";
+  const value = Math.max(1, Number(radius) || 24);
+  if (shape === "square") {
+    const side = value * 1.84;
+    return `<rect${cls} x="${(-side / 2).toFixed(1)}" y="${(-side / 2).toFixed(1)}" width="${side.toFixed(1)}" height="${side.toFixed(1)}" rx="3"${extra}></rect>`;
+  }
+  if (shape === "diamond") {
+    const tip = value * 1.12;
+    return `<path${cls} d="M 0 ${(-tip).toFixed(1)} L ${tip.toFixed(1)} 0 L 0 ${tip.toFixed(1)} L ${(-tip).toFixed(1)} 0 Z"${extra}></path>`;
+  }
+  if (shape === "triangle") {
+    return `<path${cls} d="M 0 ${(-value * 1.08).toFixed(1)} L ${(value * 1.04).toFixed(1)} ${(value * 0.88).toFixed(1)} L ${(-value * 1.04).toFixed(1)} ${(value * 0.88).toFixed(1)} Z"${extra}></path>`;
+  }
+  if (shape === "hollow") {
+    return `<circle${cls} r="${value.toFixed(1)}"${extra}></circle>`;
+  }
+  return `<circle${cls} r="${value.toFixed(1)}"${extra}></circle>`;
+}
+
+function mapEntityBodyMarkup(shape, color, radius = 25) {
+  const stroke = esc(color);
+  if (shape === "hollow") {
+    return mapShapeGeometryMarkup(
+      shape,
+      radius,
+      `fill="none" stroke="${stroke}" stroke-width="1.6" stroke-dasharray="4 3"`,
+      "g-entity-body"
+    );
+  }
+  return mapShapeGeometryMarkup(
+    shape,
+    radius,
+    `fill="#16171a" stroke="${stroke}" stroke-width="1.5"`,
+    "g-entity-body"
+  );
+}
+
+function mapEntityRingMarkup(shape, statusColor, ringAttrs) {
+  return mapShapeGeometryMarkup(
+    shape,
+    29,
+    `fill="none" stroke="${esc(statusColor)}"${ringAttrs}`,
+    "g-entity-ring"
+  );
+}
+
 function mapEntityStatus(node) {
   const status = String(node?.status || "").toLowerCase();
   return ["confirmed", "probable", "candidate", "open", "excluded"].includes(status) ? status : "";
@@ -159,18 +207,14 @@ function mapAvatarMarkup(node, extraClass = "") {
   return `
     <div class="identity-avatar ${esc(extraClass)}" aria-hidden="true">
       <span class="identity-avatar-initials">${esc(mapInitials(name))}</span>
-      ${photo ? `<img data-map-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      ${photo ? `<img data-map-photo data-photo-url="${esc(photo)}" alt="" loading="lazy" hidden>` : ""}
     </div>
   `;
 }
 
 function bindMapPhotoFallbacks(root) {
   if (!root) return;
-  root.querySelectorAll("img[data-map-photo], image[data-map-avatar]").forEach((image) => {
-    if (image.dataset.fallbackBound === "1") return;
-    image.dataset.fallbackBound = "1";
-    image.addEventListener("error", () => image.remove());
-  });
+  hydrateProxiedPhotos(root);
 }
 
 function nodeMeta(node) {
@@ -321,7 +365,8 @@ function renderGraphView(map) {
   });
   const clipDefs = map.nodes.map((node, index) => {
     if (node.kind !== "entity" || !mapEntityPhoto(node)) return "";
-    return `<clipPath id="map-avatar-clip-${index}"><circle cx="0" cy="0" r="24"></circle></clipPath>`;
+    const shape = mapMarkShape(mapEntityType(node));
+    return `<clipPath id="map-avatar-clip-${index}">${mapShapeGeometryMarkup(shape, 24, 'fill="#ffffff"')}</clipPath>`;
   }).join("");
   const edgeSvg = map.edges
     .filter((edge) => positions[edge.source_id] && positions[edge.target_id])
@@ -343,6 +388,9 @@ function renderGraphView(map) {
       const position = positions[node.id];
       if (node.kind === "entity") {
         const color = mapEntityColor(node);
+        const type = mapEntityType(node);
+        const shape = mapMarkShape(type);
+        const family = mapMarkFamily(type);
         const status = mapEntityStatus(node);
         const statusColor = MAP_STATUS_COLORS[status] || color;
         let ringAttrs = "";
@@ -351,20 +399,21 @@ function renderGraphView(map) {
         else if (status === "probable") ringAttrs = ' stroke-width="1.4"';
         else if (status === "confirmed") ringAttrs = ' stroke-width="2"';
         else ringAttrs = ' stroke-width="1.2" stroke-opacity="0.55"';
+        const bodyMarkup = mapEntityBodyMarkup(shape, color, 25);
         const excludedMark = status === "excluded"
           ? `<line class="g-entity-excluded" x1="-16" y1="16" x2="16" y2="-16" stroke="#f08989" stroke-width="1.4" stroke-opacity="0.75"></line>`
-          : `<circle class="g-entity-ring" r="29" fill="none" stroke="${statusColor}"${ringAttrs}></circle>`;
+          : mapEntityRingMarkup(shape, statusColor, ringAttrs);
         const photo = mapEntityPhoto(node);
         const name = String(node.name || node.id);
         const short = name.length > 22 ? `${name.slice(0, 21)}…` : name;
         const initials = mapInitials(name);
         const statusAttr = status ? ` data-status="${esc(status)}"` : "";
         return `
-          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(mapEntityType(node))}"${statusAttr} transform="translate(${position.x} ${position.y})">
-            <title>${esc(nodeTitle(node))}${status ? ` · ${esc(status)}` : ""}</title>
-            <circle class="g-entity-body" r="25" fill="#16171a" stroke="${color}" stroke-width="1.5"></circle>
+          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})">
+            <title>${esc(nodeTitle(node))} · ${esc(family.label)}${status ? ` · ${esc(status)}` : ""}</title>
+            ${bodyMarkup}
             <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
-            ${photo ? `<image class="g-entity-photo" data-map-avatar="1" x="-24" y="-24" width="48" height="48" href="${esc(photo)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})" referrerpolicy="no-referrer"></image>` : ""}
+            ${photo ? `<image class="g-entity-photo" data-map-avatar="1" data-photo-url="${esc(photo)}" x="-24" y="-24" width="48" height="48" opacity="0" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})"></image>` : ""}
             ${excludedMark}
             <text class="g-entity-name" y="48" text-anchor="middle">${esc(short)}</text>
             <text class="g-entity-kind" y="62" text-anchor="middle" fill="${color}">${esc(mapEntityLabel(node))}</text>
@@ -388,7 +437,7 @@ function renderGraphView(map) {
     map.nodes.filter((node) => node.kind === "entity").map((node) => mapEntityType(node))
   )];
   const entityLegend = presentEntityTypes.map((type) => `
-    <span class="legend-item"><span class="legend-dot" style="background:${MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other}"></span>${esc(MAP_ENTITY_LABELS[type] || type)}</span>
+    <span class="legend-item">${mapShapeSvg(mapMarkShape(type), MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other, 11)}${esc(MAP_ENTITY_LABELS[type] || type)}</span>
   `).join("");
   const legend = NODE_KINDS.map((kind) => `
     <span class="legend-item"><span class="legend-dot" style="background:${NODE_COLORS[kind]}"></span>${esc(kind)}</span>
@@ -542,7 +591,7 @@ function openMapEntityModal(node) {
         </div>
       </div>
     </div>
-    ${modalPhoto ? `<div class="identity-inspector-hero ${modalPortrait ? "is-portrait" : ""}"><img data-map-photo src="${esc(modalPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>` : ""}
+    ${modalPhoto ? `<div class="identity-inspector-hero ${modalPortrait ? "is-portrait" : ""}"><img data-map-photo data-photo-url="${esc(modalPhoto)}" alt="" loading="lazy" hidden></div>` : ""}
     ${fieldRows.length ? `<div class="identity-facts">${fieldRows.join("")}</div>` : `<div class="empty-note">No typed identity fields yet.</div>`}
     ${identifiers.length ? `
       <div class="identity-inspector-section">
@@ -580,6 +629,9 @@ function openMapEntityModal(node) {
       ` : `<div class="empty-note">No relationships recorded for this identity.</div>`}
     </div>
     <div class="identity-inspector-actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-map-edit-entity="${esc(node.id)}">Edit</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-map-merge-entity="${esc(node.id)}">Merge duplicate</button>
+      <button type="button" class="btn btn-danger btn-sm" data-map-delete-entity="${esc(node.id)}">Delete</button>
       <button type="button" class="btn btn-ghost btn-sm" data-map-open-chart="${esc(node.id)}">Open in link chart</button>
       <button type="button" class="btn btn-ghost btn-sm" data-map-open-dossier>Open dossier</button>
     </div>
@@ -604,6 +656,33 @@ function openMapEntityModal(node) {
     btn.addEventListener("click", () => {
       closeModal();
       switchTab("dossier");
+    });
+  });
+  modalContent.querySelectorAll("[data-map-edit-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const entityId = btn.dataset.mapEditEntity;
+      if (typeof openEditEntityModal === "function") {
+        closeModal();
+        openEditEntityModal(entityId);
+      }
+    });
+  });
+  modalContent.querySelectorAll("[data-map-merge-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const entityId = btn.dataset.mapMergeEntity;
+      if (typeof openMergeEntityModal === "function") {
+        closeModal();
+        openMergeEntityModal(entityId);
+      }
+    });
+  });
+  modalContent.querySelectorAll("[data-map-delete-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const entityId = btn.dataset.mapDeleteEntity;
+      if (typeof openDeleteEntityModal === "function") {
+        closeModal();
+        openDeleteEntityModal(entityId);
+      }
     });
   });
 }

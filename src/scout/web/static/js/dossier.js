@@ -74,7 +74,7 @@ function dossierHeroAvatarMarkup(name, item) {
   return `
     <div class="dossier-avatar ${photo ? "has-photo" : ""}" aria-hidden="true">
       <span>${esc(dossierInitials(name))}</span>
-      ${photo ? `<img data-identity-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      ${photo ? `<img data-identity-photo data-photo-url="${esc(photo)}" alt="" loading="lazy" hidden>` : ""}
     </div>
   `;
 }
@@ -84,7 +84,7 @@ function dossierIdentityAvatarMarkup(name, item, extraClass = "") {
   return `
     <div class="identity-avatar ${esc(extraClass)}" aria-hidden="true">
       <span class="identity-avatar-initials">${esc(dossierInitials(name))}</span>
-      ${photo ? `<img data-identity-photo src="${esc(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      ${photo ? `<img data-identity-photo data-photo-url="${esc(photo)}" alt="" loading="lazy" hidden>` : ""}
     </div>
   `;
 }
@@ -433,6 +433,13 @@ function renderDossier() {
               </div>
             ` : ""}
             ${entity?.notes ? `<p class="muted small entity-notes">${esc(entity.notes)}</p>` : ""}
+            ${entity?.id ? `
+              <div class="entity-card-actions row wrap gap-sm">
+                <button type="button" class="btn btn-ghost btn-sm" data-dossier-edit-entity="${esc(entity.id)}">Edit</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-dossier-merge-entity="${esc(entity.id)}">Merge duplicate</button>
+                <button type="button" class="btn btn-danger btn-sm" data-dossier-delete-entity="${esc(entity.id)}">Delete</button>
+              </div>
+            ` : ""}
             <div class="entity-meta mono muted small">
               ${entity?.created_by ? `by ${esc(entity.created_by)} · ` : ""}${esc(fmtTime(entity?.created_at))}
             </div>
@@ -651,10 +658,21 @@ function renderDossier() {
 }
 
 function bindDossierEvents(container) {
-  container.querySelectorAll("img[data-identity-photo]").forEach((image) => {
-    if (image.dataset.fallbackBound === "1") return;
-    image.dataset.fallbackBound = "1";
-    image.addEventListener("error", () => image.remove());
+  hydrateProxiedPhotos(container);
+  container.querySelectorAll("[data-dossier-edit-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof openEditEntityModal === "function") openEditEntityModal(btn.dataset.dossierEditEntity);
+    });
+  });
+  container.querySelectorAll("[data-dossier-merge-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof openMergeEntityModal === "function") openMergeEntityModal(btn.dataset.dossierMergeEntity);
+    });
+  });
+  container.querySelectorAll("[data-dossier-delete-entity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof openDeleteEntityModal === "function") openDeleteEntityModal(btn.dataset.dossierDeleteEntity);
+    });
   });
   container.querySelectorAll("[data-open-evidence]").forEach((link) => {
     link.addEventListener("click", (event) => {

@@ -88,9 +88,21 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             ".lc-hatch",
             ".lc-brackets",
             ".identity-inspector-hero",
+            ".entity-card-actions",
+            ".identity-avatar img[hidden]",
         ):
             assert css_marker in identity_css
 
+        core_js = client.get("/static/js/core.js").text
+        for marker in (
+            "PROXIED_MEDIA_CACHE",
+            "/api/media?url=",
+            "loadProxiedMediaUrl",
+            "URL.createObjectURL",
+            "hydrateProxiedPhotos",
+            "X-Scout-Token",
+        ):
+            assert marker in core_js
         diagram_js = client.get("/static/js/diagram.js").text
         for marker in (
             "DIAGRAM_ENTITY_TYPES",
@@ -106,6 +118,14 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             "applyDiagramFilters",
             "applyDiagramZoom",
             "bindIdentityPhotoFallbacks",
+            "hydrateProxiedPhotos",
+            "data-photo-url",
+            "openEditEntityModal",
+            "openDeleteEntityModal",
+            "openMergeEntityModal",
+            "data-inspector-edit-entity",
+            "data-inspector-merge-entity",
+            "data-inspector-delete-entity",
             "diagram-download-markdown-btn",
             "diagram-force-btn",
         ):
@@ -118,6 +138,15 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             "g-node-entity",
             "MAP_MARK_FAMILIES",
             "mapShapeSvg",
+            "mapShapeGeometryMarkup",
+            "mapEntityBodyMarkup",
+            "mapEntityRingMarkup",
+            "data-mark-shape",
+            "data-mark-family",
+            "data-photo-url",
+            "data-map-edit-entity",
+            "data-map-merge-entity",
+            "data-map-delete-entity",
         ):
             assert marker in map_js
         dossier_js = client.get("/static/js/dossier.js").text
@@ -126,6 +155,11 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             "dossierPhotoUrl",
             "dossierIdentityStatusPills",
             "relationshipsBody",
+            "data-photo-url",
+            "hydrateProxiedPhotos",
+            "data-dossier-edit-entity",
+            "data-dossier-merge-entity",
+            "data-dossier-delete-entity",
         ):
             assert marker in dossier_js
 

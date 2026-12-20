@@ -34,6 +34,8 @@ from .models import (
     DecisionRequest,
     EdgeDecisionRequest,
     EntityCreateRequest,
+    EntityMergeRequest,
+    EntityUpdateRequest,
     ForkRunRequest,
     IdentityProposeRequest,
     MCPTestRequest,
@@ -172,6 +174,22 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "service": "scout-local-api", "version": "0.1.0"}
+
+    @app.get("/api/media", dependencies=[Depends(require_token)])
+    def get_media(request: Request, url: str) -> Response:
+        result = current_service(request).fetch_media(url)
+        return Response(
+            content=result.content,
+            media_type=result.content_type,
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "Content-Disposition": "inline",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "X-Content-Type-Options": "nosniff",
+                "ETag": f'"{result.sha256}"',
+                "X-Scout-Media-Cache": "hit" if result.from_cache else "miss",
+            },
+        )
 
     @app.get("/api/config", dependencies=[Depends(require_token)])
     def get_config(request: Request) -> dict[str, Any]:
@@ -504,6 +522,49 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             status=body.status,
             confidence=body.confidence,
             evidence_ids=list(body.evidence_ids),
+            operator=actor.id,
+        )
+
+    @app.post("/api/cases/{case_id}/entities/merge")
+    def merge_entities(
+        case_id: str,
+        body: EntityMergeRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).merge_entities(
+            case_id,
+            target_id=body.target_id,
+            source_ids=list(body.source_ids),
+            source_id=body.source_id,
+            operator=actor.id,
+        )
+
+    @app.patch("/api/cases/{case_id}/entities/{entity_id}")
+    def update_entity(
+        case_id: str,
+        entity_id: str,
+        body: EntityUpdateRequest,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).update_entity(
+            case_id,
+            entity_id,
+            updates=body.model_dump(exclude_unset=True),
+            operator=actor.id,
+        )
+
+    @app.delete("/api/cases/{case_id}/entities/{entity_id}")
+    def delete_entity(
+        case_id: str,
+        entity_id: str,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).delete_entity(
+            case_id,
+            entity_id,
             operator=actor.id,
         )
 

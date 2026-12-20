@@ -206,6 +206,14 @@
   stroke: var(--accent) !important;
   stroke-width: 2;
 }
+.graph-svg .g-node-entity .g-entity-body {
+  transition: stroke 0.14s ease, stroke-width 0.14s ease;
+}
+.graph-svg .g-node-entity:hover .g-entity-body {
+  stroke: var(--accent) !important;
+  stroke-width: 2;
+}
+.graph-svg .g-entity-ring { pointer-events: none; }
 .graph-svg .g-node text {
   fill: var(--text);
   font-family: var(--sans);

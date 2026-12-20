@@ -333,12 +333,41 @@ class CaseStore:
                     raise ValueError(f"event {event.id} missing node payload")
                 node = _NODE_ADAPTER.validate_python(raw_node)
                 nodes[node.id] = node
-            elif event.type in {EventType.EDGE_ADDED, EventType.EDGE_UPDATED}:
+            elif event.type is EventType.NODE_REMOVED:
+                raw_node_id = event.payload.get("node_id")
+                raw_node = event.payload.get("node")
+                if not isinstance(raw_node_id, str) and isinstance(raw_node, dict):
+                    candidate_id = raw_node.get("id")
+                    if isinstance(candidate_id, str):
+                        raw_node_id = candidate_id
+                if not isinstance(raw_node_id, str) or not raw_node_id:
+                    raise ValueError(f"event {event.id} missing node_id payload")
+                nodes.pop(raw_node_id, None)
+                # Defensive projection guard: a removed node must never leave
+                # dangling incident edges even if an older bundle omitted the
+                # explicit edge_removed audit events.
+                for edge_id in [
+                    edge_id
+                    for edge_id, edge in edges.items()
+                    if edge.source_id == raw_node_id or edge.target_id == raw_node_id
+                ]:
+                    edges.pop(edge_id, None)
+            elif event.type is EventType.EDGE_ADDED or event.type is EventType.EDGE_UPDATED:
                 raw_edge = event.payload.get("edge")
                 if not isinstance(raw_edge, dict):
                     raise ValueError(f"event {event.id} missing edge payload")
                 edge = _EDGE_ADAPTER.validate_python(raw_edge)
                 edges[edge.id] = edge
+            elif event.type is EventType.EDGE_REMOVED:
+                raw_edge_id = event.payload.get("edge_id")
+                raw_edge = event.payload.get("edge")
+                if not isinstance(raw_edge_id, str) and isinstance(raw_edge, dict):
+                    candidate_edge_id = raw_edge.get("id")
+                    if isinstance(candidate_edge_id, str):
+                        raw_edge_id = candidate_edge_id
+                if not isinstance(raw_edge_id, str) or not raw_edge_id:
+                    raise ValueError(f"event {event.id} missing edge_id payload")
+                edges.pop(raw_edge_id, None)
         return ResearchMap(case_id=case_id, nodes=list(nodes.values()), edges=list(edges.values()))
 
     # ---------------------------------------------------------------- evidence
