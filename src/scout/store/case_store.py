@@ -769,42 +769,42 @@ class StoreManager:
         authorization: str,
         retention_ttl_days: int | None = None,
     ) -> CaseRecord:
-        case_id = new_id("case")
-        case = CaseRecord(
-            id=case_id,
-            title=title,
-            question=question,
-            selector=selector,
-            scope=scope,
-            authorization=authorization,
-            retention_ttl_days=retention_ttl_days,
-        )
-        case_dir = self.case_dir(case_id)
-        case_dir.mkdir(parents=True, exist_ok=False)
-        store = CaseStore(case_dir)
-        store.save_case(case)
-        store.append_event(
-            EventType.CASE_CREATED,
-            Actor.ANALYST,
-            {"case": case.model_dump(mode="json")},
-        )
-        from ..domain.research_map import QuestionNode
-
-        question_node = QuestionNode(
-            id=new_id("q"),
-            case_id=case.id,
-            created_by=Actor.ANALYST,
-            kind="question",
-            question=case.question,
-        )
-        store.append_event(
-            EventType.NODE_ADDED,
-            Actor.ANALYST,
-            {"node": question_node.model_dump(mode="json")},
-        )
         with self._lock:
+            case_id = new_id("case")
+            case = CaseRecord(
+                id=case_id,
+                title=title,
+                question=question,
+                selector=selector,
+                scope=scope,
+                authorization=authorization,
+                retention_ttl_days=retention_ttl_days,
+            )
+            case_dir = self.case_dir(case_id)
+            case_dir.mkdir(parents=True, exist_ok=False)
+            store = CaseStore(case_dir)
+            store.save_case(case)
+            store.append_event(
+                EventType.CASE_CREATED,
+                Actor.ANALYST,
+                {"case": case.model_dump(mode="json")},
+            )
+            from ..domain.research_map import QuestionNode
+
+            question_node = QuestionNode(
+                id=new_id("q"),
+                case_id=case.id,
+                created_by=Actor.ANALYST,
+                kind="question",
+                question=case.question,
+            )
+            store.append_event(
+                EventType.NODE_ADDED,
+                Actor.ANALYST,
+                {"node": question_node.model_dump(mode="json")},
+            )
             self._stores[case_id] = store
-        return case
+            return case
 
     def get_store(self, case_id: str) -> CaseStore:
         self._validate_case_id(case_id)
@@ -821,15 +821,16 @@ class StoreManager:
 
     def list_cases(self) -> list[CaseRecord]:
         cases: list[CaseRecord] = []
-        if not self.cases_dir.exists():
-            return cases
-        for path in sorted(self.cases_dir.iterdir()):
-            if path.is_dir() and (path / "case.sqlite").exists():
-                store = CaseStore(path)
-                try:
-                    cases.append(store.get_case())
-                except LookupError:
-                    continue
+        with self._lock:
+            if not self.cases_dir.exists():
+                return cases
+            for path in sorted(self.cases_dir.iterdir()):
+                if path.is_dir() and (path / "case.sqlite").exists():
+                    store = CaseStore(path)
+                    try:
+                        cases.append(store.get_case())
+                    except LookupError:
+                        continue
         return sorted(cases, key=lambda c: c.created_at, reverse=True)
 
     def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
