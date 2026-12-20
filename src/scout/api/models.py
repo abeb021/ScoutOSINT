@@ -167,3 +167,37 @@ class RelationshipCreateRequest(ScoutModel):
     note: str | None = None
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class WatchlistCreateRequest(ScoutModel):
+    name: NonEmptyStr | None = None
+    title: NonEmptyStr | None = None
+    selector: NonEmptyStr
+    question: NonEmptyStr
+    playbook: NonEmptyStr = "auto"
+    mode: AutonomyMode = AutonomyMode.RESTRICTED
+    scope: NonEmptyStr | None = None
+    authorization: NonEmptyStr | None = None
+    provider_profile: NonEmptyStr | None = None
+    model: NonEmptyStr | None = None
+    max_steps: int = Field(default=12, ge=1, le=100)
+    budget: RunBudget | None = None
+    interval_seconds: int | None = Field(default=None, ge=1, le=2_592_000)
+    enabled: bool = True
+
+
+class WatchlistUpdateRequest(ScoutModel):
+    name: NonEmptyStr | None = None
+    title: NonEmptyStr | None = None
+    selector: NonEmptyStr | None = None
+    question: NonEmptyStr | None = None
+    playbook: NonEmptyStr | None = None
+    mode: AutonomyMode | None = None
+    scope: NonEmptyStr | None = None
+    authorization: NonEmptyStr | None = None
+    provider_profile: NonEmptyStr | None = None
+    model: NonEmptyStr | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    budget: RunBudget | None = None
+    interval_seconds: int | None = Field(default=None, ge=1, le=2_592_000)
+    enabled: bool | None = None

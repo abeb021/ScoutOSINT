@@ -898,6 +898,123 @@ class ScoutClient:
             self._request("POST", f"/api/cases/{case_id}/report/generate"),
         )
 
+    # -------------------------------------------------------------- watchlists
+
+    def list_watchlists(self) -> list[dict[str, Any]]:
+        return cast(list[dict[str, Any]], self._request("GET", "/api/watchlists"))
+
+    def create_watchlist(
+        self,
+        *,
+        selector: str,
+        question: str,
+        name: str | None = None,
+        title: str | None = None,
+        playbook: str = "auto",
+        mode: str = "restricted",
+        scope: str | None = None,
+        authorization: str | None = None,
+        provider_profile: str | None = None,
+        model: str | None = None,
+        max_steps: int = 12,
+        budget: dict[str, Any] | None = None,
+        interval_seconds: int | None = None,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "selector": selector,
+            "question": question,
+            "playbook": playbook,
+            "mode": mode,
+            "max_steps": max_steps,
+            "enabled": enabled,
+        }
+        if name is not None:
+            body["name"] = name
+        if title is not None:
+            body["title"] = title
+        optional_fields: dict[str, Any] = {
+            "scope": scope,
+            "authorization": authorization,
+            "provider_profile": provider_profile,
+            "model": model,
+            "budget": budget,
+            "interval_seconds": interval_seconds,
+        }
+        for key, value in optional_fields.items():
+            if value is not None:
+                body[key] = value
+        return cast(
+            dict[str, Any],
+            self._request("POST", "/api/watchlists", json_body=body),
+        )
+
+    def get_watchlist(self, watchlist_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/watchlists/{watchlist_id}"),
+        )
+
+    def update_watchlist(self, watchlist_id: str, **fields: Any) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request(
+                "PATCH",
+                f"/api/watchlists/{watchlist_id}",
+                json_body=fields,
+            ),
+        )
+
+    def delete_watchlist(self, watchlist_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("DELETE", f"/api/watchlists/{watchlist_id}"),
+        )
+
+    def run_watchlist(
+        self,
+        watchlist_id: str,
+        *,
+        wait: bool = False,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        _ = timeout
+        params = {"background": "false"} if wait else {"background": "true"}
+        return cast(
+            dict[str, Any],
+            self._request(
+                "POST",
+                f"/api/watchlists/{watchlist_id}/run",
+                params=params,
+            ),
+        )
+
+    def list_watchlist_changes(
+        self, watchlist_id: str, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        params = {"limit": limit} if limit is not None else None
+        return cast(
+            list[dict[str, Any]],
+            self._request(
+                "GET",
+                f"/api/watchlists/{watchlist_id}/changes",
+                params=params,
+            ),
+        )
+
+    def list_watchlist_runs(
+        self, watchlist_id: str, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        params = {"limit": limit} if limit is not None else None
+        return cast(
+            list[dict[str, Any]],
+            self._request(
+                "GET",
+                f"/api/watchlists/{watchlist_id}/runs",
+                params=params,
+            ),
+        )
+
     # --------------------------------------------------------------- benchmarks
 
     def run_benchmark(self) -> dict[str, Any]:

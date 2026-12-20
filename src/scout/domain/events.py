@@ -49,6 +49,8 @@ class EventType(StrEnum):
     REPORT_GENERATED = "report_generated"
     RUN_COMPLETED = "run_completed"
     ANALYST_DECISION = "analyst_decision"
+    WATCHLIST_RUN = "watchlist_run"
+    WATCHLIST_CHANGE = "watchlist_change"
 
 
 class EventEnvelope(ScoutModel):
