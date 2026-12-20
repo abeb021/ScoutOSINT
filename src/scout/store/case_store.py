@@ -1,10 +1,18 @@
-"""SQLite-backed local case store with append-only events, projections, and blobs."""
+"""SQLite/SQLCipher-backed local case store with append-only events and blobs.
+
+When a passphrase is supplied (or ``SCOUT_DB_PASSPHRASE`` is set), the case
+database is encrypted at rest through SQLCipher while keeping the standard
+``sqlite3`` driver for plaintext stores. Evidence blobs remain content-addressed
+plaintext files with 0600 permissions; see :mod:`scout.store.encryption` for
+the detailed scope note.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -29,7 +37,23 @@ from ..domain.research_map import (
 )
 from ..security.files import ensure_private_dir
 from .blob_store import BlobStore
+from .encryption import (
+    decrypt_data_dir,
+    encrypt_data_dir,
+    is_case_encrypted,
+    open_database,
+    resolve_passphrase,
+)
 from .models import ApprovalRecord, ApprovalStatus, RunRecord
+
+__all__ = [
+    "CaseStore",
+    "StoreManager",
+    "decrypt_data_dir",
+    "encrypt_data_dir",
+    "is_case_encrypted",
+    "resolve_passphrase",
+]
 
 SCHEMA_VERSION = "2"
 
@@ -101,14 +125,31 @@ _BLOB_REF_RE = re.compile(r"^sha256/[0-9a-f]{64}$")
 class CaseStore:
     """One case database + content-addressed blob directory."""
 
-    def __init__(self, case_dir: Path) -> None:
+    def __init__(self, case_dir: Path, passphrase: str | None = None) -> None:
         self.case_dir = Path(case_dir)
         ensure_private_dir(self.case_dir)
         self.db_path = self.case_dir / "case.sqlite"
-        self.blobs = BlobStore(self.case_dir)
+        self.passphrase = resolve_passphrase(passphrase)
+        self.encrypted = self.passphrase is not None
+        self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase)
         self._lock = threading.RLock()
+        self._ensure_db_file()
         self._init_schema()
         self._secure_db_files()
+
+    def _ensure_db_file(self) -> None:
+        if self.db_path.exists():
+            return
+        try:
+            fd = os.open(self.db_path, os.O_CREAT | os.O_WRONLY, 0o600)
+        except OSError:
+            return
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
     def _secure_db_files(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -119,12 +160,8 @@ class CaseStore:
             except OSError:
                 pass
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA foreign_keys=ON")
+    def _connect(self) -> Any:
+        conn = open_database(self.db_path, self.passphrase)
         self._secure_db_files()
         return conn
 
@@ -765,8 +802,9 @@ class CaseStore:
 class StoreManager:
     """Manage per-case directories under a local data root."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, passphrase: str | None = None) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
+        self.passphrase = resolve_passphrase(passphrase)
         self.cases_dir = ensure_private_dir(self.data_dir / "cases")
         self._stores: dict[str, CaseStore] = {}
         self._lock = threading.RLock()
@@ -803,7 +841,7 @@ class StoreManager:
             case_dir = self.case_dir(case_id)
             case_dir.mkdir(parents=True, exist_ok=False)
             ensure_private_dir(case_dir)
-            store = CaseStore(case_dir)
+            store = CaseStore(case_dir, passphrase=self.passphrase)
             store.save_case(case)
             store.append_event(
                 EventType.CASE_CREATED,
@@ -836,7 +874,7 @@ class StoreManager:
             case_dir = self.case_dir(case_id)
             if not (case_dir / "case.sqlite").exists():
                 raise KeyError(f"case not found: {case_id}")
-            store = CaseStore(case_dir)
+            store = CaseStore(case_dir, passphrase=self.passphrase)
             self._stores[case_id] = store
             return store
 
@@ -847,7 +885,7 @@ class StoreManager:
                 return cases
             for path in sorted(self.cases_dir.iterdir()):
                 if path.is_dir() and (path / "case.sqlite").exists():
-                    store = CaseStore(path)
+                    store = CaseStore(path, passphrase=self.passphrase)
                     try:
                         cases.append(store.get_case())
                     except LookupError:
@@ -899,7 +937,7 @@ class StoreManager:
                 case_dir.mkdir(parents=True, exist_ok=False)
                 created_dir = True
                 ensure_private_dir(case_dir)
-                store = CaseStore(case_dir)
+                store = CaseStore(case_dir, passphrase=self.passphrase)
                 store.save_case(case)
                 events_text = (
                     self._read_import_member(archive, "events.jsonl").decode("utf-8").strip()

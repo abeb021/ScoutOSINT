@@ -244,6 +244,40 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_encrypt(args: argparse.Namespace) -> int:
+    from .store.case_store import encrypt_data_dir
+
+    try:
+        result = encrypt_data_dir(_resolve_data_dir(args.data_dir))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    _print_json(result)
+    return 0
+
+
+def _cmd_decrypt(args: argparse.Namespace) -> int:
+    from .store.case_store import decrypt_data_dir, resolve_passphrase
+
+    if resolve_passphrase() is None:
+        print(
+            "Error: decryption passphrase is not set; export SCOUT_DB_PASSPHRASE "
+            "with the passphrase used to encrypt the case databases.",
+            file=sys.stderr,
+        )
+        return 1
+    if not args.yes:
+        print("Refusing to decrypt without --yes.", file=sys.stderr)
+        return 2
+    try:
+        result = decrypt_data_dir(_resolve_data_dir(args.data_dir))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    _print_json(result)
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     from .backup import verify_data_dir
 
@@ -643,6 +677,22 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--data-dir", default=None)
     restore.add_argument("--overwrite", action="store_true")
     restore.set_defaults(func=_cmd_restore)
+
+    encrypt = sub.add_parser(
+        "encrypt",
+        help="Encrypt case databases at rest with SQLCipher (uses SCOUT_DB_PASSPHRASE)",
+    )
+    encrypt.add_argument("--data-dir", default=None)
+    encrypt.add_argument("--yes", action="store_true", help="Confirm in-place encryption")
+    encrypt.set_defaults(func=_cmd_encrypt)
+
+    decrypt = sub.add_parser(
+        "decrypt",
+        help="Decrypt case databases to plaintext SQLite (uses SCOUT_DB_PASSPHRASE)",
+    )
+    decrypt.add_argument("--data-dir", default=None)
+    decrypt.add_argument("--yes", action="store_true", help="Confirm in-place decryption")
+    decrypt.set_defaults(func=_cmd_decrypt)
 
     verify = sub.add_parser("verify", help="Verify event chains and blob integrity")
     verify.add_argument("--data-dir", default=None)
