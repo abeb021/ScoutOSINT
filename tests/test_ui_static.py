@@ -45,6 +45,7 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert 'id="diagram-status-filter"' in text
         assert 'id="diagram-fit-btn"' in text
         assert 'id="diagram-layout-btn"' in text
+        assert 'id="diagram-force-btn"' in text
         assert 'id="diagram-zoom-label"' in text
         assert 'id="diagram-download-markdown-btn"' in text
         assert 'id="diagram-legend"' in text
@@ -78,21 +79,46 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             assert response.status_code == 200, asset
 
         assert client.get("/static/css/identity.css").status_code == 200
+        identity_css = client.get("/static/css/identity.css").text
         assert "css/identity.css" in client.get("/static/styles.css").text
+        for css_marker in (
+            ".lc-status-ring",
+            ".lc-pulse-ring",
+            ".lc-focus-overlay",
+            ".lc-hatch",
+            ".lc-brackets",
+            ".identity-inspector-hero",
+        ):
+            assert css_marker in identity_css
 
         diagram_js = client.get("/static/js/diagram.js").text
         for marker in (
             "DIAGRAM_ENTITY_TYPES",
+            "DIAGRAM_MARK_FAMILIES",
+            "diagramMarkShape",
+            "diagramForceLayout",
+            "diagramAutoLayout",
+            "updateDiagramFocusOverlay",
+            "diagramEvidenceItemMarkup",
+            "diagramStatusSwatchSvg",
             "photo_url",
             "renderDiagramInspector",
             "applyDiagramFilters",
             "applyDiagramZoom",
             "bindIdentityPhotoFallbacks",
             "diagram-download-markdown-btn",
+            "diagram-force-btn",
         ):
             assert marker in diagram_js
         map_js = client.get("/static/js/map.js").text
-        for marker in ("openMapEntityModal", "mapEntityPairs", "mapEntityPhoto", "g-node-entity"):
+        for marker in (
+            "openMapEntityModal",
+            "mapEntityPairs",
+            "mapEntityPhoto",
+            "g-node-entity",
+            "MAP_MARK_FAMILIES",
+            "mapShapeSvg",
+        ):
             assert marker in map_js
         dossier_js = client.get("/static/js/dossier.js").text
         for marker in (

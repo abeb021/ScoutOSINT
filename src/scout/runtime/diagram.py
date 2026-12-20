@@ -82,6 +82,42 @@ _STATUS_DASH = {
     "open": "9 4",
     "excluded": "2 3",
 }
+_MARK_FAMILIES = (
+    ("identity", "Identity", "circle", ("person", "username", "profile")),
+    (
+        "infrastructure",
+        "Infrastructure",
+        "square",
+        ("organization", "domain", "url", "ip"),
+    ),
+    ("artifact", "Artifact", "diamond", ("photo",)),
+    ("contact", "Contact", "triangle", ("email", "phone", "location")),
+    ("note", "Note", "hollow", ("other",)),
+)
+_MARK_SHAPE_BY_TYPE = {
+    entity_type: shape for _, _, shape, types in _MARK_FAMILIES for entity_type in types
+}
+_MARK_FAMILY_BY_TYPE = {
+    entity_type: (family_key, family_label)
+    for family_key, family_label, _, types in _MARK_FAMILIES
+    for entity_type in types
+}
+_STATUS_COLORS = {
+    "confirmed": "#78d6a1",
+    "probable": "#86b1f4",
+    "candidate": "#e9bb6e",
+    "open": "#f2a35c",
+    "excluded": "#f08989",
+}
+
+
+def _mark_shape_for_type(entity_type: str) -> str:
+    return _MARK_SHAPE_BY_TYPE.get(str(entity_type or "").lower(), "hollow")
+
+
+def _mark_family_for_type(entity_type: str) -> tuple[str, str]:
+    return _MARK_FAMILY_BY_TYPE.get(str(entity_type or "").lower(), ("note", "Note"))
+
 
 # Standalone SVG card geometry.
 _SVG_CARD_W = 232.0
@@ -203,6 +239,8 @@ def build_link_chart(
             "name": node.name,
             "type": node.entity_type.value,
             "entity_type": node.entity_type.value,
+            "mark_shape": _mark_shape_for_type(node.entity_type.value),
+            "mark_family": _mark_family_for_type(node.entity_type.value)[0],
             "identifiers": list(node.identifiers),
             "notes": node.notes,
             "attributes": dict(node.attributes),
@@ -425,7 +463,7 @@ def _svg_escape(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
 
 
-def _initials(name: str) -> str:
+def _svg_initials(name: str) -> str:
     cleaned = name.strip().lstrip("@")
     if not cleaned:
         return "?"
@@ -433,6 +471,75 @@ def _initials(name: str) -> str:
     if len(parts) > 1:
         return "".join(part[0] for part in parts[:2]).upper()
     return cleaned[:2].upper()
+
+
+def _avatar_geometry(degree: int) -> tuple[float, float, float]:
+    """Avatar centre (relative to card) and radius sized by connectivity."""
+
+    radius = 13.0 + float(min(8, max(0, degree)))
+    return (_SVG_CARD_W - 11.0 - radius, 11.0 + radius, radius)
+
+
+def _rounded_rect_path(x: float, y: float, w: float, h: float, r: float) -> str:
+    """Rounded rectangle path starting at the top centre (clockwise)."""
+
+    return (
+        f"M {x + w / 2:.1f} {y:.1f} "
+        f"H {x + w - r:.1f} "
+        f"A {r:.1f} {r:.1f} 0 0 1 {x + w:.1f} {y + r:.1f} "
+        f"V {y + h - r:.1f} "
+        f"A {r:.1f} {r:.1f} 0 0 1 {x + w - r:.1f} {y + h:.1f} "
+        f"H {x + r:.1f} "
+        f"A {r:.1f} {r:.1f} 0 0 1 {x:.1f} {y + h - r:.1f} "
+        f"V {y + r:.1f} "
+        f"A {r:.1f} {r:.1f} 0 0 1 {x + r:.1f} {y:.1f} Z"
+    )
+
+
+def _shape_svg(shape: str, color: str, cx: float, cy: float, r: float) -> str:
+    color_attr = _svg_escape(color)
+    if shape == "square":
+        side = r * 0.78
+        return (
+            f'<rect class="lc-type-shape" x="{cx - side:.1f}" y="{cy - side:.1f}" '
+            f'width="{side * 2:.1f}" height="{side * 2:.1f}" rx="1" fill="{color_attr}"/>'
+        )
+    if shape == "diamond":
+        return (
+            f'<path class="lc-type-shape" d="M {cx:.1f} {cy - r:.1f} '
+            f"L {cx + r:.1f} {cy:.1f} L {cx:.1f} {cy + r:.1f} "
+            f'L {cx - r:.1f} {cy:.1f} Z" fill="{color_attr}"/>'
+        )
+    if shape == "triangle":
+        half = r * 0.866
+        return (
+            f'<path class="lc-type-shape" d="M {cx:.1f} {cy - r:.1f} '
+            f"L {cx + half:.1f} {cy + r * 0.5:.1f} "
+            f'L {cx - half:.1f} {cy + r * 0.5:.1f} Z" fill="{color_attr}"/>'
+        )
+    if shape == "hollow":
+        return (
+            f'<circle class="lc-type-shape" cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" '
+            f'fill="none" stroke="{color_attr}" stroke-width="1.2"/>'
+        )
+    return (
+        f'<circle class="lc-type-shape" cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" '
+        f'fill="{color_attr}"/>'
+    )
+
+
+def _status_ring_attrs(status: str) -> str:
+    if status == "candidate":
+        return ' stroke-width="2" stroke-dasharray="4 3"'
+    if status == "open":
+        return ' stroke-width="2" pathLength="100" stroke-dasharray="0 8 84 8"'
+    if status == "probable":
+        return ' stroke-width="1.7"'
+    if status == "confirmed":
+        return ' stroke-width="2.2"'
+    if status in {"", "unrated"}:
+        return ' stroke-width="1.2" stroke-opacity="0.55"'
+    return ' stroke-width="2"'
 
 
 def _node_svg_fields(node: dict[str, Any]) -> list[str]:
@@ -569,19 +676,16 @@ def render_link_chart_svg(chart: dict[str, Any]) -> str:
         name = str(node.get("name") or node.get("label") or node_id)
         short_name = name if len(name) <= 26 else f"{name[:25]}…"
         status = str(node.get("status") or "").lower()
-        status_color = {
-            "confirmed": "#78d6a1",
-            "probable": "#86b1f4",
-            "candidate": "#e9bb6e",
-            "open": "#f2a35c",
-            "excluded": "#f08989",
-        }.get(status, color)
-        dash_attr = f' stroke-dasharray="{_STATUS_DASH[status]}"' if status in _STATUS_DASH else ""
-        excluded_opacity = ' opacity="0.62"' if status == "excluded" else ""
-        avatar_cx = x + card_w - 30
-        avatar_cy = y + 31
-        avatar_r = 17.0
-        initials = _svg_escape(_initials(name))
+        status_color = _STATUS_COLORS.get(status, color)
+        family_key = _mark_family_for_type(entity_type)[0]
+        shape = _mark_shape_for_type(entity_type)
+        excluded = status == "excluded"
+        excluded_opacity = ' opacity="0.72"' if excluded else ""
+        degree = int(node.get("degree") or 0)
+        avatar_cx_rel, avatar_cy_rel, avatar_r = _avatar_geometry(degree)
+        avatar_cx = x + avatar_cx_rel
+        avatar_cy = y + avatar_cy_rel
+        initials = _svg_escape(_svg_initials(name))
         photo_url = _safe_url(node.get("photo_url"))
         photo_markup = ""
         if photo_url:
@@ -610,13 +714,31 @@ def render_link_chart_svg(chart: dict[str, Any]) -> str:
             footer_left_bits.append(f"{node['confidence']}")
         evidence_ids = [str(item) for item in node.get("evidence_ids") or [] if str(item).strip()]
         footer_right = f"{len(evidence_ids)} ev" if evidence_ids else "no ev"
+        name_attrs = ""
+        if status == "candidate":
+            name_attrs += ' font-style="italic"'
+        if excluded:
+            name_attrs += ' text-decoration="line-through"'
+        hatch_markup = ""
         excluded_slash = ""
-        if status == "excluded":
-            excluded_slash = (
-                f'<line x1="{x + 14:.1f}" y1="{y + 20:.1f}" x2="{x + card_w - 14:.1f}" '
-                f'y2="{y + card_h - 16:.1f}" stroke="#f08989" stroke-width="1.2" '
-                f'stroke-opacity="0.65"/>'
+        if excluded:
+            hatch_markup = (
+                f'<rect class="lc-hatch" x="{x:.1f}" y="{y:.1f}" width="{card_w}" '
+                f'height="{card_h}" rx="11" fill="url(#lc-hatch)"/>'
             )
+            excluded_slash = (
+                f'<line class="lc-excluded-slash" x1="{x + 14:.1f}" y1="{y + 20:.1f}" '
+                f'x2="{x + card_w - 14:.1f}" y2="{y + card_h - 16:.1f}" '
+                f'stroke="#f08989" stroke-width="1.2" stroke-opacity="0.65"/>'
+            )
+        ring_markup = ""
+        if not excluded:
+            ring_path = _rounded_rect_path(x - 5, y - 5, card_w + 10, card_h + 10, 16.0)
+            ring_markup = (
+                f'<path class="lc-status-ring" d="{ring_path}" fill="none" '
+                f'stroke="{status_color}"{_status_ring_attrs(status)}/>'
+            )
+        shape_markup = _shape_svg(shape, color, x + 19, y + 15, 4.6)
         identity_title_bits = [
             f"{label}: {node.get(key)}"
             for key, label in (
@@ -635,34 +757,46 @@ def render_link_chart_svg(chart: dict[str, Any]) -> str:
             title += f" — {status}"
         if identity_title_bits:
             title += " — " + "; ".join(identity_title_bits)
+        initials_font_size = min(11.0, max(8.0, avatar_r * 0.55))
         node_parts.append(
             f'<g class="lc-node lc-status-{_svg_escape(status or "unrated")}" '
             f'data-node-id="{_svg_escape(node_id)}" '
-            f'data-entity-type="{_svg_escape(entity_type)}"{excluded_opacity}>'
+            f'data-entity-type="{_svg_escape(entity_type)}" '
+            f'data-mark-shape="{_svg_escape(shape)}" '
+            f'data-mark-family="{_svg_escape(family_key)}" '
+            f'data-degree="{degree}"{excluded_opacity}>'
             f"<title>{_svg_escape(title)}</title>"
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="{card_w}" height="{card_h}" rx="11" '
-            f'fill="#16171a" stroke="{color}" stroke-width="1.4"/>'
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="5" height="{card_h}" rx="2" fill="{color}"/>'
-            f'<text x="{x + 14:.1f}" y="{y + 19:.1f}" fill="{color}" font-family="monospace" '
-            f'font-size="9" letter-spacing="0.06em">{_svg_escape(entity_type.upper())}</text>'
-            f'<text x="{x + 14:.1f}" y="{y + 40:.1f}" fill="#eef0f2" font-family="sans-serif" '
-            f'font-size="13" font-weight="600">{_svg_escape(short_name)}</text>'
+            f'<rect class="lc-card" x="{x:.1f}" y="{y:.1f}" width="{card_w}" '
+            f'height="{card_h}" rx="11" fill="#16171a" stroke="{color}" '
+            f'stroke-opacity="0.55" stroke-width="1.4"/>'
+            f"{hatch_markup}"
+            f'<rect class="lc-accent" x="{x:.1f}" y="{y:.1f}" width="5" '
+            f'height="{card_h}" rx="2" fill="{color}"/>'
+            f"{shape_markup}"
+            f'<text x="{x + 30:.1f}" y="{y + 19:.1f}" fill="{color}" '
+            f'font-family="monospace" font-size="9" letter-spacing="0.06em">'
+            f"{_svg_escape(entity_type.upper())}</text>"
+            f'<text class="lc-name" x="{x + 14:.1f}" y="{y + 40:.1f}" fill="#eef0f2" '
+            f'font-family="sans-serif" font-size="13" font-weight="600"{name_attrs}>'
+            f"{_svg_escape(short_name)}</text>"
             f"{field_lines}"
             f'<line x1="{x + 14:.1f}" y1="{y + 80:.1f}" x2="{x + card_w - 14:.1f}" '
             f'y2="{y + 80:.1f}" stroke="#2b2e34" stroke-width="1"/>'
-            f'<text x="{x + 14:.1f}" y="{y + 95:.1f}" fill="#8f939c" font-family="monospace" '
-            f'font-size="8.5">{_svg_escape(" · ".join(footer_left_bits)[:24])}</text>'
+            f'<text x="{x + 14:.1f}" y="{y + 95:.1f}" fill="#8f939c" '
+            f'font-family="monospace" font-size="8.5">'
+            f"{_svg_escape(' · '.join(footer_left_bits)[:24])}</text>"
             f'<text x="{x + card_w - 14:.1f}" y="{y + 95:.1f}" text-anchor="end" '
             f'fill="#8f939c" font-family="monospace" font-size="8.5">'
             f"{_svg_escape(footer_right)}</text>"
-            f'<circle cx="{avatar_cx:.1f}" cy="{avatar_cy:.1f}" r="{avatar_r:.1f}" '
-            f'fill="#101114" stroke="#26292f" stroke-width="1"/>'
-            f'<text x="{avatar_cx:.1f}" y="{avatar_cy + 4:.1f}" text-anchor="middle" '
-            f'fill="{color}" font-family="monospace" font-size="10" font-weight="700">'
-            f"{initials}</text>"
+            f'<circle class="lc-avatar-bg" cx="{avatar_cx:.1f}" cy="{avatar_cy:.1f}" '
+            f'r="{avatar_r:.1f}" fill="#101114" stroke="{color}" '
+            f'stroke-opacity="0.35" stroke-width="1"/>'
+            f'<text class="lc-avatar-initials" x="{avatar_cx:.1f}" '
+            f'y="{avatar_cy + avatar_r * 0.34:.1f}" text-anchor="middle" '
+            f'fill="{color}" font-family="monospace" font-size="{initials_font_size:.1f}" '
+            f'font-weight="700">{initials}</text>'
             f"{photo_markup}"
-            f'<circle cx="{avatar_cx:.1f}" cy="{avatar_cy:.1f}" r="{avatar_r + 4:.1f}" '
-            f'fill="none" stroke="{status_color}" stroke-width="2"{dash_attr}/>'
+            f"{ring_markup}"
             f"{excluded_slash}"
             "</g>"
         )
@@ -680,7 +814,11 @@ def render_link_chart_svg(chart: dict[str, Any]) -> str:
         'aria-label="Identity relationship link chart">'
         '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" '
         'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-        '<path d="M 0 0 L 10 5 L 0 10 z" fill="#5a606b"/></marker>' + "".join(clip_defs) + "</defs>"
+        '<path d="M 0 0 L 10 5 L 0 10 z" fill="#5a606b"/></marker>'
+        '<pattern id="lc-hatch" width="6" height="6" patternUnits="userSpaceOnUse" '
+        'patternTransform="rotate(45)">'
+        '<line x1="0" y1="0" x2="0" y2="6" stroke="#f08989" stroke-width="1" '
+        'stroke-opacity="0.5"/></pattern>' + "".join(clip_defs) + "</defs>"
         f'<rect width="{width:.0f}" height="{height:.0f}" rx="14" fill="#0f1011"/>'
         f'<text x="20" y="32" fill="#eef0f2" font-family="sans-serif" font-size="17" '
         f'font-weight="650">{title}</text>'

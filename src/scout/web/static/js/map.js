@@ -69,6 +69,47 @@ function mapEntityLabel(node) {
   return MAP_ENTITY_LABELS[mapEntityType(node)] || mapEntityType(node);
 }
 
+const MAP_MARK_FAMILIES = [
+  { key: "identity", label: "Identity", shape: "circle", types: ["person", "username", "profile"] },
+  { key: "infrastructure", label: "Infrastructure", shape: "square", types: ["organization", "domain", "url", "ip"] },
+  { key: "artifact", label: "Artifact", shape: "diamond", types: ["photo"] },
+  { key: "contact", label: "Contact", shape: "triangle", types: ["email", "phone", "location"] },
+  { key: "note", label: "Note", shape: "hollow", types: ["other"] },
+];
+const MAP_MARK_SHAPE_BY_TYPE = {};
+const MAP_MARK_FAMILY_BY_TYPE = {};
+MAP_MARK_FAMILIES.forEach((family) => {
+  family.types.forEach((type) => {
+    MAP_MARK_SHAPE_BY_TYPE[type] = family.shape;
+    MAP_MARK_FAMILY_BY_TYPE[type] = family;
+  });
+});
+
+function mapMarkShape(type) {
+  return MAP_MARK_SHAPE_BY_TYPE[String(type || "").toLowerCase()] || "hollow";
+}
+
+function mapMarkFamily(type) {
+  return MAP_MARK_FAMILY_BY_TYPE[String(type || "").toLowerCase()] || MAP_MARK_FAMILIES[MAP_MARK_FAMILIES.length - 1];
+}
+
+function mapShapeSvg(shape, color, size = 11) {
+  const fill = esc(color);
+  let inner = "";
+  if (shape === "square") {
+    inner = `<rect x="2.8" y="2.8" width="6.4" height="6.4" rx="0.8" fill="${fill}"></rect>`;
+  } else if (shape === "diamond") {
+    inner = `<path d="M6 1.6 10.4 6 6 10.4 1.6 6Z" fill="${fill}"></path>`;
+  } else if (shape === "triangle") {
+    inner = `<path d="M6 1.8 10.4 9.4H1.6Z" fill="${fill}"></path>`;
+  } else if (shape === "hollow") {
+    inner = `<circle cx="6" cy="6" r="3.6" fill="none" stroke="${fill}" stroke-width="1.2"></circle>`;
+  } else {
+    inner = `<circle cx="6" cy="6" r="3.8" fill="${fill}"></circle>`;
+  }
+  return `<svg class="identity-legend-shape" width="${size}" height="${size}" viewBox="0 0 12 12" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+
 function mapEntityStatus(node) {
   const status = String(node?.status || "").toLowerCase();
   return ["confirmed", "probable", "candidate", "open", "excluded"].includes(status) ? status : "";
@@ -224,7 +265,7 @@ function renderBoardView(map) {
             <div class="entity-node-card-head">
               ${mapAvatarMarkup(node, "identity-avatar-sm")}
               <div class="entity-node-card-title">
-                <span class="node-badge" style="color:${color}">${esc(mapEntityLabel(node))}</span>
+                <span class="node-badge entity-node-badge" style="color:${color}">${mapShapeSvg(mapMarkShape(mapEntityType(node)), color, 10)} ${esc(mapEntityLabel(node))}</span>
                 <div class="node-title">${esc(node.name)}</div>
               </div>
             </div>
@@ -304,19 +345,27 @@ function renderGraphView(map) {
         const color = mapEntityColor(node);
         const status = mapEntityStatus(node);
         const statusColor = MAP_STATUS_COLORS[status] || color;
-        const dash = MAP_STATUS_DASH[status] || "";
+        let ringAttrs = "";
+        if (status === "candidate") ringAttrs = ' stroke-width="1.8" stroke-dasharray="4 3"';
+        else if (status === "open") ringAttrs = ' stroke-width="1.8" pathLength="100" stroke-dasharray="0 8 84 8"';
+        else if (status === "probable") ringAttrs = ' stroke-width="1.4"';
+        else if (status === "confirmed") ringAttrs = ' stroke-width="2"';
+        else ringAttrs = ' stroke-width="1.2" stroke-opacity="0.55"';
+        const excludedMark = status === "excluded"
+          ? `<line class="g-entity-excluded" x1="-16" y1="16" x2="16" y2="-16" stroke="#f08989" stroke-width="1.4" stroke-opacity="0.75"></line>`
+          : `<circle class="g-entity-ring" r="29" fill="none" stroke="${statusColor}"${ringAttrs}></circle>`;
         const photo = mapEntityPhoto(node);
         const name = String(node.name || node.id);
         const short = name.length > 22 ? `${name.slice(0, 21)}…` : name;
         const initials = mapInitials(name);
         const statusAttr = status ? ` data-status="${esc(status)}"` : "";
         return `
-          <g class="g-node g-node-entity" data-node-id="${esc(node.id)}" data-entity-type="${esc(mapEntityType(node))}"${statusAttr} transform="translate(${position.x} ${position.y})">
+          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(mapEntityType(node))}"${statusAttr} transform="translate(${position.x} ${position.y})">
             <title>${esc(nodeTitle(node))}${status ? ` · ${esc(status)}` : ""}</title>
             <circle class="g-entity-body" r="25" fill="#16171a" stroke="${color}" stroke-width="1.5"></circle>
             <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
             ${photo ? `<image class="g-entity-photo" data-map-avatar="1" x="-24" y="-24" width="48" height="48" href="${esc(photo)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})" referrerpolicy="no-referrer"></image>` : ""}
-            <circle class="g-entity-ring" r="29" fill="none" stroke="${statusColor}" stroke-width="1.8"${dash ? ` stroke-dasharray="${dash}"` : ""}></circle>
+            ${excludedMark}
             <text class="g-entity-name" y="48" text-anchor="middle">${esc(short)}</text>
             <text class="g-entity-kind" y="62" text-anchor="middle" fill="${color}">${esc(mapEntityLabel(node))}</text>
           </g>
@@ -476,11 +525,15 @@ function openMapEntityModal(node) {
       : esc(pair.value);
     fieldRows.push(`<div class="identity-fact"><span class="lbl">${esc(pair.label)}</span><span class="val">${valueHtml}</span></div>`);
   });
+  const family = mapMarkFamily(mapEntityType(node));
+  const shapeSvg = mapShapeSvg(mapMarkShape(mapEntityType(node)), mapEntityColor(node), 12);
+  const modalPhoto = mapEntityPhoto(node);
+  const modalPortrait = ["person", "profile", "photo"].includes(mapEntityType(node));
   openModal("RESEARCH MAP", node.name || "Identity", `
     <div class="identity-modal-head">
       ${mapAvatarMarkup(node, "identity-avatar-lg")}
       <div class="identity-inspector-title">
-        <div class="eyebrow accent">${esc(mapEntityLabel(node))}</div>
+        <div class="eyebrow accent identity-inspector-eyebrow">${shapeSvg}<span>${esc(family.label.toUpperCase())} · ${esc(mapEntityLabel(node))}</span></div>
         <h3>${esc(node.name || node.id)}</h3>
         <div class="row wrap gap-sm">
           ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
@@ -489,6 +542,7 @@ function openMapEntityModal(node) {
         </div>
       </div>
     </div>
+    ${modalPhoto ? `<div class="identity-inspector-hero ${modalPortrait ? "is-portrait" : ""}"><img data-map-photo src="${esc(modalPhoto)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>` : ""}
     ${fieldRows.length ? `<div class="identity-facts">${fieldRows.join("")}</div>` : `<div class="empty-note">No typed identity fields yet.</div>`}
     ${identifiers.length ? `
       <div class="identity-inspector-section">
