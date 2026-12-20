@@ -13,24 +13,40 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
+from ..dns_tools import normalize_domain as _normalize_dns_domain
 from .errors import OsintToolError
 
 HOLEHE_INSTALL_HINT = (
-    "install Holehe with `pipx install holehe` (or `pip install holehe`) and "
-    "ensure `holehe` is on PATH"
+    "install Holehe with `uv tool install holehe` (or `pipx install holehe` / "
+    "`pip install holehe`) and ensure `holehe` is on PATH"
 )
 SHERLOCK_INSTALL_HINT = (
-    "install Sherlock with `pipx install sherlock-project` (or `pip install sherlock-project`) "
-    "and ensure `sherlock` is on PATH"
+    "install Sherlock with `uv tool install sherlock-project` (or "
+    "`pipx install sherlock-project` / `pip install sherlock-project`) and ensure "
+    "`sherlock` is on PATH"
+)
+SUBLIST3R_INSTALL_HINT = (
+    "install Sublist3r with `uv tool install sublist3r` (or `pipx install sublist3r` / "
+    "`pip install sublist3r`) and ensure `sublist3r` is on PATH"
+)
+PHONEINFOGA_INSTALL_HINT = (
+    "download phoneinfoga from https://github.com/sundowndev/phoneinfoga/releases "
+    "and ensure `phoneinfoga` is on PATH"
 )
 HOLEHE_TIMEOUT_SECONDS = 35.0
 SHERLOCK_TIMEOUT_SECONDS = 40.0
+SUBLIST3R_TIMEOUT_SECONDS = 45.0
+PHONEINFOGA_TIMEOUT_SECONDS = 40.0
 HOLEHE_CLI_REQUEST_TIMEOUT = 8
-SHERLOCK_CLI_REQUEST_TIMEOUT = 10
+SHERLOCK_CLI_REQUEST_TIMEOUT = 3
 MAX_CLI_OUTPUT_CHARS = 256_000
+MAX_PHONE_OUTPUT_CHARS = 20_000
 MAX_RESULTS = 250
+MAX_SUBDOMAINS = 500
 MAX_ISSUE_ITEMS = 100
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -40,9 +56,13 @@ _EMAIL_RE = re.compile(
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
 )
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
+_PHONE_RE = re.compile(r"^\+?\d[\d ().-]{4,24}$")
 _HOLEHE_LINE_RE = re.compile(r"^\[([+\-x!])\]\s+(\S+)(?:\s+(.*))?$")
 _HOLEHE_FOOTER_RE = re.compile(r"^(\d+)\s+websites checked in\s+([0-9.]+)\s+seconds?$")
-_SHERLOCK_LINE_RE = re.compile(r"^\[\+\]\s+(.+):\s+(https?://\S+)\s*$")
+_SHERLOCK_LINE_RE = re.compile(r"^\[([+-])\]\s+(.+?):\s*(.*)$")
+_NOT_FOUND_TEXT = "Not Found!"
+_ILLEGAL_TEXT = "Illegal Username Format"
+_SUBLIST3R_BLOCKED_RE = re.compile(r"Error: (\w+) probably now is blocking")
 
 
 def normalize_email(value: str) -> str:
@@ -86,6 +106,45 @@ def normalize_username(value: str) -> str:
     return candidate
 
 
+def normalize_domain_target(value: str) -> str:
+    """Validate a domain target for local CLI wrappers; pasted URLs are reduced to host."""
+
+    if not isinstance(value, str):
+        raise OsintToolError("domain must be a string")
+    raw = value.strip()
+    if not raw or raw.startswith("-"):
+        raise OsintToolError(f"invalid domain: {value!r} (enter a domain such as example.com)")
+    host = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", raw)
+    host = host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rstrip(".").lower()
+    try:
+        normalized = _normalize_dns_domain(host)
+    except ValueError as exc:
+        raise OsintToolError(
+            f"invalid domain: {value!r} (enter a domain such as example.com)"
+        ) from exc
+    if "_" in normalized:
+        raise OsintToolError(f"invalid domain: {value!r} (enter a domain such as example.com)")
+    return normalized
+
+
+def normalize_phone(value: str) -> str:
+    """Validate a phone number for phoneinfoga (international/E.164-style allowed)."""
+
+    if not isinstance(value, str):
+        raise OsintToolError("phone must be a string")
+    candidate = value.strip()
+    if not candidate or candidate.startswith("-") or _PHONE_RE.fullmatch(candidate) is None:
+        raise OsintToolError(
+            f"invalid phone number: {value!r} (use the international format, such as +14155552671)"
+        )
+    digits = sum(char.isdigit() for char in candidate)
+    if not 5 <= digits <= 15:
+        raise OsintToolError(
+            f"invalid phone number: {value!r} (use 5-15 digits in international format)"
+        )
+    return candidate
+
+
 def _strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text)
 
@@ -118,6 +177,14 @@ def _minimal_env() -> dict[str, str]:
     return env
 
 
+def _search_path() -> str:
+    """Resolve local tools like the interpreter's own venv first, then PATH."""
+
+    interpreter_bin = str(Path(sys.executable).parent)
+    current_path = os.environ.get("PATH", "")
+    return os.pathsep.join(part for part in (interpreter_bin, current_path) if part)
+
+
 def _find_executable(
     *,
     env_var: str,
@@ -126,8 +193,9 @@ def _find_executable(
     install_hint: str,
 ) -> str:
     configured = os.environ.get(env_var, "").strip()
+    search_path = _search_path()
     if configured:
-        found = shutil.which(configured)
+        found = shutil.which(configured, path=search_path)
         if found is None:
             raise OsintToolError(
                 f"{env_var} is set to {configured!r} but no {tool_name} executable was "
@@ -135,7 +203,7 @@ def _find_executable(
             )
         return found
     for candidate in candidates:
-        found = shutil.which(candidate)
+        found = shutil.which(candidate, path=search_path)
         if found is not None:
             return found
     names = " or ".join(candidates)
@@ -179,9 +247,9 @@ def _run_cli(argv: list[str], *, timeout: float, tool_name: str) -> str:
     return _strip_ansi(output)
 
 
-def _bound_output(output: str) -> tuple[str, bool]:
-    if len(output) > MAX_CLI_OUTPUT_CHARS:
-        return output[:MAX_CLI_OUTPUT_CHARS], True
+def _bound_output(output: str, limit: int = MAX_CLI_OUTPUT_CHARS) -> tuple[str, bool]:
+    if len(output) > limit:
+        return output[:limit], True
     return output, False
 
 
@@ -254,6 +322,8 @@ def parse_holehe_output(email: str, output: str) -> dict[str, Any]:
         "rate_limited_sites": rate_limited,
         "site_error_count": site_error_count,
         "site_errors": site_errors,
+        "not_checked_count": rate_limit_count + site_error_count,
+        "incomplete": rate_limit_count + site_error_count > 0,
         "websites_checked": websites_checked,
         "duration_seconds": duration_seconds,
         "truncated": truncated,
@@ -282,7 +352,6 @@ def holehe_check(
     effective_timeout = HOLEHE_TIMEOUT_SECONDS if timeout is None else timeout
     argv = [
         executable,
-        "--only-used",
         "--no-color",
         "--no-clear",
         "--no-password-recovery",
@@ -296,15 +365,23 @@ def holehe_check(
     result = parse_holehe_output(normalized_email, bounded)
     if output_truncated:
         result["truncated"] = True
+    if result["used_count"] == 0 and result["not_used_count"] == 0:
+        raise OsintToolError(
+            f"holehe returned no site answers for {normalized_email}; nothing is known about "
+            f"this address (rate limited: {result['rate_limited_count']}, "
+            f"site errors: {result['site_error_count']})"
+        )
     return result
 
 
 def parse_sherlock_output(username: str, output: str) -> dict[str, Any]:
-    """Parse Sherlock text output into normalized found site/URL records."""
+    """Parse Sherlock --print-all output into found/absent/unanswered site records."""
 
     text = _strip_ansi(output)
     found_sites: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
+    absent_count = 0
+    unanswered_count = 0
     truncated = False
 
     for raw_line in text.splitlines():
@@ -314,18 +391,26 @@ def parse_sherlock_output(username: str, output: str) -> dict[str, Any]:
         match = _SHERLOCK_LINE_RE.match(line)
         if match is None:
             continue
-        site = _collapse(match.group(1))[:100]
-        url = match.group(2).strip()
-        if not site or len(url) > 2048:
+        mark = match.group(1)
+        site = _collapse(match.group(2))[:100]
+        detail = _collapse(match.group(3))
+        if not site or detail.startswith(_ILLEGAL_TEXT):
             continue
-        key = (site.lower(), url)
-        if key in seen:
-            continue
-        seen.add(key)
-        if len(found_sites) < MAX_RESULTS:
-            found_sites.append({"site": site, "url": url})
+        if mark == "+":
+            if not detail or len(detail) > 2048:
+                continue
+            key = (site.lower(), detail)
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(found_sites) < MAX_RESULTS:
+                found_sites.append({"site": site, "url": detail})
+            else:
+                truncated = True
+        elif detail.startswith(_NOT_FOUND_TEXT):
+            absent_count += 1
         else:
-            truncated = True
+            unanswered_count += 1
 
     return {
         "username": username,
@@ -333,6 +418,10 @@ def parse_sherlock_output(username: str, output: str) -> dict[str, Any]:
         "found": len(seen) > 0,
         "found_count": len(seen),
         "found_sites": found_sites,
+        "absent_count": absent_count,
+        "unanswered_count": unanswered_count,
+        "not_checked_count": unanswered_count,
+        "incomplete": unanswered_count > 0,
         "truncated": truncated,
     }
 
@@ -359,7 +448,8 @@ def sherlock_search(
     argv = [
         executable,
         "--no-color",
-        "--print-found",
+        "--local",
+        "--print-all",
         "--timeout",
         str(SHERLOCK_CLI_REQUEST_TIMEOUT),
         "--",
@@ -370,4 +460,108 @@ def sherlock_search(
     result = parse_sherlock_output(normalized_username, bounded)
     if output_truncated:
         result["truncated"] = True
+    if not result["found"] and result["absent_count"] == 0:
+        raise OsintToolError(
+            f"no site gave an answer for '{normalized_username}'; nothing is known about "
+            f"this username (unanswered: {result['unanswered_count']})"
+        )
     return result
+
+
+def parse_sublist3r_output(domain: str, output: str) -> dict[str, Any]:
+    """Parse Sublist3r stdout into validated subdomains plus honest incompleteness notes."""
+
+    text = _strip_ansi(output)
+    blocked = sorted(set(_SUBLIST3R_BLOCKED_RE.findall(text)))
+    found: set[str] = set()
+    for chunk in re.split(r"<BR>|\n", text, flags=re.IGNORECASE):
+        candidate = chunk.strip().lower().rstrip(".")
+        if not candidate or candidate == domain:
+            continue
+        try:
+            normalized = _normalize_dns_domain(candidate)
+        except ValueError:
+            continue
+        if normalized.endswith(f".{domain}") and normalized not in found:
+            found.add(normalized)
+    subdomains = sorted(found)
+    truncated = len(subdomains) > MAX_SUBDOMAINS
+    if truncated:
+        subdomains = subdomains[:MAX_SUBDOMAINS]
+    if not subdomains:
+        blocked_note = f" {', '.join(blocked)} blocked the request." if blocked else ""
+        raise OsintToolError(
+            f"sublist3r returned no subdomains for '{domain}'.{blocked_note} "
+            "sublist3r does not report sources that failed, so this does not show that "
+            "there are none."
+        )
+    return {
+        "source": "sublist3r",
+        "domain": domain,
+        "found": True,
+        "subdomain_count": len(found),
+        "subdomains": subdomains,
+        "blocked_sources": blocked,
+        "incomplete": True,
+        "note": "sublist3r does not report all sources that failed; the list may be incomplete.",
+        "truncated": truncated,
+    }
+
+
+def sublist3r_search(
+    domain: str,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Enumerate subdomains with an optional local Sublist3r binary (active/noisy)."""
+
+    normalized_domain = normalize_domain_target(domain)
+    executable = _find_executable(
+        env_var="SCOUT_SUBLIST3R_BIN",
+        candidates=("sublist3r",),
+        tool_name="sublist3r",
+        install_hint=SUBLIST3R_INSTALL_HINT,
+    )
+    effective_timeout = SUBLIST3R_TIMEOUT_SECONDS if timeout is None else timeout
+    argv = [executable, "-d", normalized_domain, "-n"]
+    output = _run_cli(argv, timeout=effective_timeout, tool_name="sublist3r")
+    bounded, output_truncated = _bound_output(output)
+    result = parse_sublist3r_output(normalized_domain, bounded)
+    if output_truncated:
+        result["truncated"] = True
+    return result
+
+
+def phoneinfoga_search(
+    phone: str,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Run an optional local PhoneInfoga scan (active; network egress is unverified)."""
+
+    normalized_phone = normalize_phone(phone)
+    executable = _find_executable(
+        env_var="SCOUT_PHONEINFOGA_BIN",
+        candidates=("phoneinfoga",),
+        tool_name="phoneinfoga",
+        install_hint=PHONEINFOGA_INSTALL_HINT,
+    )
+    effective_timeout = PHONEINFOGA_TIMEOUT_SECONDS if timeout is None else timeout
+    argv = [executable, "scan", "-n", normalized_phone]
+    output = _run_cli(argv, timeout=effective_timeout, tool_name="phoneinfoga")
+    if not output.strip():
+        raise OsintToolError(
+            f"phoneinfoga returned no output for '{normalized_phone}'; nothing is known "
+            "about this number."
+        )
+    bounded, truncated = _bound_output(output.strip(), MAX_PHONE_OUTPUT_CHARS)
+    return {
+        "source": "phoneinfoga",
+        "phone": normalized_phone,
+        "found": True,
+        "output": bounded,
+        "truncated": truncated,
+        "verification": "unverified",
+        "note": "phoneinfoga network egress has not been traffic-capture verified; "
+        "treat its output as a lead and verify independently.",
+    }

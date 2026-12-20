@@ -153,15 +153,15 @@ def mcp_templates() -> list[MCPTemplate]:
         ),
         MCPTemplate(
             id="osint-tools",
-            name="Open-source OSINT ecosystem tools (Holehe, Sherlock, WHOIS, APIs)",
+            name="Open-source OSINT ecosystem tools (passive APIs + optional CLIs)",
             description=(
-                "Built-in OSINT ecosystem server: passive RDAP WHOIS, Shodan host "
-                "(SHODAN_API_KEY), VirusTotal v3 (VIRUSTOTAL_API_KEY), IP2Location.io "
-                "(IP2LOCATION_API_KEY), plus active optional CLI tools: Holehe email "
-                "check and Sherlock username search. Keys are env placeholders only; "
-                "startup needs none. Holehe/Sherlock are active/high-noise and require "
-                "approval in restricted mode plus local `holehe`/`sherlock-project` "
-                "binaries (or SCOUT_HOLEHE_BIN/SCOUT_SHERLOCK_BIN)."
+                "Built-in OSINT ecosystem server, passive by default: RDAP WHOIS, Shodan "
+                "host/search, VirusTotal v3, IP2Location.io, ipinfo.io, psbdmp.ws paste "
+                "search, HaveIBeenPwned, AbuseIPDB, Censys, GitHub lookup, and local dork "
+                "URLs. Active optional CLIs (Holehe, Sherlock, Sublist3r, PhoneInfoga) are "
+                "hidden from tools/list and refused until --allow-active or "
+                "SCOUT_OSINT_ALLOW_ACTIVE=1 is set. Keys are env placeholders; discovery "
+                "needs none."
             ),
             category="osint",
             config=MCPServerConfig(
@@ -172,8 +172,17 @@ def mcp_templates() -> list[MCPTemplate]:
                     "SHODAN_API_KEY": "${SHODAN_API_KEY:-}",
                     "VIRUSTOTAL_API_KEY": "${VIRUSTOTAL_API_KEY:-}",
                     "IP2LOCATION_API_KEY": "${IP2LOCATION_API_KEY:-}",
+                    "HIBP_API_KEY": "${HIBP_API_KEY:-}",
+                    "ABUSEIPDB_API_KEY": "${ABUSEIPDB_API_KEY:-}",
+                    "CENSYS_API_ID": "${CENSYS_API_ID:-}",
+                    "CENSYS_SECRET": "${CENSYS_SECRET:-}",
+                    "IPINFO_TOKEN": "${IPINFO_TOKEN:-}",
+                    "GITHUB_TOKEN": "${GITHUB_TOKEN:-}",
+                    "SCOUT_OSINT_ALLOW_ACTIVE": "${SCOUT_OSINT_ALLOW_ACTIVE:-}",
                     "SCOUT_HOLEHE_BIN": "${SCOUT_HOLEHE_BIN:-}",
                     "SCOUT_SHERLOCK_BIN": "${SCOUT_SHERLOCK_BIN:-}",
+                    "SCOUT_SUBLIST3R_BIN": "${SCOUT_SUBLIST3R_BIN:-}",
+                    "SCOUT_PHONEINFOGA_BIN": "${SCOUT_PHONEINFOGA_BIN:-}",
                 },
                 sandbox=SandboxMode.DIRECT,
                 allow_network=True,
@@ -189,6 +198,21 @@ def mcp_templates() -> list[MCPTemplate]:
                         noise_level="high",
                         rate_limit=RateLimit(max_calls=3, per_seconds=300),
                     ),
+                    "sublist3r_search": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=3, per_seconds=300),
+                    ),
+                    "phoneinfoga_search": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=3, per_seconds=300),
+                    ),
+                    "generate_dorks": ToolOverride(
+                        tool_class="passive",
+                        noise_level="none",
+                        rate_limit=RateLimit(max_calls=30, per_seconds=60),
+                    ),
                     "whois_lookup": ToolOverride(
                         tool_class="passive",
                         noise_level="none",
@@ -198,6 +222,12 @@ def mcp_templates() -> list[MCPTemplate]:
                         tool_class="passive",
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                        auth_requirements=["SHODAN_API_KEY"],
+                    ),
+                    "shodan_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
                         auth_requirements=["SHODAN_API_KEY"],
                     ),
                     "virustotal_lookup": ToolOverride(
@@ -212,9 +242,50 @@ def mcp_templates() -> list[MCPTemplate]:
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
                         auth_requirements=["IP2LOCATION_API_KEY"],
                     ),
+                    "ipinfo_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "paste_search": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "github_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "breach_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=4, per_seconds=60),
+                        auth_requirements=["HIBP_API_KEY"],
+                    ),
+                    "abuseipdb_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                        auth_requirements=["ABUSEIPDB_API_KEY"],
+                    ),
+                    "censys_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                        auth_requirements=["CENSYS_API_ID", "CENSYS_SECRET"],
+                    ),
                 },
             ),
-            requires_env=["SHODAN_API_KEY", "VIRUSTOTAL_API_KEY", "IP2LOCATION_API_KEY"],
+            requires_env=[
+                "SHODAN_API_KEY",
+                "VIRUSTOTAL_API_KEY",
+                "IP2LOCATION_API_KEY",
+                "HIBP_API_KEY",
+                "ABUSEIPDB_API_KEY",
+                "CENSYS_API_ID",
+                "CENSYS_SECRET",
+            ],
         ),
         MCPTemplate(
             id="passive-dns-whois",
