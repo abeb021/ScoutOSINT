@@ -132,11 +132,7 @@ def test_sse_generator_filters_run_and_stops_on_terminal_event() -> None:
     ]
 
     def fetch(after_seq: int, run_id: str | None) -> list[EventEnvelope]:
-        return [
-            event
-            for event in events
-            if event.seq > after_seq and event.run_id == run_id
-        ]
+        return [event for event in events if event.seq > after_seq and event.run_id == run_id]
 
     frames = _collect(
         sse_event_stream(
@@ -200,14 +196,11 @@ def test_sse_generator_terminal_check_disconnect_and_validation() -> None:
 def test_stream_endpoint_events_headers_auth_and_terminal_stop(tmp_path: Path) -> None:
     with make_env(tmp_path) as (client, service):
         assert (
-            client.get("/api/cases/case_missing/events/stream", headers=HEADERS).status_code
-            == 404
+            client.get("/api/cases/case_missing/events/stream", headers=HEADERS).status_code == 404
         )
         case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
         case_id = case["id"]
-        assert (
-            client.get(f"/api/cases/{case_id}/events/stream", headers={}).status_code == 401
-        )
+        assert client.get(f"/api/cases/{case_id}/events/stream", headers={}).status_code == 401
         assert (
             client.get(
                 f"/api/cases/{case_id}/events/stream?timeout_seconds=301",

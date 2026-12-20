@@ -320,9 +320,7 @@ def _search_case(
         body_text = f"{event.type.value}\n{payload_text}"
         if query_lower not in body_text.lower():
             continue
-        snippet_source = (
-            payload_text if query_lower in payload_text.lower() else event.type.value
-        )
+        snippet_source = payload_text if query_lower in payload_text.lower() else event.type.value
         top.add(
             _base_result(
                 kind="event",

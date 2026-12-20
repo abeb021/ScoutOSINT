@@ -664,9 +664,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             service_obj.get_run(case_id, run_id)
 
         def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
-            return list(
-                store.list_events(after_seq=after, run_id=requested_run_id)
-            )
+            return list(store.list_events(after_seq=after, run_id=requested_run_id))
 
         def terminal_check() -> bool:
             if run_id is None:
@@ -679,8 +677,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             }:
                 return False
             return any(
-                event.type in TERMINAL_EVENT_TYPES
-                for event in store.list_events(run_id=run_id)
+                event.type in TERMINAL_EVENT_TYPES for event in store.list_events(run_id=run_id)
             )
 
         async def disconnected() -> bool:

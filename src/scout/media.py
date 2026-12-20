@@ -397,6 +397,7 @@ class MediaProxy:
             last_accessed = raw.get("last_accessed")
             timestamp = str(last_accessed) if last_accessed is not None else ""
             entries.append((timestamp, meta_path, raw))
+
         def _raw_size(raw: dict[str, object]) -> int:
             value = raw.get("size")
             return value if isinstance(value, int) and value > 0 else 0

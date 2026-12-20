@@ -196,8 +196,7 @@ class CaseStore:
             finally:
                 conn.close()
         applied = [
-            {"version": str(row["version"]), "applied_at": str(row["applied_at"])}
-            for row in rows
+            {"version": str(row["version"]), "applied_at": str(row["applied_at"])} for row in rows
         ]
         current = str(meta_row["value"]) if meta_row is not None else "0"
         return {

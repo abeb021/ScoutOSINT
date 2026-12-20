@@ -82,8 +82,10 @@ def paginate_by_key[T](
     if cursor is not None:
         payload = decode_cursor(cursor)
         raw_key = payload.get("key")
-        if not isinstance(raw_key, list) or not raw_key or not all(
-            isinstance(part, str) for part in raw_key
+        if (
+            not isinstance(raw_key, list)
+            or not raw_key
+            or not all(isinstance(part, str) for part in raw_key)
         ):
             raise ValueError("invalid cursor")
         cursor_key = tuple(raw_key)
@@ -99,7 +101,5 @@ def paginate_by_key[T](
         filtered.append(item)
     page = filtered[:limit]
     has_more = len(filtered) > limit
-    next_cursor = (
-        encode_cursor({"key": list(key_func(page[-1]))}) if has_more and page else None
-    )
+    next_cursor = encode_cursor({"key": list(key_func(page[-1]))}) if has_more and page else None
     return page, next_cursor

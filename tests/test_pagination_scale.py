@@ -69,8 +69,7 @@ def _seed_approvals(service: ScoutService, case_id: str) -> list[ApprovalRecord]
 def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: Path) -> None:
     with make_env(tmp_path) as (client, service):
         cases = [
-            client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
-            for _ in range(3)
+            client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json() for _ in range(3)
         ]
         case_id = str(cases[0]["id"])
         run = service.start_run(case_id, max_steps=8, background=False)
@@ -93,23 +92,13 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
         assert page2["has_more"] is False and page2["next_cursor"] is None
         combined = [*page1["items"], *page2["items"]]
         assert len(combined) == 3
-        assert {item["id"] for item in combined} == {
-            item["id"] for item in default_case_list
-        }
-        assert (
-            client.get("/api/cases?limit=0", headers=HEADERS).status_code == 400
-        )
-        assert (
-            client.get("/api/cases?limit=201", headers=HEADERS).status_code == 400
-        )
-        assert (
-            client.get("/api/cases?cursor=not-a-cursor", headers=HEADERS).status_code == 400
-        )
+        assert {item["id"] for item in combined} == {item["id"] for item in default_case_list}
+        assert client.get("/api/cases?limit=0", headers=HEADERS).status_code == 400
+        assert client.get("/api/cases?limit=201", headers=HEADERS).status_code == 400
+        assert client.get("/api/cases?cursor=not-a-cursor", headers=HEADERS).status_code == 400
 
         # Evidence: bare list default; page envelope with opaque rowid cursor.
-        default_evidence = client.get(
-            f"/api/cases/{case_id}/evidence", headers=HEADERS
-        ).json()
+        default_evidence = client.get(f"/api/cases/{case_id}/evidence", headers=HEADERS).json()
         assert isinstance(default_evidence, list) and len(default_evidence) == 2
         evidence_page1 = client.get(
             f"/api/cases/{case_id}/evidence?limit=1", headers=HEADERS
@@ -118,8 +107,7 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
         assert len(evidence_page1["items"]) == 1
         assert evidence_page1["has_more"] is True
         evidence_page2 = client.get(
-            f"/api/cases/{case_id}/evidence?limit=1"
-            f"&cursor={evidence_page1['next_cursor']}",
+            f"/api/cases/{case_id}/evidence?limit=1&cursor={evidence_page1['next_cursor']}",
             headers=HEADERS,
         ).json()
         assert evidence_page2["has_more"] is False
@@ -129,20 +117,14 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
         ]
         assert evidence_ids == [item["id"] for item in default_evidence]
         assert (
-            client.get(
-                f"/api/cases/{case_id}/evidence?cursor=bad", headers=HEADERS
-            ).status_code
+            client.get(f"/api/cases/{case_id}/evidence?cursor=bad", headers=HEADERS).status_code
             == 400
         )
 
         # Runs: default list, optional cursor pages.
-        default_runs = client.get(
-            f"/api/cases/{case_id}/runs", headers=HEADERS
-        ).json()
+        default_runs = client.get(f"/api/cases/{case_id}/runs", headers=HEADERS).json()
         assert isinstance(default_runs, list) and len(default_runs) >= 2
-        runs_page1 = client.get(
-            f"/api/cases/{case_id}/runs?limit=1", headers=HEADERS
-        ).json()
+        runs_page1 = client.get(f"/api/cases/{case_id}/runs?limit=1", headers=HEADERS).json()
         assert isinstance(runs_page1, dict)
         assert runs_page1["has_more"] is True
         runs_page2 = client.get(
@@ -175,9 +157,7 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
         ]
         assert approval_ids == [item["id"] for item in default_approvals]
         assert (
-            client.get(
-                f"/api/cases/{case_id}/approvals?status=bogus", headers=HEADERS
-            ).status_code
+            client.get(f"/api/cases/{case_id}/approvals?status=bogus", headers=HEADERS).status_code
             == 400
         )
 
@@ -186,15 +166,12 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
             f"/api/cases/{case_id}/events?after_seq=0", headers=HEADERS
         ).json()
         assert isinstance(default_events, list)
-        events_page1 = client.get(
-            f"/api/cases/{case_id}/events?limit=2", headers=HEADERS
-        ).json()
+        events_page1 = client.get(f"/api/cases/{case_id}/events?limit=2", headers=HEADERS).json()
         assert isinstance(events_page1, dict)
         assert len(events_page1["items"]) == 2
         assert events_page1["has_more"] is True
         events_page2 = client.get(
-            f"/api/cases/{case_id}/events?limit=2"
-            f"&after_seq={events_page1['next_after_seq']}",
+            f"/api/cases/{case_id}/events?limit=2&after_seq={events_page1['next_after_seq']}",
             headers=HEADERS,
         ).json()
         assert [item["seq"] for item in events_page1["items"]] == [1, 2]
@@ -215,15 +192,11 @@ def test_optional_cursor_pagination_preserves_default_list_contracts(tmp_path: P
             assert len(sdk_evidence_page["items"]) == 1
             sdk_runs_page = sdk.list_runs_page(case_id, limit=1)
             assert len(sdk_runs_page["items"]) == 1
-            sdk_approvals_page = sdk.list_approvals_page(
-                case_id, status="pending", limit=2
-            )
+            sdk_approvals_page = sdk.list_approvals_page(case_id, status="pending", limit=2)
             assert len(sdk_approvals_page["items"]) == 2
             sdk_events_page = sdk.list_case_events(case_id, limit=2)
             assert len(sdk_events_page["items"]) == 2
-            sdk_run_events_page = sdk.list_run_events(
-                case_id, str(fork.id), after_seq=0, limit=1
-            )
+            sdk_run_events_page = sdk.list_run_events(case_id, str(fork.id), after_seq=0, limit=1)
             assert len(sdk_run_events_page["items"]) == 1
 
 
@@ -254,9 +227,7 @@ def test_schema_migration_helper_upgrades_legacy_case_store(tmp_path: Path) -> N
     assert [item["version"] for item in info["applied"]] == ["1", "2"]
     conn = sqlite3.connect(case_dir / "case.sqlite")
     try:
-        indexes = {
-            str(row[1]) for row in conn.execute("PRAGMA index_list(events)").fetchall()
-        }
+        indexes = {str(row[1]) for row in conn.execute("PRAGMA index_list(events)").fetchall()}
         meta_version = conn.execute(
             "SELECT value FROM meta WHERE key = 'schema_version'"
         ).fetchone()[0]
@@ -311,9 +282,7 @@ def test_large_event_and_evidence_histories_are_bounded(tmp_path: Path) -> None:
         assert stream_peak < 12 * 1024 * 1024
 
         tracemalloc.start()
-        search_result = service.search(
-            query="needle", case_id=case_id, limit=10, offset=0
-        )
+        search_result = service.search(query="needle", case_id=case_id, limit=10, offset=0)
         _, search_peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         assert search_result["total"] >= 2
@@ -321,9 +290,7 @@ def test_large_event_and_evidence_histories_are_bounded(tmp_path: Path) -> None:
         assert len(search_result["results"]) <= 10
         assert search_peak < 25 * 1024 * 1024
 
-        events_page = client.get(
-            f"/api/cases/{case_id}/events?limit=50", headers=HEADERS
-        )
+        events_page = client.get(f"/api/cases/{case_id}/events?limit=50", headers=HEADERS)
         assert events_page.status_code == 200
         page_body = events_page.json()
         assert len(page_body["items"]) == 50
@@ -356,9 +323,7 @@ def test_large_event_and_evidence_histories_are_bounded(tmp_path: Path) -> None:
             conn.commit()
         finally:
             conn.close()
-        evidence_page = client.get(
-            f"/api/cases/{case_id}/evidence?limit=25", headers=HEADERS
-        )
+        evidence_page = client.get(f"/api/cases/{case_id}/evidence?limit=25", headers=HEADERS)
         assert evidence_page.status_code == 200
         evidence_body: dict[str, Any] = evidence_page.json()
         assert len(evidence_body["items"]) == 25

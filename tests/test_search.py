@@ -97,9 +97,7 @@ def _seed_searchable_case(client: TestClient) -> tuple[str, str]:
 
     service_obj: ScoutService = client.app.state.service  # type: ignore[attr-defined]
     store = service_obj.manager.get_store(case_id)
-    sha256, size_bytes, blob_ref = store.blobs.put(
-        b"prefix needle-in-raw-evidence-payload suffix"
-    )
+    sha256, size_bytes, blob_ref = store.blobs.put(b"prefix needle-in-raw-evidence-payload suffix")
     record = EvidenceRecord(
         id=new_id("evi"),
         case_id=case_id,
@@ -197,18 +195,10 @@ def test_search_api_kinds_pagination_and_validation(tmp_path: Path) -> None:
         assert any(item["kind"] == "evidence" for item in meta_evidence["results"])
 
         assert client.get("/api/search?q=", headers=HEADERS).status_code == 400
-        assert (
-            client.get(f"/api/search?q={'x' * 201}", headers=HEADERS).status_code == 400
-        )
-        assert (
-            client.get("/api/search?q=Nebula&limit=0", headers=HEADERS).status_code == 400
-        )
-        assert (
-            client.get("/api/search?q=Nebula&limit=101", headers=HEADERS).status_code == 400
-        )
-        assert (
-            client.get("/api/search?q=Nebula&offset=-1", headers=HEADERS).status_code == 400
-        )
+        assert client.get(f"/api/search?q={'x' * 201}", headers=HEADERS).status_code == 400
+        assert client.get("/api/search?q=Nebula&limit=0", headers=HEADERS).status_code == 400
+        assert client.get("/api/search?q=Nebula&limit=101", headers=HEADERS).status_code == 400
+        assert client.get("/api/search?q=Nebula&offset=-1", headers=HEADERS).status_code == 400
         assert (
             client.get("/api/search?q=Nebula&case_id=case_missing", headers=HEADERS).status_code
             == 404

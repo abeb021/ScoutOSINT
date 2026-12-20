@@ -752,20 +752,12 @@ class ScoutService:
         if cursor is not None:
             payload = decode_cursor(cursor)
             raw_rowid = payload.get("rowid")
-            if (
-                isinstance(raw_rowid, bool)
-                or not isinstance(raw_rowid, int)
-                or raw_rowid < 0
-            ):
+            if isinstance(raw_rowid, bool) or not isinstance(raw_rowid, int) or raw_rowid < 0:
                 raise ValueError("invalid cursor")
             after_rowid = raw_rowid
         rows, has_more = store.list_evidence_page(after_rowid=after_rowid, limit=page_limit)
-        items = [
-            self._evidence_detail_payload(store, record) for _, record in rows
-        ]
-        next_cursor = (
-            encode_cursor({"rowid": rows[-1][0]}) if has_more and rows else None
-        )
+        items = [self._evidence_detail_payload(store, record) for _, record in rows]
+        next_cursor = encode_cursor({"rowid": rows[-1][0]}) if has_more and rows else None
         return page_envelope(
             items,
             limit=page_limit,
@@ -1553,13 +1545,9 @@ class ScoutService:
         if node_ids is not None:
             unknown_nodes = [item for item in node_ids if item not in branch_nodes_by_id]
             if unknown_nodes:
-                raise ValueError(
-                    "node ids not found in branch map: " + ", ".join(unknown_nodes)
-                )
+                raise ValueError("node ids not found in branch map: " + ", ".join(unknown_nodes))
             selected_node_ids = set(node_ids)
-            selected_nodes = [
-                node for node in branch_map.nodes if node.id in selected_node_ids
-            ]
+            selected_nodes = [node for node in branch_map.nodes if node.id in selected_node_ids]
         else:
             selected_nodes = list(branch_map.nodes)
 
@@ -1598,13 +1586,9 @@ class ScoutService:
         if edge_ids is not None:
             unknown_edges = [item for item in edge_ids if item not in branch_edges_by_id]
             if unknown_edges:
-                raise ValueError(
-                    "edge ids not found in branch map: " + ", ".join(unknown_edges)
-                )
+                raise ValueError("edge ids not found in branch map: " + ", ".join(unknown_edges))
             selected_edge_ids = set(edge_ids)
-            selected_edges = [
-                edge for edge in branch_map.edges if edge.id in selected_edge_ids
-            ]
+            selected_edges = [edge for edge in branch_map.edges if edge.id in selected_edge_ids]
             for edge in selected_edges:
                 if not _edge_available(edge):
                     raise ValueError(
@@ -2504,8 +2488,7 @@ class ScoutService:
             if edge.source_id not in source_set and edge.target_id not in source_set
         }
         key_to_edge_id: dict[tuple[EdgeKind, str, str], str] = {
-            (edge.kind, edge.source_id, edge.target_id): edge.id
-            for edge in kept_edges.values()
+            (edge.kind, edge.source_id, edge.target_id): edge.id for edge in kept_edges.values()
         }
         edge_updates: dict[str, ResearchEdge] = {}
         removed_edges: list[tuple[ResearchEdge, str]] = []

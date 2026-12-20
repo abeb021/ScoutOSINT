@@ -611,9 +611,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         elif name == "scout_merge_entities":
             merge_sources = [str(item) for item in arguments.get("source_ids") or []]
             merge_source_single = (
-                str(arguments["source_id"])
-                if arguments.get("source_id") is not None
-                else None
+                str(arguments["source_id"]) if arguments.get("source_id") is not None else None
             )
             payload = service.merge_entities(
                 str(arguments["case_id"]),

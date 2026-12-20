@@ -85,12 +85,12 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
         main_run = service.start_run(case_id, max_steps=8, background=False)
         assert main_run.status.value == "completed"
 
-        entity_a = service.add_entity(
-            case_id, name="Merge Entity A", entity_type="username"
-        )["node"]
-        entity_b = service.add_entity(
-            case_id, name="Merge Entity B", entity_type="username"
-        )["node"]
+        entity_a = service.add_entity(case_id, name="Merge Entity A", entity_type="username")[
+            "node"
+        ]
+        entity_b = service.add_entity(case_id, name="Merge Entity B", entity_type="username")[
+            "node"
+        ]
         relationship = service.add_relationship(
             case_id,
             source_id=entity_a["id"],
@@ -114,9 +114,7 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
             run_id=fork.id,
             branch_id=fork.branch_id,
         )
-        same_as_edge = next(
-            edge for edge in main_map_before.edges if edge.id == edge_id
-        )
+        same_as_edge = next(edge for edge in main_map_before.edges if edge.id == edge_id)
         edge_dump = same_as_edge.model_dump(mode="json")
         edge_dump["same_as_status"] = "confirmed"
         edge_dump["note"] = "branch same-as note"
@@ -149,9 +147,7 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
             "branch": "confirmed",
         }
         edge_conflict = next(
-            item
-            for item in diff_body["map_diff"]["changed_edges"]
-            if item["id"] == edge_id
+            item for item in diff_body["map_diff"]["changed_edges"] if item["id"] == edge_id
         )
         assert edge_conflict["status_changes"]["same_as_status"] == {
             "main": "candidate",
@@ -177,9 +173,7 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
         assert failed_audit.payload["conflict_policy"] == "fail"
         assert failed_audit.payload["conflicts"]
         assert failed_audit.payload["operator"] == "owner"
-        assert not any(
-            event.type is EventType.BRANCH_MERGED for event in events_after_fail
-        )
+        assert not any(event.type is EventType.BRANCH_MERGED for event in events_after_fail)
 
         with pytest.raises(MergeConflictError):
             service.merge_run(case_id, fork.id, conflict_policy="fail")
@@ -198,18 +192,11 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
         assert edge_id not in prefer_main["applied_edge_ids"]
         assert edge_id in prefer_main["skipped_edge_ids"]
         assert prefer_main["conflicts"]
-        assert all(
-            conflict["resolution"] == "prefer_main"
-            for conflict in prefer_main["conflicts"]
-        )
+        assert all(conflict["resolution"] == "prefer_main" for conflict in prefer_main["conflicts"])
         main_after_main = store.get_map(case_id)
-        finding_after_main = next(
-            node for node in main_after_main.nodes if node.id == finding.id
-        )
+        finding_after_main = next(node for node in main_after_main.nodes if node.id == finding.id)
         assert finding_after_main.model_dump(mode="json") == finding.model_dump(mode="json")
-        edge_after_main = next(
-            edge for edge in main_after_main.edges if edge.id == edge_id
-        )
+        edge_after_main = next(edge for edge in main_after_main.edges if edge.id == edge_id)
         assert edge_after_main.model_dump(mode="json") == same_as_edge.model_dump(mode="json")
 
         # No-body merge preserves the original branch-wins behavior.
@@ -225,17 +212,14 @@ def test_branch_diff_merge_conflict_policies_and_audit(tmp_path: Path) -> None:
         assert branch_body["updated_nodes"] >= 1
         assert branch_body["updated_edges"] >= 1
         assert all(
-            conflict["resolution"] == "prefer_branch"
-            for conflict in branch_body["conflicts"]
+            conflict["resolution"] == "prefer_branch" for conflict in branch_body["conflicts"]
         )
         main_after_branch = store.get_map(case_id)
         finding_after_branch = next(
             node for node in main_after_branch.nodes if node.id == finding.id
         )
         assert finding_after_branch.model_dump(mode="json")["status"] == "confirmed"
-        edge_after_branch = next(
-            edge for edge in main_after_branch.edges if edge.id == edge_id
-        )
+        edge_after_branch = next(edge for edge in main_after_branch.edges if edge.id == edge_id)
         assert edge_after_branch.same_as_status is not None
         assert edge_after_branch.same_as_status.value == "confirmed"
         merged_events = [
