@@ -61,6 +61,7 @@ from ..mcp_config import (
     validate_config_for_api,
 )
 from ..media import MediaProxy, MediaResult
+from ..notifications import Notifier, build_notifier_from_env
 from ..observability import LocalDiagnostics
 from ..pagination import (
     DEFAULT_PAGE_LIMIT,
@@ -108,6 +109,7 @@ from .redaction import Redactor
 from .report import ReportBuilder
 from .watchlists import (
     build_watchlist_snapshot,
+    derive_unavailable_sources,
     diff_watchlist_snapshots,
     validate_watchlist_name,
     validate_watchlist_question,
@@ -201,6 +203,7 @@ class ScoutService:
         auto_onboard: bool = True,
         auto_prune: bool | None = None,
         media_proxy: MediaProxy | None = None,
+        notifier: Notifier | None = None,
     ) -> None:
         default_dir = Path.home() / ".local" / "share" / "scout"
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
@@ -210,6 +213,7 @@ class ScoutService:
         self.manager = StoreManager(self.data_dir)
         self.media_proxy = media_proxy or MediaProxy(self.data_dir)
         self.watchlist_store = WatchlistStore(self.data_dir)
+        self.notifier: Notifier = notifier if notifier is not None else build_notifier_from_env()
         mcp_path: Path | None
         explicit_mcp_config = bool(
             mcp_config_path is not None or os.environ.get("SCOUT_MCP_CONFIG")
@@ -3456,14 +3460,21 @@ class ScoutService:
                 )
                 previous_fingerprint = previous.fingerprint if previous is not None else None
                 baseline = previous_snapshot is None or previous_fingerprint is None
+                run_events = store.list_events(run_id=run.id)
+                unavailable_sources = derive_unavailable_sources(run_events)
                 diff = diff_watchlist_snapshots(
                     previous_snapshot,
                     snapshot,
                     baseline=baseline,
+                    unavailable_sources=unavailable_sources,
                 )
                 baseline = bool(diff["baseline"])
                 changed = bool(diff["changed"])
                 summary = str(diff["summary"])
+                unknown_suppressed = int(diff.get("unknown_suppressed", 0))
+                diff_unavailable_sources = [
+                    str(item) for item in cast(list[Any], diff.get("unavailable_sources", []))
+                ]
                 change_record: WatchlistChangeRecord | None = None
                 if baseline or changed:
                     change_record = WatchlistChangeRecord(
@@ -3475,6 +3486,8 @@ class ScoutService:
                         fingerprint=fingerprint,
                         baseline=baseline,
                         changed=changed,
+                        unknown_suppressed=unknown_suppressed,
+                        unavailable_sources=diff_unavailable_sources,
                         added_evidence=cast(list[dict[str, JsonValue]], diff["added_evidence"]),
                         changed_evidence=cast(list[dict[str, JsonValue]], diff["changed_evidence"]),
                         removed_evidence=cast(list[dict[str, JsonValue]], diff["removed_evidence"]),
@@ -3492,6 +3505,17 @@ class ScoutService:
                     "summary": summary,
                     "baseline": baseline,
                     "changed": changed,
+                    "unknown_suppressed": unknown_suppressed,
+                    "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
+                    "suppressed_unknown_evidence": len(
+                        cast(list[Any], diff.get("suppressed_unknown_evidence", []))
+                    ),
+                    "suppressed_unknown_findings": len(
+                        cast(list[Any], diff.get("suppressed_unknown_findings", []))
+                    ),
+                    "suppressed_unknown_entities": len(
+                        cast(list[Any], diff.get("suppressed_unknown_entities", []))
+                    ),
                     "added_evidence": len(cast(list[Any], diff["added_evidence"])),
                     "changed_evidence": len(cast(list[Any], diff["changed_evidence"])),
                     "removed_evidence": len(cast(list[Any], diff["removed_evidence"])),
@@ -3509,6 +3533,8 @@ class ScoutService:
                         "snapshot": snapshot,
                         "changed": changed,
                         "baseline": baseline,
+                        "unknown_suppressed": unknown_suppressed,
+                        "unavailable_sources": diff_unavailable_sources,
                         "change_id": change_record.id if change_record is not None else None,
                         "change_summary": change_summary,
                         "error": None,
@@ -3546,6 +3572,8 @@ class ScoutService:
                             "fingerprint": fingerprint,
                             "baseline": baseline,
                             "changed": changed,
+                            "unknown_suppressed": unknown_suppressed,
+                            "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
                             "change_id": change_record.id if change_record is not None else None,
                             "summary": summary,
                         },
@@ -3567,11 +3595,32 @@ class ScoutService:
                                 "run_id": run.id,
                                 "fingerprint": fingerprint,
                                 "previous_fingerprint": previous_fingerprint,
+                                "unknown_suppressed": unknown_suppressed,
+                                "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
                                 "summary": summary,
                             },
                         ),
                         run_id=run.id,
                     )
+                    target_name = watchlist.selector.strip() or watchlist.name
+                    try:
+                        delivered = bool(self.notifier.notify_change(target_name))
+                    except Exception as exc:
+                        delivered = False
+                        self.diagnostics.log(
+                            "warning",
+                            "watchlist_notification_failed",
+                            watchlist_id=watchlist.id,
+                            run_id=run.id,
+                            error_type=type(exc).__name__,
+                        )
+                    if delivered:
+                        self.diagnostics.log(
+                            "info",
+                            "watchlist_notification_sent",
+                            watchlist_id=watchlist.id,
+                            run_id=run.id,
+                        )
                 self.diagnostics.log(
                     "info" if not changed else "warning",
                     "watchlist_run_completed",
@@ -3580,6 +3629,7 @@ class ScoutService:
                     watchlist_run_id=current.id,
                     changed=changed,
                     baseline=baseline,
+                    unknown_suppressed=unknown_suppressed,
                     summary=summary,
                 )
                 return
