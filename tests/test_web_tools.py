@@ -854,10 +854,7 @@ def test_mcp_server_returns_structured_errors_without_crashing(
     result = response["result"]
     assert result["isError"] is True
     payload = json.loads(result["content"][0]["text"])
-    assert payload == {
-        "error": "provider failure",
-        "provider_errors": [{"provider": "wikipedia", "error": "timeout"}],
-    }
+    assert payload == {"error": "provider failure (wikipedia: timeout)"}
 
     missing = web_server.handle_message(
         {
@@ -869,6 +866,9 @@ def test_mcp_server_returns_structured_errors_without_crashing(
     )
     assert missing is not None
     assert missing["result"]["isError"] is True
+    missing_payload = json.loads(missing["result"]["content"][0]["text"])
+    assert "error" in missing_payload
+    assert "provider_errors" not in missing_payload
 
     invalid_max = web_server.handle_message(
         {

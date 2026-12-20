@@ -136,18 +136,9 @@ class RunEngine:
                     latest_steering = current.checkpoint.get("steering")
                     if isinstance(latest_steering, list):
                         checkpoint["steering"] = latest_steering
-                if current is not None and current.status in {
-                    RunStatus.CANCELLED,
-                    RunStatus.PAUSED,
-                }:
-                    if current.status is RunStatus.CANCELLED:
-                        self.store.append_event(
-                            EventType.RUN_COMPLETED,
-                            Actor.SYSTEM,
-                            {"run_id": run.id, "status": "cancelled", "stop_reason": "cancelled"},
-                            run_id=run.id,
-                        )
-                    return current
+                stopped = self._external_stop(run)
+                if stopped is not None:
+                    return stopped
 
                 if steps >= run.max_steps:
                     return self._wrap_up(
@@ -286,6 +277,9 @@ class RunEngine:
                 checkpoint["steps"] = steps
                 checkpoint["usage"] = usage
                 self._save_checkpoint(run, checkpoint)
+                stopped = self._external_stop(run)
+                if stopped is not None:
+                    return stopped
 
                 action_name = str(action.get("action", ""))
                 if action_name == "call_tool":
@@ -1655,7 +1649,37 @@ class RunEngine:
         source = current.checkpoint if current is not None else run.checkpoint
         return dict(source)
 
+    def _external_stop(self, run: RunRecord) -> RunRecord | None:
+        """Return and finalize a run paused/cancelled externally between steps."""
+
+        current = self.store.get_run(run.id)
+        if current is None or current.status not in {RunStatus.CANCELLED, RunStatus.PAUSED}:
+            return None
+        if current.status is RunStatus.CANCELLED:
+            already_completed = any(
+                event.type is EventType.RUN_COMPLETED
+                for event in self.store.list_events(run_id=run.id)
+            )
+            if not already_completed:
+                self.store.append_event(
+                    EventType.RUN_COMPLETED,
+                    Actor.SYSTEM,
+                    {"run_id": run.id, "status": "cancelled", "stop_reason": "cancelled"},
+                    run_id=run.id,
+                )
+        return current
+
     def _save_checkpoint(self, run: RunRecord, checkpoint: dict[str, Any]) -> None:
+        current = self.store.get_run(run.id)
+        if current is not None and current.status is not run.status:
+            # Do not resurrect a run that the analyst cancelled/paused while a
+            # provider or tool call was in flight.
+            current.checkpoint = checkpoint
+            self.store.save_run(current)
+            run.status = current.status
+            run.ended_at = current.ended_at
+            run.error = current.error
+            return
         run.checkpoint = checkpoint
         self.store.save_run(run)
 

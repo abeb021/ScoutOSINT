@@ -21,7 +21,7 @@ from scout.domain.research_map import (
     FindingStatus,
     GapNode,
 )
-from scout.providers.base import LLMProvider
+from scout.providers.base import LLMProvider, LLMResponse, ProviderUsage
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.report import ReportBuilder
@@ -854,3 +854,47 @@ def test_report_methodology_and_limitations_derive_from_runs_events_and_map(
         assert "## Methodology" in html_output
         assert "## Limitations and open questions" in html_output
         assert ReportBuilder.to_pdf(report).startswith(b"%PDF")
+
+
+def test_external_cancel_during_provider_call_is_not_overwritten(tmp_path: Path) -> None:
+    class CancellingProvider(LLMProvider):
+        name = "cancel-probe"
+        model = "cancel-probe"
+
+        def __init__(self) -> None:
+            self.cancel_run: Any = None
+
+        def complete(
+            self,
+            messages: list[dict[str, str]],
+            *,
+            metadata: dict[str, Any] | None = None,
+            response_schema: dict[str, Any] | None = None,
+        ) -> LLMResponse:
+            assert isinstance(metadata, dict)
+            run_id = str(metadata["run_id"])
+            assert metadata["case_id"]
+            assert self.cancel_run is not None
+            self.cancel_run(run_id)
+            return LLMResponse(
+                provider=self.name,
+                model=self.model,
+                content='{"action":"finish","summary":"should not be returned"}',
+                usage=ProviderUsage(input_tokens=1, output_tokens=1),
+            )
+
+    provider = CancellingProvider()
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        provider.cancel_run = lambda run_id: service.cancel_run(case_id, run_id)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.UNRESTRICTED, max_steps=4, background=False
+        )
+        assert run.status is RunStatus.CANCELLED
+        store = service.manager.get_store(case_id)
+        events = store.list_events(run_id=run.id)
+        assert [e.type for e in events].count(EventType.RUN_COMPLETED) == 1
+        completed = next(e for e in events if e.type is EventType.RUN_COMPLETED)
+        assert completed.payload["status"] == "cancelled"
+        assert not any(e.type is EventType.REPORT_GENERATED for e in events)
+        assert store.verify_event_chain() is True

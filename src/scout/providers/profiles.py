@@ -717,7 +717,10 @@ class ProviderConfigStore:
             capabilities = provider.capabilities.model_dump(mode="json")
             smoke_messages = [{"role": "user", "content": _SMOKE_PROMPT}]
             try:
-                response = provider.complete(smoke_messages, metadata={"smoke": True})
+                response = provider.complete(
+                    smoke_messages,
+                    metadata={"smoke": True, "opencode_session": "ses_scout_provider_test"},
+                )
             except ProviderError:
                 # DemoProvider speaks the internal JSON planner-state protocol rather
                 # than plain natural-language prompts; give it a minimal finish state.
@@ -734,7 +737,7 @@ class ProviderConfigStore:
                 )
                 response = provider.complete(
                     [{"role": "user", "content": fallback_state}],
-                    metadata={"smoke": True},
+                    metadata={"smoke": True, "opencode_session": "ses_scout_provider_test"},
                 )
             preview = response.content[:200]
             if effective_key:

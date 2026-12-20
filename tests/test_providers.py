@@ -134,13 +134,15 @@ def test_openai_compatible_opencode_go_headers_and_stable_session_header() -> No
     third = provider.complete(
         [{"role": "user", "content": "{}"}], metadata={"case_id": "case_other"}
     )
+    fourth = provider.complete([{"role": "user", "content": "{}"}])
     client.close()
-    assert first.content == second.content == third.content
-    assert len(captured) == 3
+    assert first.content == second.content == third.content == fourth.content
+    assert len(captured) == 4
     for entry in captured:
         assert entry["headers"]["authorization"] == "Bearer oc_sk_test"
         assert entry["headers"]["user-agent"] == "ScoutOSINT/0.2 (+local-research-harness)"
     assert captured[0]["headers"]["x-opencode-session"] == "ses_case_abc"
     assert captured[1]["headers"]["x-opencode-session"] == "ses_case_abc"
     assert captured[2]["headers"]["x-opencode-session"] == "ses_case_other"
+    assert captured[3]["headers"]["x-opencode-session"] == "ses_scout_default"
     assert captured[0]["body"]["model"] == "deepseek-v4.1-flash"

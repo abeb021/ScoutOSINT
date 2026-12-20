@@ -110,9 +110,11 @@ class OpenAICompatibleProvider(LLMProvider):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if "opencode.ai/inference/" in self.base_url.lower():
-            session_id = self._opencode_session_id(metadata)
-            if session_id:
-                headers["x-opencode-session"] = session_id
+            # OpenCode Go requires a stable session header on every request;
+            # use a deterministic fallback for smoke tests/callers without metadata.
+            headers["x-opencode-session"] = (
+                self._opencode_session_id(metadata) or "ses_scout_default"
+            )
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,

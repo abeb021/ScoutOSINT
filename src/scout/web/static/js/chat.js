@@ -2,6 +2,20 @@ function payloadOf(event) {
   return event && typeof event.payload === "object" && event.payload ? event.payload : {};
 }
 
+function toolErrorText(raw, max = 240) {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed && typeof parsed === "object" && typeof parsed.error === "string") {
+      return shortText(parsed.error, max);
+    }
+  } catch (_) {
+    // plain-text tool error
+  }
+  return shortText(value, max);
+}
+
 function shortText(value, max = 220) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "";
@@ -494,7 +508,7 @@ function activityItemsFromEvents(runEvents) {
       const status = String(p.status || "ok").toLowerCase();
       item.status = ["ok", "success", "completed", "cached"].includes(status) ? "ok" : "error";
       item.duration = p.duration_ms ?? null;
-      if (p.error) item.error = shortText(String(p.error), 240);
+      if (p.error) item.error = toolErrorText(p.error, 240);
     } else if (event.type === "tool_call_denied") {
       const id = String(p.tool_call_id || "");
       const item = id ? toolsById.get(id) : null;

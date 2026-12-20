@@ -198,10 +198,21 @@ def _error_result(
     *,
     provider_errors: list[Any] | None = None,
 ) -> dict[str, Any]:
-    return _tool_result(
-        {"error": message, "provider_errors": provider_errors or []},
-        is_error=True,
-    )
+    details: list[str] = []
+    for item in provider_errors or []:
+        if isinstance(item, dict):
+            provider = str(item.get("provider") or item.get("name") or "").strip()
+            detail = str(item.get("error") or item.get("message") or "").strip()
+            if provider and detail:
+                details.append(f"{provider}: {detail}")
+            elif provider or detail:
+                details.append(provider or detail)
+        else:
+            value = str(item).strip()
+            if value:
+                details.append(value)
+    text = f"{message} ({'; '.join(details)})" if details else message
+    return _tool_result({"error": text}, is_error=True)
 
 
 def _required_string(arguments: dict[str, Any], key: str) -> str:
