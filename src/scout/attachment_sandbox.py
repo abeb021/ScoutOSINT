@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .domain.base import utc_now
+from .security.sandbox import bubblewrap_mount_args, minimal_sandbox_env
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -575,6 +576,8 @@ def run_sandboxed_command(
             "run",
             "--rm",
             "-i",
+            "--user",
+            "65534:65534",
             "--network",
             "none",
             "--read-only",
@@ -596,17 +599,18 @@ def run_sandboxed_command(
     else:
         sandbox_argv = [
             "bwrap",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
+            *bubblewrap_mount_args(),
             "--proc",
             "/proc",
+            "--dev",
+            "/dev",
             "--tmpfs",
             "/tmp",
             "--die-with-parent",
             "--unshare-all",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
             "--",
             *argv,
         ]
@@ -619,6 +623,7 @@ def run_sandboxed_command(
             timeout=timeout,
             shell=False,
             check=False,
+            env=minimal_sandbox_env(),
         )
     except subprocess.TimeoutExpired:
         return _sandbox_result(

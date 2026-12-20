@@ -18,6 +18,9 @@ _ALLOWED_TOP_CONFIGS = {
     "watchlists.json",
 }
 _ARCHIVE_PREFIX = "data/"
+MAX_BACKUP_ENTRIES = 50_000
+MAX_BACKUP_MEMBER_BYTES = 128_000_000
+MAX_BACKUP_UNCOMPRESSED_BYTES = 512_000_000
 
 
 def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
@@ -30,11 +33,21 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
     cases_root = root / "cases"
     if cases_root.exists():
         for path in sorted(cases_root.rglob("*")):
+            if path.is_symlink():
+                continue
             if path.is_file():
+                try:
+                    path.resolve().relative_to(root)
+                except ValueError:
+                    continue
                 files.append(path)
     for name in sorted(_ALLOWED_TOP_CONFIGS):
         candidate = root / name
-        if candidate.exists() and candidate.is_file():
+        if candidate.exists() and not candidate.is_symlink() and candidate.is_file():
+            try:
+                candidate.resolve().relative_to(root)
+            except ValueError:
+                continue
             files.append(candidate)
     case_ids = sorted(
         {
@@ -56,6 +69,10 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
         for path in files:
             rel = path.relative_to(root).as_posix()
             archive.write(path, f"{_ARCHIVE_PREFIX}{rel}")
+    try:
+        archive_path.chmod(0o600)
+    except OSError:
+        pass
     return {
         "output": str(archive_path),
         "files": len(files),
@@ -67,8 +84,13 @@ def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
 def _safe_archive_rel(name: str) -> str | None:
     if not name.startswith(_ARCHIVE_PREFIX):
         return None
+    if "\\" in name or "\x00" in name:
+        return None
     rel = name[len(_ARCHIVE_PREFIX) :]
-    if not rel or rel.startswith("/") or "\\" in rel:
+    if not rel or rel.startswith("/"):
+        return None
+    raw_parts = rel.split("/")
+    if any(part in {"..", ".", ""} for part in raw_parts):
         return None
     parts = Path(rel).parts
     if any(part in {"..", ""} for part in parts):
@@ -89,23 +111,52 @@ def restore_backup(
 
     root = Path(data_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
     restored_files = 0
     skipped_files = 0
     case_ids: set[str] = set()
     config_files: list[str] = []
     with zipfile.ZipFile(Path(archive_path).expanduser().resolve(), "r") as archive:
-        for info in archive.infolist():
+        infos = archive.infolist()
+        if len(infos) > MAX_BACKUP_ENTRIES:
+            raise ValueError(f"backup archive contains too many entries (max {MAX_BACKUP_ENTRIES})")
+        declared_total = sum(max(0, info.file_size) for info in infos)
+        if declared_total > MAX_BACKUP_UNCOMPRESSED_BYTES:
+            raise ValueError("backup archive exceeds uncompressed size limit")
+        for info in infos:
             if info.is_dir():
                 continue
+            if info.file_size > MAX_BACKUP_MEMBER_BYTES:
+                raise ValueError(f"backup archive member too large: {info.filename}")
             rel = _safe_archive_rel(info.filename)
             if rel is None:
                 continue
             target = root / rel
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                resolved_parent = target.parent.resolve()
+                resolved_parent.relative_to(root)
+            except (OSError, ValueError):
+                skipped_files += 1
+                continue
+            if target.is_symlink():
+                skipped_files += 1
+                continue
             if target.exists() and not overwrite:
                 skipped_files += 1
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(info.filename))
+            with archive.open(info) as handle:
+                data = handle.read(MAX_BACKUP_MEMBER_BYTES + 1)
+            if len(data) > MAX_BACKUP_MEMBER_BYTES:
+                raise ValueError(f"backup archive member too large: {info.filename}")
+            target.write_bytes(data)
+            try:
+                target.chmod(0o600)
+            except OSError:
+                pass
             restored_files += 1
             parts = Path(rel).parts
             if parts[0] == "cases" and len(parts) >= 2:

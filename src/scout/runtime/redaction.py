@@ -23,8 +23,12 @@ SECRET_RULES: tuple[RedactionRule, ...] = (
     RedactionRule(
         name="api_key",
         pattern=(
-            r"(?i)(api[_-]?key|access[_-]?token|secret|password)"
+            r"(?i)(?:"
+            r"(api[_-]?key|access[_-]?token|secret|password)"
             r"(\s*[:=]\s*)[\"']?[A-Za-z0-9._~+/=-]{6,}"
+            r"|(?:sk|ghp|gho|ghu|ghs|github_pat|xoxb|xoxp|AKIA|AIza)"
+            r"[A-Za-z0-9._~+/=-]{10,}"
+            r")"
         ),
     ),
 )

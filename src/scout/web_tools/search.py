@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 
+from ..security.http_bounds import bounded_client_scope
 from .fetch import USER_AGENT
 
 DEFAULT_TIMEOUT = 8.0
@@ -46,15 +47,13 @@ _GITHUB_HEADERS = {
 
 @contextmanager
 def _client_scope(client: httpx.Client | None, timeout: float) -> Iterator[httpx.Client]:
-    if client is not None:
-        yield client
-        return
-    with httpx.Client(
+    with bounded_client_scope(
+        client,
         timeout=timeout,
         follow_redirects=True,
-        headers={"User-Agent": USER_AGENT},
-    ) as owned:
-        yield owned
+        error_factory=ValueError,
+    ) as bounded:
+        yield bounded
 
 
 def _collapse(value: str) -> str:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
 
 from .domain.base import utc_now
+from .security.files import ensure_private_dir
 
 
 class LocalDiagnostics:
@@ -15,7 +17,17 @@ class LocalDiagnostics:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.path.parent)
+        if not self.path.exists():
+            try:
+                self.path.touch(mode=0o600, exist_ok=True)
+            except OSError:
+                pass
+        else:
+            try:
+                self.path.chmod(0o600)
+            except OSError:
+                pass
         self._lock = threading.Lock()
 
     def log(self, level: str, event: str, **fields: Any) -> dict[str, Any]:
@@ -27,7 +39,12 @@ class LocalDiagnostics:
         }
         line = json.dumps(record, sort_keys=True, default=str)
         with self._lock:
-            with self.path.open("a", encoding="utf-8") as handle:
+            fd = os.open(
+                self.path,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                0o600,
+            )
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
         return record
 

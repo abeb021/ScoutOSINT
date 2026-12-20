@@ -130,6 +130,11 @@ def _verify_wheel_import(path: Path, version: str) -> None:
         extract_dir = Path(tmp) / "site"
         extract_dir.mkdir()
         with ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.startswith("/") or "\\" in name:
+                    raise SystemExit(f"unsafe wheel member path: {name}")
+                if ".." in Path(name).parts:
+                    raise SystemExit(f"unsafe wheel member path: {name}")
             archive.extractall(extract_dir)
         env = {
             key: value

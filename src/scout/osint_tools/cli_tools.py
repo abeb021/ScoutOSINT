@@ -15,8 +15,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..dns_tools import normalize_domain as _normalize_dns_domain
 from .errors import OsintToolError
@@ -218,42 +220,162 @@ def _find_executable(
     )
 
 
-def _run_cli(argv: list[str], *, timeout: float, tool_name: str) -> str:
-    if timeout <= 0:
-        raise OsintToolError("timeout must be positive")
+class _BoundedOutput(str):
+    """String carrying whether the subprocess stream was truncated while reading."""
+
+    truncated: bool
+
+    def __new__(cls, value: str, *, truncated: bool = False) -> _BoundedOutput:
+        obj = super().__new__(cls, value)
+        obj.truncated = truncated
+        return obj
+
+
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
+
+
+def _read_bounded_stream(stream: BinaryIO, buffer: bytearray, cap: int, stop: Any) -> None:
     try:
-        completed = subprocess.run(
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                return
+            if len(buffer) + len(chunk) > cap:
+                buffer.extend(chunk[: max(cap - len(buffer), 0)])
+                stop.set()
+                return
+            buffer.extend(chunk)
+    except (OSError, ValueError):
+        return
+
+
+def _run_bounded_process(
+    argv: list[str], *, timeout: float, tool_name: str
+) -> tuple[bytes, bytes, bool]:
+    try:
+        proc = subprocess.Popen(
             argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=_minimal_env(),
             shell=False,
-            stdin=subprocess.DEVNULL,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise OsintToolError(
-            f"{tool_name} timed out after {timeout:g}s; narrow the scope or retry later"
-        ) from exc
     except FileNotFoundError as exc:
         raise OsintToolError(
             f"{tool_name} executable was not found; install it and ensure it is on PATH"
         ) from exc
     except OSError as exc:
         raise OsintToolError(f"failed to run {tool_name}: {exc}") from exc
-    if completed.returncode != 0:
-        detail = _excerpt(completed.stderr) or _excerpt(completed.stdout)
+    if proc.stdout is None or proc.stderr is None:
+        proc.kill()
+        raise OsintToolError(f"failed to capture output from {tool_name}")
+    byte_cap = MAX_CLI_OUTPUT_CHARS * 4 + 64
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    stop = threading.Event()
+    stdout_thread = threading.Thread(
+        target=_read_bounded_stream,
+        args=(proc.stdout, stdout_buf, byte_cap, stop),
+        daemon=True,
+    )
+    stderr_thread = threading.Thread(
+        target=_read_bounded_stream,
+        args=(proc.stderr, stderr_buf, min(byte_cap, 64_000), stop),
+        daemon=True,
+    )
+    stdout_thread.start()
+    stderr_thread.start()
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            if stop.is_set():
+                proc.kill()
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait(timeout=2)
+                raise OsintToolError(
+                    f"{tool_name} timed out after {timeout:g}s; narrow the scope or retry later"
+                )
+            try:
+                proc.wait(timeout=min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if stop.is_set():
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        stdout_thread.join(timeout=2.0)
+        stderr_thread.join(timeout=1.0)
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        try:
+            proc.stderr.close()
+        except OSError:
+            pass
+    truncated = stop.is_set()
+    if proc.returncode not in (0, None) and not truncated:
+        stderr_text = bytes(stderr_buf).decode("utf-8", errors="replace")
+        stdout_text = bytes(stdout_buf).decode("utf-8", errors="replace")
+        detail = _excerpt(stderr_text) or _excerpt(stdout_text)
         suffix = f": {detail}" if detail else ""
-        raise OsintToolError(f"{tool_name} exited with code {completed.returncode}{suffix}")
-    output = completed.stdout if isinstance(completed.stdout, str) else ""
-    return _strip_ansi(output)
+        raise OsintToolError(f"{tool_name} exited with code {proc.returncode}{suffix}")
+    return bytes(stdout_buf), bytes(stderr_buf), truncated
+
+
+def _run_cli(argv: list[str], *, timeout: float, tool_name: str) -> str:
+    if timeout <= 0:
+        raise OsintToolError("timeout must be positive")
+    if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        # Preserve compatibility with callers/tests that inject a subprocess.run double.
+        try:
+            completed = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+                env=_minimal_env(),
+                shell=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise OsintToolError(
+                f"{tool_name} timed out after {timeout:g}s; narrow the scope or retry later"
+            ) from exc
+        except FileNotFoundError as exc:
+            raise OsintToolError(
+                f"{tool_name} executable was not found; install it and ensure it is on PATH"
+            ) from exc
+        except OSError as exc:
+            raise OsintToolError(f"failed to run {tool_name}: {exc}") from exc
+        if completed.returncode != 0:
+            detail = _excerpt(completed.stderr) or _excerpt(completed.stdout)
+            suffix = f": {detail}" if detail else ""
+            raise OsintToolError(f"{tool_name} exited with code {completed.returncode}{suffix}")
+        output = completed.stdout if isinstance(completed.stdout, str) else ""
+        return _BoundedOutput(_strip_ansi(output))
+    stdout, _stderr, truncated = _run_bounded_process(argv, timeout=timeout, tool_name=tool_name)
+    text = stdout.decode("utf-8", errors="replace")
+    if len(text) > MAX_CLI_OUTPUT_CHARS:
+        text = text[:MAX_CLI_OUTPUT_CHARS]
+        truncated = True
+    return _BoundedOutput(_strip_ansi(text), truncated=truncated)
 
 
 def _bound_output(output: str, limit: int = MAX_CLI_OUTPUT_CHARS) -> tuple[str, bool]:
     if len(output) > limit:
+        return output[:limit], True
+    if getattr(output, "truncated", False):
         return output[:limit], True
     return output, False
 

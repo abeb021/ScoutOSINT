@@ -15,6 +15,7 @@ from pydantic import Field
 
 from .domain.base import NonEmptyStr, ScoutModel
 from .domain.tools import RateLimit
+from .security.files import secure_write_text
 from .tools.gateway import (
     MCPGateway,
     MCPServerConfig,
@@ -419,17 +420,12 @@ class MCPConfigStore:
 
     def save(self, configs: list[MCPServerConfig]) -> None:
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             payload = [config.model_dump(mode="json") for config in configs]
-            tmp_path = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp_path.write_text(
-                json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            secure_write_text(
+                self.path,
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
             )
-            tmp_path.replace(self.path)
-            try:
-                self.path.chmod(0o600)
-            except OSError:
-                pass
 
     def upsert(self, config: MCPServerConfig) -> list[MCPServerConfig]:
         validate_config_for_api(config)

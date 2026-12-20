@@ -757,7 +757,8 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     if method in {"notifications/initialized", "notifications/cancelled"}:
         return None
     if method == "initialize":
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
@@ -768,7 +769,8 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "tools/list":
         result = {"tools": _visible_tools()}
     elif method == "tools/call":
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
         name = str(params.get("name", ""))
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):

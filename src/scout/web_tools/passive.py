@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..security.http_bounds import bounded_client_scope
 from .fetch import USER_AGENT, WebToolError
 
 DEFAULT_TIMEOUT = 10.0
@@ -33,15 +34,13 @@ _DATE_RE = re.compile(r"^\d{8}$")
 
 @contextmanager
 def _client_scope(client: httpx.Client | None, timeout: float) -> Iterator[httpx.Client]:
-    if client is not None:
-        yield client
-        return
-    with httpx.Client(
+    with bounded_client_scope(
+        client,
         timeout=timeout,
         follow_redirects=True,
-        headers={"User-Agent": USER_AGENT},
-    ) as owned:
-        yield owned
+        error_factory=WebToolError,
+    ) as bounded:
+        yield bounded
 
 
 def _clean_domain(domain: str) -> str:

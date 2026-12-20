@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import os
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -66,9 +67,37 @@ from .models import (
     WatchlistCreateRequest,
     WatchlistUpdateRequest,
 )
+from .security_middleware import (
+    BUNDLE_BODY_LIMIT,
+    SecurityGuardMiddleware,
+    _attachment_body_limit,
+)
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 _OPTIONAL_BODY: Any = Body(default=None)
+
+
+async def _read_limited_body(request: Request, limit: int) -> bytes:
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid Content-Length header") from exc
+        if declared < 0:
+            raise HTTPException(status_code=400, detail="invalid Content-Length header")
+        if declared > limit:
+            raise HTTPException(status_code=413, detail=f"request body exceeds {limit} byte limit")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail=f"request body exceeds {limit} byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _service_from_request(request: Request) -> ScoutService:
@@ -132,6 +161,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.service = svc
+    app.add_middleware(SecurityGuardMiddleware)
 
     @app.exception_handler(KeyError)
     async def _key_error(_: Request, exc: KeyError) -> JSONResponse:
@@ -188,10 +218,31 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 "<h1>Scout AI</h1><p>Web UI assets are missing.</p>", status_code=404
             )
         token = current_service(request).token
-        content = index_path.read_text(encoding="utf-8").replace(
-            "__SCOUT_TOKEN__", html.escape(token, quote=True)
+        nonce = secrets.token_urlsafe(18)
+        content = (
+            index_path.read_text(encoding="utf-8")
+            .replace("__SCOUT_TOKEN__", html.escape(token, quote=True))
+            .replace("__SCOUT_NONCE__", nonce)
         )
-        return HTMLResponse(content)
+        csp = (
+            "default-src 'self'; "
+            f"script-src 'self' 'nonce-{nonce}'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "connect-src 'self'; "
+            "font-src 'self'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'"
+        )
+        return HTMLResponse(
+            content,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": csp,
+            },
+        )
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
@@ -371,7 +422,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     @app.get(
         "/api/providers/{profile_id}/models",
-        dependencies=[Depends(require_token)],
+        dependencies=[Depends(require_analyst)],
     )
     def list_provider_models(profile_id: str, request: Request) -> dict[str, Any]:
         return current_service(request).list_provider_models(profile_id)
@@ -480,7 +531,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     @app.post("/api/cases/import", dependencies=[Depends(require_admin)])
     async def import_case(request: Request) -> dict[str, Any]:
-        body = await request.body()
+        body = await _read_limited_body(request, BUNDLE_BODY_LIMIT)
         if not body:
             raise ValueError("empty case bundle body")
         case = current_service(request).import_case(body)
@@ -542,7 +593,12 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 headers={
                     "Content-Disposition": (
                         f'inline; filename="{diagram_download_filename(case_id, "svg")}"'
-                    )
+                    ),
+                    "Content-Security-Policy": (
+                        "default-src 'none'; img-src http: https:; "
+                        "style-src 'unsafe-inline'; sandbox"
+                    ),
+                    "Cache-Control": "no-store",
                 },
             )
         if fmt != "json":
@@ -740,8 +796,18 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         dependencies=[Depends(require_token)],
     )
     def get_evidence_raw(case_id: str, evidence_id: str, request: Request) -> Response:
-        raw, content_type = current_service(request).get_evidence_raw(case_id, evidence_id)
-        return Response(content=raw, media_type=content_type)
+        raw, _content_type = current_service(request).get_evidence_raw(case_id, evidence_id)
+        safe_name = sanitize_filename(evidence_id).replace('"', "")
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="evidence-{safe_name}.bin"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "no-store",
+            },
+        )
 
     # -------------------------------------------------------------- attachments
 
@@ -753,7 +819,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_analyst)],
         source: str | None = None,
     ) -> dict[str, Any]:
-        body = await request.body()
+        body = await _read_limited_body(request, _attachment_body_limit())
         record = current_service(request).add_attachment(
             case_id,
             filename,
@@ -1081,7 +1147,17 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 ReportBuilder.to_markdown(report), media_type="text/markdown; charset=utf-8"
             )
         if format == "html":
-            return HTMLResponse(ReportBuilder.to_html(report))
+            return HTMLResponse(
+                ReportBuilder.to_html(report),
+                headers={
+                    "Content-Security-Policy": (
+                        "default-src 'none'; style-src 'unsafe-inline'; "
+                        "img-src 'none'; base-uri 'none'; form-action 'none'; "
+                        "frame-ancestors 'none'"
+                    ),
+                    "Cache-Control": "no-store",
+                },
+            )
         if format == "pdf":
             return Response(
                 content=ReportBuilder.to_pdf(report),
@@ -1155,7 +1231,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
         from ..backup import restore_backup
 
-        body = await request.body()
+        body = await _read_limited_body(request, BUNDLE_BODY_LIMIT)
         if not body:
             raise ValueError("empty backup archive body")
         service_obj = current_service(request)

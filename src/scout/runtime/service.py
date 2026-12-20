@@ -82,6 +82,7 @@ from ..providers.profiles import (
     provider_label_from_provider,
 )
 from ..search import search_cases
+from ..security.files import ensure_private_dir, secure_write_text
 from ..store.case_store import SCHEMA_VERSION, StoreManager
 from ..store.models import (
     ApprovalRecord,
@@ -204,7 +205,7 @@ class ScoutService:
         default_dir = Path.home() / ".local" / "share" / "scout"
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
         self.data_dir = Path(resolved).expanduser().resolve()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.data_dir)
         self.provider_store = ProviderConfigStore(self.data_dir)
         self.manager = StoreManager(self.data_dir)
         self.media_proxy = media_proxy or MediaProxy(self.data_dir)
@@ -342,13 +343,13 @@ class ScoutService:
         if token_path.exists():
             existing = token_path.read_text(encoding="utf-8").strip()
             if existing:
+                try:
+                    token_path.chmod(0o600)
+                except OSError:
+                    pass
                 return existing
         token = secrets.token_urlsafe(32)
-        token_path.write_text(token + "\n", encoding="utf-8")
-        try:
-            token_path.chmod(0o600)
-        except OSError:
-            pass
+        secure_write_text(token_path, token + "\n", mode=0o600)
         return token
 
     def close(self) -> None:
@@ -1250,6 +1251,8 @@ class ScoutService:
         run_id: str | None,
         limit: int | None,
     ) -> Any:
+        if after_seq < 0:
+            raise ValueError("after_seq must be >= 0")
         if limit is None:
             return [
                 event.model_dump(mode="json")
@@ -3217,12 +3220,16 @@ class ScoutService:
         self, watchlist_id: str, *, limit: int | None = None
     ) -> list[WatchlistChangeRecord]:
         self.watchlist_store.get_watchlist(watchlist_id)
+        if limit is not None and (limit < 1 or limit > 1000):
+            raise ValueError("limit must be between 1 and 1000")
         return self.watchlist_store.list_changes(watchlist_id, limit=limit)
 
     def list_watchlist_runs(
         self, watchlist_id: str, *, limit: int | None = None
     ) -> list[WatchlistRunRecord]:
         self.watchlist_store.get_watchlist(watchlist_id)
+        if limit is not None and (limit < 1 or limit > 1000):
+            raise ValueError("limit must be between 1 and 1000")
         return self.watchlist_store.list_runs(watchlist_id, limit=limit)
 
     def _latest_active_watchlist_run(self, watchlist_id: str) -> WatchlistRunRecord | None:

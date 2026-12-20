@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from ..security.http_bounds import bounded_client_scope
+
 USER_AGENT = "ScoutOSINT/0.2 (+local-research-harness)"
 CLOUDFLARE_DOH_ENDPOINT = "https://cloudflare-dns.com/dns-query"
 GOOGLE_DOH_ENDPOINT = "https://dns.google/resolve"
@@ -141,14 +143,15 @@ def _request_json(
     headers: dict[str, str],
 ) -> Any:
     params = {"name": domain, "type": record_type}
-    if client is not None:
-        response = client.get(url, params=params, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        return response.json()
-    with httpx.Client(timeout=timeout, follow_redirects=True) as owned:
-        response = owned.get(url, params=params, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        return response.json()
+    with bounded_client_scope(
+        client,
+        timeout=timeout,
+        follow_redirects=True,
+        error_factory=ValueError,
+    ) as bounded:
+        response = bounded.get(url, params=params, headers=headers, timeout=timeout)
+    response.raise_for_status()
+    return response.json()
 
 
 def _error_text(exc: Exception) -> str:

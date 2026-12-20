@@ -25,8 +25,12 @@ from pydantic import Field, model_validator
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.tools import NoiseLevel, RateLimit, ToolClass, ToolCost, ToolManifest
+from ..security.sandbox import bubblewrap_mount_args
 
 _ENV_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+MAX_MCP_RESPONSE_CHARS = 4_000_000
+MAX_TOOL_OUTPUT_CHARS = 4_000_000
+MAX_TOOL_ARGUMENT_CHARS = 1_000_000
 
 
 class ToolGatewayError(RuntimeError):
@@ -175,20 +179,27 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
     if config.sandbox is SandboxMode.BUBBLEWRAP:
         if shutil.which("bwrap") is None:
             raise ToolGatewayError("sandbox='bubblewrap' requested but 'bwrap' is not installed")
+        extra_paths: list[str] = []
+        if config.command.startswith("/") and Path(config.command).exists():
+            extra_paths.append(config.command)
         argv = [
             "bwrap",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
+            *bubblewrap_mount_args(include_etc=True, extra_readonly_paths=extra_paths),
             "--proc",
             "/proc",
+            "--dev",
+            "/dev",
             "--tmpfs",
             "/tmp",
             "--die-with-parent",
             "--unshare-pid",
             "--unshare-uts",
+            "--unshare-ipc",
+            "--unshare-user",
+            "--unshare-cgroup",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
         ]
         if not config.allow_network:
             argv.append("--unshare-net")
@@ -202,6 +213,8 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
             "run",
             "--rm",
             "-i",
+            "--user",
+            "65534:65534",
             "--read-only",
             "--tmpfs",
             "/tmp",
@@ -320,11 +333,20 @@ class _MCPServerProcess:
                 readable, _, _ = select.select([self.proc.stdout], [], [], remaining)
                 if not readable:
                     raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
-                line = self.proc.stdout.readline()
+                line = self.proc.stdout.readline(MAX_MCP_RESPONSE_CHARS + 1)
                 if not line:
                     raise ToolGatewayError(
                         f"MCP server {self.config.id} exited during {method} "
                         f"(code={self.proc.poll()})"
+                    )
+                if len(line) > MAX_MCP_RESPONSE_CHARS:
+                    try:
+                        self.proc.kill()
+                    except OSError:
+                        pass
+                    raise ToolGatewayError(
+                        f"MCP server {self.config.id} response exceeded "
+                        f"{MAX_MCP_RESPONSE_CHARS} character limit"
                     )
                 line = line.strip()
                 if not line:
@@ -333,13 +355,17 @@ class _MCPServerProcess:
                     response = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(response, dict):
+                    continue
                 if response.get("id") != request_id:
                     continue
                 if "error" in response:
                     error = response["error"]
-                    raise ToolGatewayError(
-                        f"MCP server {self.config.id} error: {error.get('message', error)}"
-                    )
+                    if isinstance(error, dict):
+                        error_message: Any = error.get("message", error)
+                    else:
+                        error_message = error
+                    raise ToolGatewayError(f"MCP server {self.config.id} error: {error_message}")
                 result = response.get("result", {})
                 return result if isinstance(result, dict) else {"result": result}
 
@@ -568,6 +594,7 @@ class MCPGateway:
         self._check_circuit(tool_id)
         started = time.monotonic()
         try:
+            validate_tool_arguments(manifest, arguments)
             result = process.request(
                 "tools/call",
                 {"name": tool_name, "arguments": arguments},
@@ -576,6 +603,10 @@ class MCPGateway:
             if result.get("isError") is True:
                 raise ToolGatewayError(_extract_text(result) or f"tool {tool_id} returned an error")
             raw_text = _extract_text(result)
+            if len(raw_text) > MAX_TOOL_OUTPUT_CHARS:
+                raise ToolGatewayError(
+                    f"tool {tool_id} output exceeded {MAX_TOOL_OUTPUT_CHARS} character limit"
+                )
             parsed: Any | None = None
             content_type = "text/plain"
             try:
@@ -617,10 +648,33 @@ class MCPGateway:
         self.close()
 
 
+def validate_tool_arguments(manifest: ToolManifest, arguments: dict[str, Any]) -> None:
+    """Validate tool arguments against the manifest's input JSON Schema."""
+
+    if not isinstance(arguments, dict):
+        raise ToolGatewayError(f"tool arguments for {manifest.id} must be a JSON object")
+    serialized_length = len(json.dumps(arguments, sort_keys=True, default=str))
+    if serialized_length > MAX_TOOL_ARGUMENT_CHARS:
+        raise ToolGatewayError(
+            f"tool arguments for {manifest.id} exceeded {MAX_TOOL_ARGUMENT_CHARS} character limit"
+        )
+    try:
+        validator = Draft202012Validator(manifest.input_schema)
+    except SchemaError as exc:
+        raise ToolGatewayError(f"invalid input schema for {manifest.id}: {exc.message}") from exc
+    try:
+        validator.validate(arguments)
+    except JsonSchemaValidationError as exc:
+        location = ".".join(str(part) for part in exc.absolute_path) or "<root>"
+        raise ToolGatewayError(
+            f"tool argument validation failed for {manifest.id} at {location}: {exc.message}"
+        ) from exc
+
+
 def validate_tool_output(manifest: ToolManifest, parsed_json: Any | None) -> None:
     """Validate JSON tool output against the manifest's output schema when available."""
 
-    if parsed_json is None or not manifest.output_validator:
+    if not manifest.output_validator or parsed_json is None:
         return
     try:
         validator = Draft202012Validator(manifest.output_schema)
@@ -638,10 +692,16 @@ def _extract_text(result: dict[str, Any]) -> str:
     content = result.get("content", [])
     if isinstance(content, list):
         parts: list[str] = []
+        total = 0
         for item in content:
             if isinstance(item, dict) and item.get("type") == "text":
                 text = item.get("text")
                 if isinstance(text, str):
+                    total += len(text)
+                    if total > MAX_TOOL_OUTPUT_CHARS:
+                        raise ToolGatewayError(
+                            f"tool output exceeded {MAX_TOOL_OUTPUT_CHARS} character limit"
+                        )
                     parts.append(text)
         return "\n".join(parts)
     return ""
