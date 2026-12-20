@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -66,6 +67,18 @@ def make_client(tmp_path: Path) -> Iterator[TestClient]:
         service.close()
 
 
+def _unwrap_state(content: str) -> dict[str, Any]:
+    match = re.match(
+        r"\A<<<UNTRUSTED_DATA_([0-9a-f]{16})>>>\n(.*)\n<<<END_UNTRUSTED_DATA_\1>>>\Z",
+        content,
+        re.DOTALL,
+    )
+    assert match is not None
+    parsed = json.loads(match.group(2))
+    assert isinstance(parsed, dict)
+    return parsed
+
+
 def _create_case(service: ScoutService, question: str = "Initial session question") -> str:
     return service.create_case(
         title="Chat session",
@@ -101,7 +114,7 @@ def test_chat_message_emits_event_and_enters_planner_state(tmp_path: Path) -> No
         assert user_events[0].payload["run_id"] == run.id
         assert events[0].type is EventType.USER_MESSAGE
 
-        first_state = json.loads(provider.messages[0][1]["content"])
+        first_state = _unwrap_state(provider.messages[0][1]["content"])
         assert first_state["user_message"] == "Follow-up: check example.com"
         assert first_state["active_request"] == "Follow-up: check example.com"
         assert first_state["case"]["question"] == "Initial session question"
@@ -117,7 +130,7 @@ def test_chat_message_emits_event_and_enters_planner_state(tmp_path: Path) -> No
             background=False,
         )
         assert second.status is RunStatus.COMPLETED
-        second_state = json.loads(provider.messages[1][1]["content"])
+        second_state = _unwrap_state(provider.messages[1][1]["content"])
         assert second_state["user_message"] == "Second follow-up: inspect WHOIS"
         second_events = store.list_events(run_id=second.id)
         second_messages = [event for event in second_events if event.type is EventType.USER_MESSAGE]

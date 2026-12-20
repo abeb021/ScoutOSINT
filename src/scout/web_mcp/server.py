@@ -76,10 +76,12 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "web_fetch",
         "description": (
-            "Fetch a public http(s) page with hard timeout, private/internal address "
-            "blocking, manual redirect validation, size limits, and extracted "
-            "title/description/text/links. JavaScript-rendered pages fall back to metadata "
-            "and same-origin bundle strings/links; never execute page scripts."
+            "Fetch a public http(s) page in the default direct lane (crawl-lane callers "
+            "can opt into robots.txt enforcement) with hard timeout, private/internal "
+            "address blocking, manual redirect validation, size limits, per-host rate "
+            "limiting, bounded per-fetcher caching, and extracted title/description/text/"
+            "links. JavaScript-rendered pages fall back to metadata and same-origin bundle "
+            "strings/links; never execute page scripts."
         ),
         "inputSchema": _schema({"url": _STR}, ["url"]),
         "outputSchema": _OBJECT_OUTPUT_SCHEMA,
