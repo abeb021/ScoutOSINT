@@ -162,6 +162,8 @@ class ScoutService:
         gateway: MCPGateway | None = None,
         mcp_config_path: str | Path | None = None,
         token: str | None = None,
+        auto_onboard: bool = True,
+        auto_prune: bool | None = None,
     ) -> None:
         default_dir = Path.home() / ".local" / "share" / "scout"
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
@@ -170,6 +172,9 @@ class ScoutService:
         self.provider_store = ProviderConfigStore(self.data_dir)
         self.manager = StoreManager(self.data_dir)
         mcp_path: Path | None
+        explicit_mcp_config = bool(
+            mcp_config_path is not None or os.environ.get("SCOUT_MCP_CONFIG")
+        )
         if mcp_config_path is not None:
             mcp_path = Path(mcp_config_path)
         elif os.environ.get("SCOUT_MCP_CONFIG"):
@@ -179,11 +184,24 @@ class ScoutService:
         self._gateway_lock = threading.RLock()
         self._reload_lock = threading.Lock()
         self.mcp_config_store = MCPConfigStore(self.data_dir, env_config_path=mcp_path)
+        selected_provider = provider if provider is not None else provider_from_env()
+        # Zero-friction first run: a real server on a fresh data dir with no
+        # explicit MCP config gets the keyless public-web source template persisted
+        # to <data_dir>/mcp_servers.json. Injected providers/gateways and explicit
+        # MCP config paths keep the existing (hermetic fixture/default) behavior.
+        self.onboarded_first_run = False
+        if (
+            auto_onboard
+            and provider is None
+            and gateway is None
+            and not explicit_mcp_config
+            and not self.mcp_config_store.path.exists()
+        ):
+            self.onboarded_first_run = self.mcp_config_store.seed_first_run_web_defaults()
         configs = self.mcp_config_store.load()
         if provider is not None:
-            self.provider: LLMProvider = provider
+            self.provider: LLMProvider = selected_provider
         else:
-            selected_provider = provider_from_env()
             if isinstance(selected_provider, DemoProvider) and any(
                 config.id == "web" for config in configs
             ):
@@ -198,6 +216,15 @@ class ScoutService:
             os.environ.get("SCOUT_RETENTION_POLICY", "local-case").strip() or "local-case"
         )
         self.retention_ttl_days = self._optional_int_env("SCOUT_RETENTION_DAYS")
+        self.auto_prune_enabled = (
+            auto_prune if auto_prune is not None else self._env_flag("SCOUT_AUTO_PRUNE_EXPIRED")
+        )
+        self._auto_prune_interval = self._positive_float_env(
+            "SCOUT_AUTO_PRUNE_INTERVAL_SECONDS", 3600.0
+        )
+        self._auto_prune_stop = threading.Event()
+        self._auto_prune_thread: threading.Thread | None = None
+        self._prune_lock = threading.RLock()
         self.diagnostics = LocalDiagnostics(self.data_dir / "logs" / "scout.jsonl")
         self._threads: dict[str, threading.Thread] = {}
         self._thread_lock = threading.Lock()
@@ -208,6 +235,15 @@ class ScoutService:
         self._data_lock_fd: int | None = self._acquire_data_lock()
         if self._data_lock_fd is not None:
             self._recover_interrupted_runs()
+        if self.onboarded_first_run:
+            self.diagnostics.log(
+                "info",
+                "first_run_onboarding",
+                seeded_template="web-public-sources",
+                config_path=str(self.mcp_config_store.path),
+            )
+        if self.auto_prune_enabled:
+            self._start_auto_prune()
 
     def _acquire_data_lock(self) -> int | None:
         """Take a non-blocking lock so only one process recovers/mutates runs."""
@@ -235,16 +271,21 @@ class ScoutService:
                     run.error = "interrupted by server restart"
                     run.ended_at = utc_now()
                     store.save_run(run)
-                    store.append_event(
-                        EventType.RUN_COMPLETED,
-                        Actor.SYSTEM,
-                        {
-                            "run_id": run.id,
-                            "status": "failed",
-                            "error": run.error,
-                        },
-                        run_id=run.id,
+                    already_completed = any(
+                        event.type is EventType.RUN_COMPLETED
+                        for event in store.list_events(run_id=run.id)
                     )
+                    if not already_completed:
+                        store.append_event(
+                            EventType.RUN_COMPLETED,
+                            Actor.SYSTEM,
+                            {
+                                "run_id": run.id,
+                                "status": "failed",
+                                "error": run.error,
+                            },
+                            run_id=run.id,
+                        )
             except Exception:
                 continue
 
@@ -263,6 +304,7 @@ class ScoutService:
         return token
 
     def close(self) -> None:
+        self._stop_auto_prune()
         with self._gateway_lock:
             self.gateway.close()
         if self._data_lock_fd is not None:
@@ -408,6 +450,12 @@ class ScoutService:
             "data_dir": str(self.data_dir),
             "retention_policy": self.retention_policy,
             "retention_ttl_days": self.retention_ttl_days,
+            "auto_prune_expired": self.auto_prune_enabled,
+            "auto_prune_interval_seconds": self._auto_prune_interval,
+            "first_run_onboarding": {
+                "seeded_web_defaults": self.onboarded_first_run,
+                "config_path": str(self.mcp_config_store.path),
+            },
             "redaction_presets": self.redactor.presets,
             "redaction_rules": self.redactor.rule_names,
             "local_first": True,
@@ -1088,6 +1136,7 @@ class ScoutService:
                 run_id=run.id,
             )
         run.status = RunStatus.CANCELLED
+        run.error = None
         run.ended_at = utc_now()
         store.save_run(run)
         store.append_event(
@@ -1096,6 +1145,20 @@ class ScoutService:
             {"run_id": run.id},
             run_id=run.id,
         )
+        already_completed = any(
+            event.type is EventType.RUN_COMPLETED for event in store.list_events(run_id=run.id)
+        )
+        if not already_completed:
+            store.append_event(
+                EventType.RUN_COMPLETED,
+                Actor.SYSTEM,
+                {
+                    "run_id": run.id,
+                    "status": "cancelled",
+                    "stop_reason": "cancelled",
+                },
+                run_id=run.id,
+            )
         return run
 
     def resume_run(self, case_id: str, run_id: str, *, background: bool = False) -> RunRecord:
@@ -1111,6 +1174,7 @@ class ScoutService:
             return run
         run.status = RunStatus.RUNNING
         run.error = None
+        run.ended_at = None
         store.save_run(run)
         store.append_event(
             EventType.RUN_RESUMED,
@@ -1793,7 +1857,94 @@ class ScoutService:
         except ValueError:
             return None
 
+    @staticmethod
+    def _env_flag(name: str) -> bool:
+        return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+    @staticmethod
+    def _positive_float_env(name: str, default: float) -> float:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            return default
+        return value if value > 0 else default
+
     # --------------------------------------------------------------- retention
+
+    @property
+    def auto_prune_thread_alive(self) -> bool:
+        thread = self._auto_prune_thread
+        return thread is not None and thread.is_alive()
+
+    def _start_auto_prune(self) -> None:
+        self._auto_prune_stop.clear()
+        thread = threading.Thread(
+            target=self._auto_prune_loop,
+            name="scout-auto-prune",
+            daemon=True,
+        )
+        self._auto_prune_thread = thread
+        thread.start()
+
+    def _stop_auto_prune(self) -> None:
+        self._auto_prune_stop.set()
+        thread = self._auto_prune_thread
+        self._auto_prune_thread = None
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+
+    def _auto_prune_loop(self) -> None:
+        while not self._auto_prune_stop.is_set():
+            try:
+                self.run_auto_prune_cycle()
+            except Exception as exc:  # pragma: no cover - defensive background boundary
+                try:
+                    self.diagnostics.log(
+                        "warning",
+                        "auto_prune_failed",
+                        error=str(exc)[:300],
+                    )
+                except Exception:
+                    pass
+            if self._auto_prune_stop.wait(self._auto_prune_interval):
+                break
+
+    def run_auto_prune_cycle(
+        self,
+        *,
+        now: datetime | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Run one opt-in automatic retention cycle (safe to call directly in tests)."""
+
+        if not self.auto_prune_enabled:
+            return {
+                "enabled": False,
+                "dry_run": dry_run,
+                "cutoff": (now or datetime.now(UTC)).isoformat(),
+                "candidate_count": 0,
+                "pruned": 0,
+                "blobs_deleted": 0,
+                "bytes_freed": 0,
+                "candidates": [],
+                "protected_cases": [],
+                "protected_evidence": 0,
+            }
+        result = self.prune_expired(now=now, dry_run=dry_run, operator="auto")
+        result["enabled"] = True
+        if not dry_run:
+            self.diagnostics.log(
+                "info",
+                "auto_prune_cycle",
+                pruned=result["pruned"],
+                blobs_deleted=result["blobs_deleted"],
+                bytes_freed=result["bytes_freed"],
+                protected_cases=result.get("protected_cases", []),
+            )
+        return result
 
     def prune_expired(
         self,
@@ -1802,6 +1953,22 @@ class ScoutService:
         now: datetime | None = None,
         dry_run: bool = False,
         operator: str | None = None,
+    ) -> dict[str, Any]:
+        with self._prune_lock:
+            return self._prune_expired(
+                case_id=case_id,
+                now=now,
+                dry_run=dry_run,
+                operator=operator,
+            )
+
+    def _prune_expired(
+        self,
+        *,
+        case_id: str | None,
+        now: datetime | None,
+        dry_run: bool,
+        operator: str | None,
     ) -> dict[str, Any]:
         cutoff = now or datetime.now(UTC)
         if cutoff.tzinfo is None:
@@ -1816,14 +1983,30 @@ class ScoutService:
         pruned = 0
         blobs_deleted = 0
         bytes_freed = 0
+        protected_cases: list[str] = []
+        protected_evidence = 0
         for cid, store in stores:
             case = store.get_case()
+            active_run_ids = [
+                run.id
+                for run in store.list_runs()
+                if run.status
+                in {
+                    RunStatus.RUNNING,
+                    RunStatus.AWAITING_APPROVAL,
+                    RunStatus.PAUSED,
+                }
+            ]
+            records = store.list_evidence()
+            if active_run_ids:
+                protected_cases.append(cid)
+                protected_evidence += len(records)
+                continue
             ttl_days = (
                 case.retention_ttl_days
                 if case.retention_ttl_days is not None
                 else self.retention_ttl_days
             )
-            records = store.list_evidence()
             blob_refs_in_use = Counter(record.blob_ref for record in records)
             expired: list[Any] = []
             for record in records:
@@ -1880,6 +2063,8 @@ class ScoutService:
             "blobs_deleted": blobs_deleted,
             "bytes_freed": bytes_freed,
             "candidates": candidates,
+            "protected_cases": protected_cases,
+            "protected_evidence": protected_evidence,
         }
 
     # --------------------------------------------------------------- benchmarks
@@ -1949,6 +2134,9 @@ class ScoutService:
             "recent_logs": self.diagnostics.recent(50),
             "settings": {
                 "retention_policy": self.retention_policy,
+                "retention_ttl_days": self.retention_ttl_days,
+                "auto_prune_expired": self.auto_prune_enabled,
+                "auto_prune_interval_seconds": self._auto_prune_interval,
                 "redaction_rules": self.redactor.rule_names,
                 "local_first": True,
                 "telemetry": False,

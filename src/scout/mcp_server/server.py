@@ -31,6 +31,9 @@ def get_service() -> ScoutService:
         _service = ScoutService(
             data_dir=os.environ.get("SCOUT_DATA_DIR") or None,
             token="mcp-server",
+            # Keep embedded/test MCP server behavior on the explicit fixture
+            # default; browser/server onboarding belongs to `scout serve`.
+            auto_onboard=False,
         )
     return _service
 

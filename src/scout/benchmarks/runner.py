@@ -233,7 +233,8 @@ def _run_task(service: ScoutService, task: dict[str, Any]) -> dict[str, Any]:
     executed_call_ids = {
         str(event.payload.get("tool_call_id"))
         for event in events
-        if event.type is EventType.TOOL_CALL_EXECUTED and event.payload.get("status") == "ok"
+        if event.type is EventType.TOOL_CALL_EXECUTED
+        and str(event.payload.get("status") or "").lower() in {"ok", "partial"}
     }
 
     findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]

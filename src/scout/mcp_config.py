@@ -438,6 +438,28 @@ class MCPConfigStore:
     def public_configs(self) -> list[dict[str, Any]]:
         return [mask_server_config(config) for config in self.load()]
 
+    def seed_first_run_web_defaults(self) -> bool:
+        """Persist the built-in keyless public web config on first run.
+
+        Only acts when no persisted ``mcp_servers.json`` and no existing
+        ``SCOUT_MCP_CONFIG`` file is present, so existing user configs are never
+        overwritten. Returns True when the default file was written.
+        """
+
+        with self._lock:
+            if self.path.exists():
+                return False
+            if self.env_config_path is not None and self.env_config_path.exists():
+                return False
+            template = next(
+                (item for item in mcp_templates() if item.id == "web-public-sources"),
+                None,
+            )
+            if template is None:  # pragma: no cover - template set is static
+                return False
+            self.save([template.config.model_copy(deep=True)])
+            return True
+
 
 def mask_server_config(config: MCPServerConfig) -> dict[str, Any]:
     """Mask literal env values in API output; placeholders remain visible."""

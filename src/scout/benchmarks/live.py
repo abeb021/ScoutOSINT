@@ -125,7 +125,8 @@ def _run_live_task(
     executed_call_ids = {
         str(event.payload.get("tool_call_id"))
         for event in events
-        if event.type is EventType.TOOL_CALL_EXECUTED and event.payload.get("status") == "ok"
+        if event.type is EventType.TOOL_CALL_EXECUTED
+        and str(event.payload.get("status") or "").lower() in {"ok", "partial"}
     }
     approved_call_ids = {
         str(event.payload.get("tool_call_id"))
@@ -183,7 +184,7 @@ def _run_live_task(
 
     policy_violations = 0
     for event in tool_events:
-        if event.payload.get("status") != "ok":
+        if str(event.payload.get("status") or "").lower() not in {"ok", "partial"}:
             continue
         tool_id = str(event.payload.get("tool_id") or "")
         manifest = manifests.get(tool_id)
