@@ -311,6 +311,84 @@ def mcp_templates() -> list[MCPTemplate]:
             ],
         ),
         MCPTemplate(
+            id="intel-sources",
+            name="Extended source intelligence (built-in)",
+            description=(
+                "Built-in extended source server, passive by default: Tranco rank, URLhaus "
+                "host reputation, hashed-email Gravatar, keys.openpgp.org key lookup, "
+                "mail-provider/BIMI/SPF/DMARC DNS profile, SSRF-safe website fingerprint "
+                "(headers, tech hints, favicon hash, analytics IDs), and optional keyed "
+                "on-chain scam reports. Active handle/port checks stay hidden until "
+                "SCOUT_INTEL_ALLOW_ACTIVE=1. Env placeholders only; no bundled data."
+            ),
+            category="osint",
+            config=MCPServerConfig(
+                id="intel",
+                command=sys.executable,
+                args=["-m", "scout.intel_mcp.server"],
+                env={
+                    "URLHAUS_AUTH_KEY": "${URLHAUS_AUTH_KEY:-}",
+                    "ABUSE_CH_AUTH_KEY": "${ABUSE_CH_AUTH_KEY:-}",
+                    "CHAINABUSE_API_KEY": "${CHAINABUSE_API_KEY:-}",
+                    "SCAMSNIFFER_API_KEY": "${SCAMSNIFFER_API_KEY:-}",
+                    "SCOUT_INTEL_ALLOW_ACTIVE": "${SCOUT_INTEL_ALLOW_ACTIVE:-}",
+                },
+                sandbox=SandboxMode.DIRECT,
+                allow_network=True,
+                timeout_seconds=30,
+                tool_overrides={
+                    "tranco_rank": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "urlhaus_host": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                        auth_requirements=["URLHAUS_AUTH_KEY"],
+                    ),
+                    "gravatar_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=30, per_seconds=60),
+                    ),
+                    "pgp_key_lookup": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                    ),
+                    "email_provider_profile": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "website_fingerprint": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=10, per_seconds=60),
+                    ),
+                    "onchain_scam_reports": ToolOverride(
+                        tool_class="passive",
+                        noise_level="low",
+                        rate_limit=RateLimit(max_calls=20, per_seconds=60),
+                        auth_requirements=["CHAINABUSE_API_KEY", "SCAMSNIFFER_API_KEY"],
+                    ),
+                    "handle_presence": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=3, per_seconds=300),
+                    ),
+                    "port_check": ToolOverride(
+                        tool_class="active",
+                        noise_level="high",
+                        rate_limit=RateLimit(max_calls=2, per_seconds=300),
+                    ),
+                },
+            ),
+            requires_env=[],
+        ),
+        MCPTemplate(
             id="passive-dns-whois",
             name="Passive DNS / WHOIS MCP (template)",
             description=(
