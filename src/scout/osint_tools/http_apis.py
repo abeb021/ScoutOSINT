@@ -564,16 +564,27 @@ def shodan_search(
 
 def _validate_vt_url(value: str) -> str:
     raw = value.strip()
-    if not raw or len(raw) > 2048 or any(char.isspace() for char in raw):
+    if (
+        not raw
+        or len(raw) > 2048
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw)
+    ):
         raise OsintToolError("invalid URL indicator: expected a public http(s) URL")
     try:
         parsed = urlsplit(raw)
+        _ = parsed.port
     except ValueError as exc:
         raise OsintToolError("invalid URL indicator: expected a public http(s) URL") from exc
+    if parsed.username is not None or parsed.password is not None:
+        raise OsintToolError("URL indicator must not contain userinfo credentials")
     hostname = (parsed.hostname or "").lower().rstrip(".")
     if parsed.scheme.lower() not in {"http", "https"} or not hostname:
         raise OsintToolError("invalid URL indicator: expected a public http(s) URL")
-    if hostname == "localhost" or hostname.endswith((".local", ".internal")):
+    if "%" in hostname:
+        raise OsintToolError("URL indicator lookup requires a public host")
+    if hostname == "localhost" or hostname.endswith(
+        (".localhost", ".local", ".internal", ".home", ".lan", ".localdomain")
+    ):
         raise OsintToolError("URL indicator lookup requires a public host")
     try:
         host_ip = ipaddress.ip_address(hostname)

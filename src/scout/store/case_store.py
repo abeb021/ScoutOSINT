@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sqlite3
 import threading
 import zipfile
@@ -26,6 +27,7 @@ from ..domain.research_map import (
     ResearchMap,
     ResearchNode,
 )
+from ..security.files import ensure_private_dir
 from .blob_store import BlobStore
 from .models import ApprovalRecord, ApprovalStatus, RunRecord
 
@@ -88,6 +90,12 @@ _NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
 _EDGE_ADAPTER: TypeAdapter[ResearchEdge] = TypeAdapter(ResearchEdge)
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+MAX_IMPORT_BUNDLE_BYTES = 64_000_000
+MAX_IMPORT_ENTRIES = 10_000
+MAX_IMPORT_UNCOMPRESSED_BYTES = 128_000_000
+MAX_IMPORT_MEMBER_BYTES = 64_000_000
+_IMPORT_BLOB_RE = re.compile(r"^blobs/sha256/([0-9a-f]{2})/([0-9a-f]{64})$")
+_BLOB_REF_RE = re.compile(r"^sha256/[0-9a-f]{64}$")
 
 
 class CaseStore:
@@ -95,11 +103,21 @@ class CaseStore:
 
     def __init__(self, case_dir: Path) -> None:
         self.case_dir = Path(case_dir)
-        self.case_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.case_dir)
         self.db_path = self.case_dir / "case.sqlite"
         self.blobs = BlobStore(self.case_dir)
         self._lock = threading.RLock()
         self._init_schema()
+        self._secure_db_files()
+
+    def _secure_db_files(self) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            candidate = self.case_dir / f"case.sqlite{suffix}"
+            try:
+                if candidate.exists():
+                    candidate.chmod(0o600)
+            except OSError:
+                pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10)
@@ -107,6 +125,7 @@ class CaseStore:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        self._secure_db_files()
         return conn
 
     @staticmethod
@@ -735,6 +754,8 @@ class CaseStore:
                 )
             else:
                 for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
+                    if blob_path.is_symlink():
+                        continue
                     if blob_path.is_file():
                         rel = blob_path.relative_to(self.case_dir).as_posix()
                         archive.write(blob_path, rel)
@@ -746,8 +767,7 @@ class StoreManager:
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
-        self.cases_dir = self.data_dir / "cases"
-        self.cases_dir.mkdir(parents=True, exist_ok=True)
+        self.cases_dir = ensure_private_dir(self.data_dir / "cases")
         self._stores: dict[str, CaseStore] = {}
         self._lock = threading.RLock()
 
@@ -782,6 +802,7 @@ class StoreManager:
             )
             case_dir = self.case_dir(case_id)
             case_dir.mkdir(parents=True, exist_ok=False)
+            ensure_private_dir(case_dir)
             store = CaseStore(case_dir)
             store.save_case(case)
             store.append_event(
@@ -836,57 +857,130 @@ class StoreManager:
     def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
         return self.get_store(case_id).export_bundle(redact_evidence=redact_evidence)
 
+    @staticmethod
+    def _read_import_member(archive: zipfile.ZipFile, name: str) -> bytes:
+        max_bytes = min(MAX_IMPORT_MEMBER_BYTES, MAX_IMPORT_UNCOMPRESSED_BYTES)
+        with archive.open(name) as handle:
+            data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"case bundle member exceeds size limit: {name}")
+        return data
+
     def import_case(self, bundle: bytes) -> CaseRecord:
-        with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:
-            names = set(archive.namelist())
-            if "case.json" not in names or "events.jsonl" not in names:
-                raise ValueError("invalid case bundle: missing case.json or events.jsonl")
-            case = CaseRecord.model_validate_json(archive.read("case.json").decode("utf-8"))
-            self._validate_case_id(case.id)
-            case_dir = self.case_dir(case.id)
-            if case_dir.exists():
-                raise ValueError(f"case already exists: {case.id}")
-            case_dir.mkdir(parents=True, exist_ok=False)
-            store = CaseStore(case_dir)
-            store.save_case(case)
-            events_text = archive.read("events.jsonl").decode("utf-8").strip()
-            events = [
-                EventEnvelope.model_validate_json(line)
-                for line in events_text.splitlines()
-                if line.strip()
-            ]
-            conn = store._connect()
-            try:
-                conn.execute("BEGIN IMMEDIATE")
+        if len(bundle) > MAX_IMPORT_BUNDLE_BYTES:
+            raise ValueError(f"case bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes")
+        created_dir = False
+        case_dir: Path | None = None
+        try:
+            with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:
+                infos = archive.infolist()
+                if len(infos) > MAX_IMPORT_ENTRIES:
+                    raise ValueError("case bundle contains too many entries")
+                declared_total = sum(max(0, info.file_size) for info in infos)
+                if declared_total > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                    raise ValueError("case bundle exceeds uncompressed size limit")
+                for info in infos:
+                    raw_name = info.filename
+                    if raw_name.startswith("/") or "\\" in raw_name:
+                        raise ValueError(f"unsafe path in case bundle: {raw_name}")
+                    parts = Path(raw_name).parts
+                    if ".." in parts:
+                        raise ValueError(f"unsafe path in case bundle: {raw_name}")
+                names = {info.filename for info in infos}
+                if "case.json" not in names or "events.jsonl" not in names:
+                    raise ValueError("invalid case bundle: missing case.json or events.jsonl")
+                case = CaseRecord.model_validate_json(
+                    self._read_import_member(archive, "case.json").decode("utf-8")
+                )
+                self._validate_case_id(case.id)
+                case_dir = self.case_dir(case.id)
+                if case_dir.exists():
+                    raise ValueError(f"case already exists: {case.id}")
+                case_dir.mkdir(parents=True, exist_ok=False)
+                created_dir = True
+                ensure_private_dir(case_dir)
+                store = CaseStore(case_dir)
+                store.save_case(case)
+                events_text = (
+                    self._read_import_member(archive, "events.jsonl").decode("utf-8").strip()
+                )
+                events = [
+                    EventEnvelope.model_validate_json(line)
+                    for line in events_text.splitlines()
+                    if line.strip()
+                ]
+                expected_seq = 1
+                expected_prev: str | None = None
                 for event in events:
-                    store._insert_event(conn, event)
-                    if event.type is EventType.EVIDENCE_STORED:
-                        raw = event.payload.get("record")
-                        if isinstance(raw, dict):
-                            record = EvidenceRecord.model_validate(raw)
-                            conn.execute(
-                                "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
-                                (record.id, record.model_dump_json()),
-                            )
-                conn.commit()
-            finally:
-                conn.close()
-            if "runs.json" in names:
-                raw_runs = json.loads(archive.read("runs.json").decode("utf-8"))
-                for item in raw_runs:
-                    store.save_run(RunRecord.model_validate(item))
-            if "approvals.json" in names:
-                raw_approvals = json.loads(archive.read("approvals.json").decode("utf-8"))
-                for item in raw_approvals:
-                    store.save_approval(ApprovalRecord.model_validate(item))
-            for name in names:
-                if name.startswith("blobs/"):
-                    rel_parts = Path(name).parts
-                    if ".." in rel_parts or name.startswith("/"):
+                    if event.case_id != case.id:
+                        raise ValueError("case bundle event belongs to a different case")
+                    if event.seq != expected_seq or event.prev_hash != expected_prev:
+                        raise ValueError("case bundle event chain is invalid")
+                    if event.event_hash != CaseStore._event_hash(event):
+                        raise ValueError("case bundle event hash is invalid")
+                    expected_prev = event.event_hash
+                    expected_seq += 1
+                conn = store._connect()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    for event in events:
+                        store._insert_event(conn, event)
+                        if event.type is EventType.EVIDENCE_STORED:
+                            raw = event.payload.get("record")
+                            if isinstance(raw, dict):
+                                record = EvidenceRecord.model_validate(raw)
+                                if record.case_id != case.id:
+                                    raise ValueError("case bundle evidence record case mismatch")
+                                if not _BLOB_REF_RE.fullmatch(record.blob_ref):
+                                    raise ValueError(
+                                        "case bundle evidence record has invalid blob_ref"
+                                    )
+                                conn.execute(
+                                    "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
+                                    (record.id, record.model_dump_json()),
+                                )
+                    conn.commit()
+                finally:
+                    conn.close()
+                if "runs.json" in names:
+                    raw_runs = json.loads(
+                        self._read_import_member(archive, "runs.json").decode("utf-8")
+                    )
+                    if not isinstance(raw_runs, list):
+                        raise ValueError("case bundle runs.json must be a list")
+                    for item in raw_runs:
+                        run_record = RunRecord.model_validate(item)
+                        if run_record.case_id != case.id:
+                            raise ValueError("case bundle run belongs to a different case")
+                        store.save_run(run_record)
+                if "approvals.json" in names:
+                    raw_approvals = json.loads(
+                        self._read_import_member(archive, "approvals.json").decode("utf-8")
+                    )
+                    if not isinstance(raw_approvals, list):
+                        raise ValueError("case bundle approvals.json must be a list")
+                    for item in raw_approvals:
+                        approval_record = ApprovalRecord.model_validate(item)
+                        if approval_record.case_id != case.id:
+                            raise ValueError("case bundle approval belongs to a different case")
+                        store.save_approval(approval_record)
+                for name in sorted(names):
+                    if not name.startswith("blobs/"):
                         continue
-                    target = case_dir / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(archive.read(name))
-            with self._lock:
-                self._stores[case.id] = store
-            return case
+                    match = _IMPORT_BLOB_RE.fullmatch(name)
+                    if match is None:
+                        raise ValueError(f"unsafe blob path in case bundle: {name}")
+                    digest = match.group(2)
+                    if not name.startswith(f"blobs/sha256/{digest[:2]}/"):
+                        raise ValueError(f"invalid blob path in case bundle: {name}")
+                    data = self._read_import_member(archive, name)
+                    if hashlib.sha256(data).hexdigest() != digest:
+                        raise ValueError(f"blob digest mismatch in case bundle: {name}")
+                    store.blobs.put(data)
+                with self._lock:
+                    self._stores[case.id] = store
+                return case
+        except BaseException:
+            if created_dir and case_dir is not None:
+                shutil.rmtree(case_dir, ignore_errors=True)
+            raise

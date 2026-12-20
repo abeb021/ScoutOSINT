@@ -16,6 +16,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -28,6 +29,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 import httpx
 
 from .domain.research_map import safe_http_url
+from .security.pinned_http import PinnedHTTPTransport
 
 ALLOWED_MEDIA_TYPES: frozenset[str] = frozenset(
     {
@@ -62,6 +64,7 @@ DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 8.0
 DEFAULT_MAX_REDIRECTS = 3
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class MediaProxyError(ValueError):
@@ -181,32 +184,23 @@ class MediaProxy:
 
     # -------------------------------------------------------------- validation
 
-    def _validate_url(self, url: str) -> tuple[str, str, int]:
-        try:
-            cleaned = safe_http_url(url)
-        except ValueError as exc:
-            raise MediaProxyError(str(exc)) from exc
-        if cleaned is None:
-            raise MediaProxyError("media url is required")
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in unquote(cleaned)):
-            raise MediaProxyError("media URL must not contain control characters")
-        parts = urlsplit(cleaned)
-        host = (parts.hostname or "").strip().rstrip(".").lower()
+    def _resolve_validated_host(
+        self, raw_host: str, effective_port: int
+    ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        host = raw_host.strip().rstrip(".").lower()
         if not host:
             raise MediaProxyError("media URL must include a host")
-        if "%" in host or host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        if "%" in host:
             raise MediaProxyError("media URL host is not allowed")
-        try:
-            port = parts.port
-        except ValueError as exc:
-            raise MediaProxyError("media URL port is invalid") from exc
-        if port is not None:
-            effective_port = port
-        else:
-            effective_port = 443 if parts.scheme.lower() == "https" else 80
+        if any(ord(ch) > 127 for ch in host):
+            try:
+                host = host.encode("idna").decode("ascii").lower().rstrip(".")
+            except UnicodeError as exc:
+                raise MediaProxyError("media URL host is not allowed") from exc
+        if host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
+            raise MediaProxyError("media URL host is not allowed")
         if effective_port not in _ALLOWED_PORTS:
             raise MediaProxyError("media URL port is not allowed")
-
         literal_ip = _parse_ip(host)
         addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
         if literal_ip is not None:
@@ -225,6 +219,44 @@ class MediaProxy:
         for address in addresses:
             if not _is_public_ip(address):
                 raise MediaProxyError("media URL must resolve to a public internet address")
+        return addresses
+
+    def _validate_connection_target(
+        self, host: str, port: int
+    ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        return self._resolve_validated_host(host, port)
+
+    def _validate_url(self, url: str) -> tuple[str, str, int]:
+        try:
+            cleaned = safe_http_url(url)
+        except ValueError as exc:
+            raise MediaProxyError(str(exc)) from exc
+        if cleaned is None:
+            raise MediaProxyError("media url is required")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in unquote(cleaned)):
+            raise MediaProxyError("media URL must not contain control characters")
+        parts = urlsplit(cleaned)
+        raw_host = (parts.hostname or "").strip().rstrip(".").lower()
+        if not raw_host:
+            raise MediaProxyError("media URL must include a host")
+        try:
+            port = parts.port
+        except ValueError as exc:
+            raise MediaProxyError("media URL port is invalid") from exc
+        effective_port = (
+            port if port is not None else (443 if parts.scheme.lower() == "https" else 80)
+        )
+        if effective_port not in _ALLOWED_PORTS:
+            raise MediaProxyError("media URL port is not allowed")
+        host = raw_host
+        if any(ord(ch) > 127 for ch in host):
+            try:
+                host = host.encode("idna").decode("ascii").lower().rstrip(".")
+            except UnicodeError as exc:
+                raise MediaProxyError("media URL host is not allowed") from exc
+        if "%" in host or host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
+            raise MediaProxyError("media URL host is not allowed")
+        self._resolve_validated_host(host, effective_port)
         return cleaned, host, effective_port
 
     # ---------------------------------------------------------------- download
@@ -235,6 +267,8 @@ class MediaProxy:
         client = self._client or httpx.Client(
             timeout=self.timeout,
             follow_redirects=False,
+            trust_env=False,
+            transport=PinnedHTTPTransport(self._validate_connection_target),
         )
         owns_client = self._client is None
         headers = {
@@ -311,7 +345,7 @@ class MediaProxy:
                         sniffed = _sniff_image_type(content)
                         if sniffed is None or sniffed not in ALLOWED_MEDIA_TYPES:
                             raise MediaProxyError("media content is not a supported image")
-                        return content, content_type
+                        return content, sniffed
                 except httpx.HTTPError as exc:
                     raise MediaProxyError(f"media fetch failed: {exc}") from exc
         finally:
@@ -325,6 +359,8 @@ class MediaProxy:
         return self.meta_dir / f"{key}.json"
 
     def _object_path(self, digest: str) -> Path:
+        if not _DIGEST_RE.fullmatch(digest):
+            raise MediaProxyError("invalid media cache digest")
         return self.objects_dir / digest
 
     def _cache_read(self, url: str) -> MediaResult | None:
@@ -337,7 +373,12 @@ class MediaProxy:
             return None
         digest = raw_meta.get("sha256")
         content_type = raw_meta.get("content_type")
-        if not isinstance(digest, str) or not isinstance(content_type, str):
+        if (
+            not isinstance(digest, str)
+            or not _DIGEST_RE.fullmatch(digest)
+            or not isinstance(content_type, str)
+        ):
+            meta_path.unlink(missing_ok=True)
             return None
         if content_type not in ALLOWED_MEDIA_TYPES:
             return None
@@ -412,9 +453,14 @@ class MediaProxy:
             total -= size
             meta_path.unlink(missing_ok=True)
             digest = raw.get("sha256")
-            if not isinstance(digest, str):
+            if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
                 continue
-            still_referenced = any(item[2].get("sha256") == digest for item in entries)
+            still_referenced = any(
+                isinstance(item[2].get("sha256"), str)
+                and _DIGEST_RE.fullmatch(str(item[2].get("sha256")))
+                and item[2].get("sha256") == digest
+                for item in entries
+            )
             if not still_referenced:
                 self._object_path(digest).unlink(missing_ok=True)
 

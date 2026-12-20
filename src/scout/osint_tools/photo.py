@@ -18,29 +18,40 @@ import ipaddress
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from ..dns_tools import USER_AGENT
+from ..security.pinned_http import PinnedHTTPTransport
 from .errors import OsintToolError
-from .http_apis import DEFAULT_TIMEOUT, _client_scope, _short, _status_error
+from .http_apis import DEFAULT_TIMEOUT, _short, _status_error
 
 MAX_IMAGE_URL_LENGTH = 2048
 MAX_PHOTO_BYTES = 5_000_000
 DNS_TIMEOUT = 4.0
 MAX_EXIF_IFD_ENTRIES = 512
 MAX_EXIF_VALUE_BYTES = 65_536
+_ALLOWED_PORTS = frozenset({80, 443})
 _BLOCKED_HOST_SUFFIXES = (
     ".localhost",
     ".local",
     ".internal",
     ".home",
     ".lan",
+    ".localdomain",
 )
-_BLOCKED_HOSTNAMES = {"localhost", "local", "internal"}
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "local",
+    "internal",
+    "ip6-localhost",
+    "ip6-loopback",
+    "localhost.localdomain",
+}
 _JPEG_SOF_MARKERS = {
     0xC0,
     0xC1,
@@ -120,16 +131,26 @@ def _validate_public_image_url(value: str) -> tuple[str, str]:
         raise OsintToolError("image_url must not contain whitespace or control characters")
     try:
         parsed = urlsplit(raw)
-        _ = parsed.port
+        port = parsed.port
     except ValueError as exc:
         raise OsintToolError(f"invalid image URL: {exc}") from exc
     if parsed.scheme.lower() not in {"http", "https"}:
         raise OsintToolError("invalid image URL: expected a public http(s) URL")
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise OsintToolError("image_url must not include userinfo credentials")
+    effective_port = port if port is not None else (443 if parsed.scheme.lower() == "https" else 80)
+    if effective_port not in _ALLOWED_PORTS:
+        raise OsintToolError("image_url port is not allowed (use 80 or 443)")
     hostname = (parsed.hostname or "").strip().rstrip(".").lower()
     if not hostname:
         raise OsintToolError("invalid image URL: missing host")
+    if "%" in hostname:
+        raise OsintToolError("image_url must not use percent-encoded hosts")
+    if any(ord(ch) > 127 for ch in hostname):
+        try:
+            hostname = hostname.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError as exc:
+            raise OsintToolError("image_url has an invalid internationalized host") from exc
     if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise OsintToolError("image_url must point to a public host, not a local/internal host")
     try:
@@ -173,12 +194,12 @@ def _default_resolver(hostname: str, *, timeout: float = DNS_TIMEOUT) -> list[st
     return addresses
 
 
-def _check_public_dns(
+def _resolve_public_addresses(
     hostname: str,
     *,
     resolver: Callable[[str], list[str]] | None,
     timeout: float,
-) -> None:
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     try:
         literal = ipaddress.ip_address(hostname)
     except ValueError:
@@ -186,7 +207,7 @@ def _check_public_dns(
     if literal is not None:
         if not _is_public_ip(literal):
             raise OsintToolError("image_url must point to a public IP address")
-        return
+        return [literal]
     resolve = resolver or (lambda host: _default_resolver(host, timeout=min(timeout, DNS_TIMEOUT)))
     try:
         raw_addresses = resolve(hostname)
@@ -198,8 +219,9 @@ def _check_public_dns(
         raise OsintToolError(f"DNS resolution failed for {hostname}: {exc}") from exc
     if not raw_addresses:
         raise OsintToolError(f"DNS resolution returned no addresses for {hostname}")
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for raw in raw_addresses:
-        candidate = raw.strip()
+        candidate = str(raw).strip()
         if "%" in candidate:
             candidate = candidate.split("%", 1)[0]
         try:
@@ -213,6 +235,38 @@ def _check_public_dns(
                 f"image_url host {hostname} resolves to a non-public address ({address}); "
                 "refusing to fetch"
             )
+        addresses.append(address)
+    return addresses
+
+
+def _check_public_dns(
+    hostname: str,
+    *,
+    resolver: Callable[[str], list[str]] | None,
+    timeout: float,
+) -> None:
+    _resolve_public_addresses(hostname, resolver=resolver, timeout=timeout)
+
+
+@contextmanager
+def _photo_http_scope(
+    client: httpx.Client | None,
+    timeout: float,
+    validator: Callable[[str, int], list[ipaddress.IPv4Address | ipaddress.IPv6Address]],
+) -> Iterator[httpx.Client]:
+    if client is not None:
+        yield client
+        return
+    owned = httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        trust_env=False,
+        transport=PinnedHTTPTransport(validator),
+    )
+    try:
+        yield owned
+    finally:
+        owned.close()
 
 
 def reverse_image_links(image_url: str) -> dict[str, Any]:
@@ -677,12 +731,17 @@ def photo_metadata(
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "image/*,application/octet-stream;q=0.5,*/*;q=0.1",
+        "Accept-Encoding": "identity",
     }
     status = 0
     content_type = ""
     body = bytearray()
     started = time.monotonic()
-    with _client_scope(client, timeout) as http:
+
+    def validator(host: str, _port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        return _resolve_public_addresses(host, resolver=resolver, timeout=timeout)
+
+    with _photo_http_scope(client, timeout, validator) as http:
         try:
             with http.stream(
                 "GET",
@@ -695,6 +754,9 @@ def photo_metadata(
                 content_type = (
                     response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 )
+                content_encoding = response.headers.get("content-encoding", "").strip().lower()
+                if content_encoding and content_encoding != "identity":
+                    raise OsintToolError("compressed image responses are not allowed")
                 if 300 <= status < 400:
                     location = response.headers.get("location")
                     target = _short(location, 120) if location else "redirect"

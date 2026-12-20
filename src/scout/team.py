@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import Field
 
 from .domain.base import NonEmptyStr, ScoutModel, UtcDatetime, new_id, utc_now
+from .security.files import secure_write_text
 
 
 class Role(StrEnum):
@@ -63,6 +64,10 @@ class TeamManager:
     def _load(self) -> None:
         if not self.path.exists():
             return
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         items = raw.get("members", []) if isinstance(raw, dict) else []
         if not isinstance(items, list):
@@ -70,16 +75,15 @@ class TeamManager:
         self._members = [TeamMember.model_validate(item) for item in items]
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": "1",
             "members": [member.model_dump(mode="json") for member in self._members],
         }
-        self.path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        try:
-            self.path.chmod(0o600)
-        except OSError:
-            pass
+        secure_write_text(
+            self.path,
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            mode=0o600,
+        )
 
     def authenticate(self, token: str) -> ActorContext | None:
         if not token:

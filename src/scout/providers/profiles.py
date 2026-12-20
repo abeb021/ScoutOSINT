@@ -13,9 +13,10 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ..domain.base import NonEmptyStr, ScoutModel
+from ..security.files import secure_write_text
 from .anthropic import AnthropicProvider
 from .base import SCOUT_PROVIDER_USER_AGENT, LLMProvider, ProviderError
 from .command import OpenCodeProvider
@@ -39,6 +40,27 @@ class ProviderProfile(ScoutModel):
     json_mode: bool = True
     input_cost_per_million: float = Field(default=0.0, ge=0.0)
     output_cost_per_million: float = Field(default=0.0, ge=0.0)
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return cleaned
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("base_url must not contain whitespace or control characters")
+        try:
+            parsed = urlparse(cleaned)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"base_url is invalid: {exc}") from exc
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("base_url must be an absolute http or https URL")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("base_url must not contain embedded credentials")
+        return cleaned
 
 
 def _default_profiles() -> list[ProviderProfile]:
@@ -421,23 +443,23 @@ class ProviderConfigStore:
         return _read_provider_file(self.profiles_path)
 
     def _write_profiles_locked(self, custom: list[ProviderProfile], default_profile: str) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "default_profile": default_profile,
             "profiles": [profile.model_dump(mode="json") for profile in custom],
         }
-        self.profiles_path.write_text(
+        secure_write_text(
+            self.profiles_path,
             json.dumps(payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+            mode=0o600,
         )
-        try:
-            self.profiles_path.chmod(0o600)
-        except OSError:
-            pass
 
     def _read_secrets_locked(self) -> dict[str, str]:
         if not self.secrets_path.exists():
             return {}
+        try:
+            self.secrets_path.chmod(0o600)
+        except OSError:
+            pass
         try:
             raw = json.loads(self.secrets_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -451,15 +473,11 @@ class ProviderConfigStore:
         }
 
     def _write_secrets_locked(self, secrets: dict[str, str]) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.secrets_path.write_text(
+        secure_write_text(
+            self.secrets_path,
             json.dumps(secrets, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+            mode=0o600,
         )
-        try:
-            self.secrets_path.chmod(0o600)
-        except OSError:
-            pass
 
     def _all_profiles_locked(self, custom: list[ProviderProfile]) -> list[ProviderProfile]:
         merged: dict[str, ProviderProfile] = {

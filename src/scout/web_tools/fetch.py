@@ -16,6 +16,8 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from ..security.pinned_http import PinnedHTTPTransport
+
 
 class WebToolError(Exception):
     """Raised when a public-web fetch cannot be performed safely or successfully."""
@@ -40,6 +42,9 @@ CONNECT_TIMEOUT = 5.0
 DEFAULT_MAX_BYTES = 2_000_000
 MAX_SCRIPT_BYTES = 400_000
 MAX_SPA_SCRIPTS = 2
+MAX_URL_LENGTH = 4096
+_BLOCKED_HOSTNAMES = {"localhost", "local", "internal", "ip6-localhost", "ip6-loopback"}
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home", ".lan", ".localdomain")
 
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _SKIP_TEXT_TAGS = {"script", "style", "noscript", "template", "svg"}
@@ -397,6 +402,8 @@ class WebFetcher:
             self._owned_client = httpx.Client(
                 timeout=timeout,
                 follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(self._validate_connection_target),
                 headers={"User-Agent": USER_AGENT},
             )
 
@@ -419,6 +426,8 @@ class WebFetcher:
             self._owned_client = httpx.Client(
                 timeout=self.timeout,
                 follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(self._validate_connection_target),
                 headers={"User-Agent": USER_AGENT},
             )
         return self._owned_client
@@ -445,31 +454,59 @@ class WebFetcher:
             addresses.append(address)
         return addresses
 
+    @staticmethod
+    def _normalize_hostname(hostname: str) -> str:
+        candidate = hostname.strip().rstrip(".").lower()
+        if not candidate:
+            raise WebToolError("URL is missing a hostname")
+        if "%" in candidate:
+            raise WebToolError(f"blocked percent-encoded hostname: {hostname}")
+        if any(ord(ch) > 127 for ch in candidate):
+            try:
+                candidate = candidate.encode("idna").decode("ascii").lower().rstrip(".")
+            except UnicodeError as exc:
+                raise WebToolError(f"invalid internationalized hostname: {hostname}") from exc
+        if candidate in _BLOCKED_HOSTNAMES or candidate.endswith(_BLOCKED_HOST_SUFFIXES):
+            raise WebToolError(f"blocked private/internal hostname: {hostname}")
+        return candidate
+
+    def _resolve_validated_host(self, hostname: str) -> list[IPAddress]:
+        normalized_host = self._normalize_hostname(hostname)
+        addresses = self._resolve_addresses(normalized_host)
+        for address in addresses:
+            if _is_blocked_ip(address):
+                raise WebToolError(f"blocked non-public address for {hostname}: {address}")
+        return addresses
+
+    def _validate_connection_target(self, host: str, _port: int) -> list[IPAddress]:
+        return self._resolve_validated_host(host)
+
     def _validate_url(self, url: str) -> str:
         candidate = url.strip()
         if not candidate:
             raise WebToolError("URL must not be empty")
+        if len(candidate) > MAX_URL_LENGTH:
+            raise WebToolError(f"URL exceeds maximum length of {MAX_URL_LENGTH} characters")
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+            raise WebToolError("URL must not contain whitespace or control characters")
         try:
             parsed = urlsplit(candidate)
             # Accessing .port validates malformed/out-of-range ports.
-            _ = parsed.port
+            port = parsed.port
         except ValueError as exc:
             raise WebToolError(f"invalid URL: {exc}") from exc
         scheme = parsed.scheme.lower()
         if scheme not in {"http", "https"}:
             raise WebToolError(f"blocked URL scheme: {parsed.scheme or '(none)'}")
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise WebToolError("URL must not include userinfo credentials")
+        if port == 0:
+            raise WebToolError("URL port must be between 1 and 65535")
         hostname = parsed.hostname
         if not hostname:
             raise WebToolError("URL is missing a hostname")
-        normalized_host = hostname.rstrip(".").lower()
-        if normalized_host in {"localhost", "local", "internal"} or normalized_host.endswith(
-            (".localhost", ".local", ".internal")
-        ):
-            raise WebToolError(f"blocked private/internal hostname: {hostname}")
-        addresses = self._resolve_addresses(normalized_host)
-        for address in addresses:
-            if _is_blocked_ip(address):
-                raise WebToolError(f"blocked non-public address for {hostname}: {address}")
+        normalized_host = self._normalize_hostname(hostname)
+        self._resolve_validated_host(normalized_host)
         return candidate
 
     def _read_limited(

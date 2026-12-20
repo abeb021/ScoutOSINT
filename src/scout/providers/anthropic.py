@@ -136,9 +136,11 @@ class AnthropicProvider(LLMProvider):
                         }
                         response = client.post(endpoint, headers=headers, json=payload)
                     if response.status_code >= 400:
+                        snippet = response.text[:500]
+                        if self.api_key:
+                            snippet = snippet.replace(self.api_key, "[redacted]")
                         message = (
-                            f"anthropic provider returned HTTP {response.status_code}: "
-                            f"{response.text[:500]}"
+                            f"anthropic provider returned HTTP {response.status_code}: {snippet}"
                         )
                         if is_retryable_http_status(response.status_code):
                             if attempt < max_retries:

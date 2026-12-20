@@ -11,6 +11,10 @@ import os
 import sys
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+
 from ..domain.policy import AutonomyMode
 from ..dossier import format_dossier_markdown
 from ..runtime.diagram import (
@@ -405,9 +409,27 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    service = get_service()
+def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
+    tool = next((item for item in TOOLS if item.get("name") == name), None)
+    if tool is None:
+        return
+    schema = tool.get("inputSchema")
+    if not isinstance(schema, dict):
+        return
     try:
+        validator = Draft202012Validator(schema)
+    except SchemaError as exc:
+        raise ValueError(f"invalid input schema for {name}: {exc.message}") from exc
+    error = next(iter(validator.iter_errors(arguments)), None)
+    if error is not None:
+        location = ".".join(str(part) for part in error.absolute_path) or "<root>"
+        raise ValueError(f"invalid arguments for {name} at {location}: {error.message}")
+
+
+def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        _validate_tool_arguments(name, arguments)
+        service = get_service()
         if name == "scout_list_cases":
             payload: Any = {
                 "cases": [case.model_dump(mode="json") for case in service.list_cases()]
@@ -640,8 +662,10 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         else:
             return _tool_result({"error": f"unknown tool: {name}"}, is_error=True)
         return _tool_result(payload)
-    except (KeyError, ValueError, TypeError) as exc:
+    except (KeyError, ValueError, TypeError, JsonSchemaValidationError) as exc:
         return _tool_result({"error": str(exc)}, is_error=True)
+    except Exception as exc:  # pragma: no cover - defensive MCP boundary
+        return _tool_result({"error": f"{exc.__class__.__name__}: {exc}"}, is_error=True)
 
 
 def _tool_result(payload: object, *, is_error: bool = False) -> dict[str, Any]:
@@ -657,7 +681,8 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     if method in {"notifications/initialized", "notifications/cancelled"}:
         return None
     if method == "initialize":
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
@@ -668,7 +693,8 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
-        params = message.get("params") or {}
+        raw_params = message.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
         name = str(params.get("name", ""))
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):

@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from ..security.http_bounds import bounded_client_scope
 from .resolver import USER_AGENT, normalize_domain
 
 RDAP_BASE_URL = "https://rdap.org/domain/"
@@ -173,11 +174,13 @@ def whois_lookup(
         "User-Agent": USER_AGENT,
     }
     try:
-        if client is not None:
-            response = client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
-        else:
-            with httpx.Client(timeout=timeout, follow_redirects=True) as owned:
-                response = owned.get(url, headers=headers, timeout=timeout)
+        with bounded_client_scope(
+            client,
+            timeout=timeout,
+            follow_redirects=True,
+            error_factory=ValueError,
+        ) as bounded:
+            response = bounded.get(url, headers=headers, timeout=timeout)
     except Exception as exc:
         result["error"] = _error_text(exc)
         return result

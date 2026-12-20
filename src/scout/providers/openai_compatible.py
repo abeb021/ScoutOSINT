@@ -233,6 +233,8 @@ class OpenAICompatibleProvider(LLMProvider):
                 raise ProviderError("provider request was not attempted")
             if response.status_code >= 400:
                 snippet = response.text[:500]
+                if self.api_key:
+                    snippet = snippet.replace(self.api_key, "[redacted]")
                 message = f"provider returned HTTP {response.status_code}: {snippet}"
                 if is_retryable_http_status(response.status_code):
                     raise _RetryableProviderError(message)
