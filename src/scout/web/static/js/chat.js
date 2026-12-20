@@ -268,23 +268,59 @@ function updateDeliveryMenuSelection() {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-checked", active ? "true" : "false");
   });
+  const trigger = document.getElementById("composer-delivery-btn");
+  if (trigger) {
+    const label = mode === "queue" ? "Queue" : "Steer";
+    trigger.textContent = label;
+    trigger.setAttribute("aria-label", `Delivery mode: ${label}. Change message delivery mode`);
+  }
 }
 
-function closeDeliveryMenu() {
-  const menu = document.getElementById("delivery-menu");
-  if (menu) menu.classList.add("hidden");
-}
+let deliveryMenuTrigger = null;
 
-function openDeliveryMenu(clientX, clientY) {
+function closeDeliveryMenu(returnFocus = false) {
   const menu = document.getElementById("delivery-menu");
   if (!menu) return;
+  menu.classList.add("hidden");
+  const send = document.getElementById("chat-message-send-btn");
+  const trigger = document.getElementById("composer-delivery-btn");
+  send?.setAttribute("aria-expanded", "false");
+  trigger?.setAttribute("aria-expanded", "false");
+  if (returnFocus) {
+    const target = deliveryMenuTrigger || trigger || send;
+    if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+  }
+  deliveryMenuTrigger = null;
+}
+
+function openDeliveryMenu(clientX, clientY, trigger = null) {
+  const menu = document.getElementById("delivery-menu");
+  if (!menu) return;
+  const send = document.getElementById("chat-message-send-btn");
   updateDeliveryMenuSelection();
+  deliveryMenuTrigger = trigger || send;
+  const anchor = trigger || send;
+  const usePointer = Number.isFinite(clientX) && Number.isFinite(clientY) && (clientX !== 0 || clientY !== 0);
   menu.classList.remove("hidden");
   const rect = menu.getBoundingClientRect();
-  const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
-  const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+  let left = usePointer ? clientX : 0;
+  let top = usePointer ? clientY : 0;
+  if (!usePointer && anchor) {
+    const anchorRect = anchor.getBoundingClientRect();
+    left = anchorRect.left;
+    top = anchorRect.bottom + 6;
+  }
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  left = Math.max(8, Math.min(left, maxLeft));
+  top = Math.max(8, Math.min(top, maxTop));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
+  send?.setAttribute("aria-expanded", "true");
+  const deliveryBtn = document.getElementById("composer-delivery-btn");
+  if (deliveryBtn) deliveryBtn.setAttribute("aria-expanded", "true");
+  const active = menu.querySelector(".delivery-menu-item.is-active") || menu.querySelector(".delivery-menu-item");
+  if (active && typeof active.focus === "function") active.focus({ preventScroll: true });
 }
 
 function setDeliveryMode(mode) {
@@ -295,7 +331,7 @@ function setDeliveryMode(mode) {
     // preference remains in memory
   }
   updateDeliveryMenuSelection();
-  closeDeliveryMenu();
+  closeDeliveryMenu(true);
   updateComposerState();
 }
 
@@ -308,26 +344,73 @@ function initComposerDeliveryMenu() {
   }
   const menu = document.getElementById("delivery-menu");
   if (!menu) return;
+  const items = () => [...menu.querySelectorAll(".delivery-menu-item")];
   menu.querySelectorAll("[data-delivery-mode]").forEach((btn) => {
     btn.addEventListener("click", () => setDeliveryMode(btn.dataset.deliveryMode));
   });
+  menu.addEventListener("keydown", (event) => {
+    const list = items();
+    const index = list.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDeliveryMenu(true);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      list[(index + 1) % list.length]?.focus({ preventScroll: true });
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      list[(index - 1 + list.length) % list.length]?.focus({ preventScroll: true });
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      list[0]?.focus({ preventScroll: true });
+    } else if (event.key === "End") {
+      event.preventDefault();
+      list[list.length - 1]?.focus({ preventScroll: true });
+    } else if (event.key === "Tab") {
+      closeDeliveryMenu(false);
+    }
+  });
   const send = document.getElementById("chat-message-send-btn");
   if (send) {
+    send.setAttribute("aria-haspopup", "menu");
+    send.setAttribute("aria-controls", "delivery-menu");
+    send.setAttribute("aria-expanded", "false");
     send.addEventListener("contextmenu", (event) => {
       if (send.classList.contains("is-stop")) return;
       event.preventDefault();
-      openDeliveryMenu(event.clientX, event.clientY);
+      const keyboard = event.clientX === 0 && event.clientY === 0;
+      openDeliveryMenu(keyboard ? 0 : event.clientX, keyboard ? 0 : event.clientY, send);
+    });
+  }
+  const deliveryBtn = document.getElementById("composer-delivery-btn");
+  if (deliveryBtn) {
+    deliveryBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!menu.classList.contains("hidden") && deliveryMenuTrigger === deliveryBtn) {
+        closeDeliveryMenu(true);
+        return;
+      }
+      openDeliveryMenu(0, 0, deliveryBtn);
+    });
+    deliveryBtn.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        openDeliveryMenu(0, 0, deliveryBtn);
+      }
     });
   }
   document.addEventListener("click", (event) => {
     if (menu.classList.contains("hidden") || menu.contains(event.target)) return;
-    closeDeliveryMenu();
+    if (deliveryBtn && deliveryBtn.contains(event.target)) return;
+    closeDeliveryMenu(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !menu.classList.contains("hidden")) closeDeliveryMenu();
+    if (event.key === "Escape" && !menu.classList.contains("hidden")) closeDeliveryMenu(true);
   });
-  window.addEventListener("resize", closeDeliveryMenu);
-  window.addEventListener("scroll", closeDeliveryMenu, true);
+  window.addEventListener("resize", () => closeDeliveryMenu(false));
+  window.addEventListener("scroll", () => closeDeliveryMenu(false), true);
   updateDeliveryMenuSelection();
 }
 
@@ -849,7 +932,41 @@ function renderChat(options = {}) {
   markNewChatChildren(thread, state.activeCaseId);
   bindChatEvents(thread);
   if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
+  updateChatJumpLatest();
+  const activeNow = typeof hasActiveRun === "function" && hasActiveRun();
+  if (activeNow && state._announcedBusy !== true) {
+    state._announcedBusy = true;
+    const announcer = document.getElementById("chat-announcer");
+    if (announcer) announcer.textContent = "Scout is working on this session.";
+  } else if (!activeNow && state._announcedBusy === true) {
+    state._announcedBusy = false;
+    const announcer = document.getElementById("chat-announcer");
+    if (announcer) announcer.textContent = "Scout finished working.";
+  }
   updateArtifactVisibility();
+}
+
+function updateChatJumpLatest() {
+  const thread = document.getElementById("chat-thread");
+  const button = document.getElementById("chat-jump-latest");
+  if (!thread || !button) return;
+  const caseView = document.getElementById("case-view");
+  const visible = Boolean(state.activeCaseId) && !(caseView && caseView.classList.contains("hidden"));
+  const distance = thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+  button.classList.toggle("hidden", !visible || distance <= 140);
+}
+
+function initChatJumpLatest() {
+  const thread = document.getElementById("chat-thread");
+  const button = document.getElementById("chat-jump-latest");
+  if (!thread || !button) return;
+  thread.addEventListener("scroll", updateChatJumpLatest, { passive: true });
+  button.addEventListener("click", () => {
+    const reduce = typeof prefersReducedMotion === "function" && prefersReducedMotion();
+    thread.scrollTo({ top: thread.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+    updateChatJumpLatest();
+  });
+  updateChatJumpLatest();
 }
 
 function bindChatEvents(thread) {
@@ -867,7 +984,7 @@ function bindChatEvents(thread) {
       switchTab(btn.dataset.chatOpenTab);
       const artifacts = document.querySelector(".artifacts-pane");
       if (artifacts && window.matchMedia("(max-width: 1100px)").matches) {
-        artifacts.scrollIntoView({ behavior: "smooth", block: "start" });
+        artifacts.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
       }
     });
   });
@@ -903,8 +1020,10 @@ function updateComposerState() {
   const send = document.getElementById("chat-message-send-btn");
   const start = document.getElementById("start-run-btn");
   const modelSelect = document.getElementById("run-model-select");
+  const deliveryBtn = document.getElementById("composer-delivery-btn");
   const deliveryMode = composerDeliveryMode();
   const hasText = Boolean((input?.value || "").trim());
+  const stopping = Boolean(state._stopping);
   const showStop = active && !hasText;
   if (input) {
     input.disabled = false;
@@ -913,26 +1032,45 @@ function updateComposerState() {
       : "Message";
   }
   if (send) {
-    send.disabled = false;
+    send.disabled = stopping;
+    send.classList.toggle("is-idle", !active && !hasText);
     send.classList.toggle("is-stop", showStop);
-    send.title = showStop
-      ? "Stop agent"
-      : active
-        ? (deliveryMode === "steer"
-          ? "Steer agent · right-click to choose Queue"
-          : "Queue message · right-click to choose Steer")
-        : "Send message";
-    send.setAttribute("aria-label", showStop
-      ? "Stop agent"
-      : active
-        ? (deliveryMode === "steer" ? "Steer agent" : "Queue message")
-        : "Send");
+    send.title = stopping
+      ? "Stopping…"
+      : showStop
+        ? "Stop agent"
+        : active
+          ? (deliveryMode === "steer"
+            ? "Steer agent · right-click to choose Queue"
+            : "Queue message · right-click to choose Steer")
+          : (hasText ? "Send message" : "Type a message to send");
+    send.setAttribute("aria-label", stopping
+      ? "Stopping agent"
+      : showStop
+        ? "Stop agent"
+        : active
+          ? (deliveryMode === "steer" ? "Steer agent" : "Queue message")
+          : "Send");
     const use = send.querySelector("use");
     if (use) use.setAttribute("href", showStop ? "#i-stop" : "#i-arrow-up");
+  }
+  if (deliveryBtn) {
+    deliveryBtn.classList.toggle("hidden", !(active && hasText && !stopping));
+    updateDeliveryMenuSelection();
   }
   if (modelSelect) {
     const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
     modelSelect.disabled = active || !hasOptions;
+    if (active) {
+      modelSelect.title = "Model is fixed while the agent is running";
+    } else if (!hasOptions) {
+      modelSelect.title = "No provider models available";
+    } else {
+      const chosen = typeof selectedComposerModel === "function" ? selectedComposerModel() : null;
+      modelSelect.title = chosen
+        ? `LLM provider: ${chosen.label}${chosen.profileId ? ` (${chosen.profileId})` : ""}`
+        : "LLM provider and model";
+    }
   }
   if (start) start.disabled = active;
 }
@@ -978,7 +1116,19 @@ function resetToNewChat() {
   if (empty) empty.classList.remove("hidden");
   if (caseView) caseView.classList.add("hidden");
   const topbar = document.getElementById("topbar-case-label");
-  if (topbar) topbar.textContent = "New chat";
+  if (topbar) {
+    topbar.textContent = "New chat";
+    topbar.title = "New chat";
+  }
+  const messageInput = document.getElementById("chat-message-input");
+  if (messageInput) messageInput.value = "";
+  state._stopping = false;
+  state._announcedBusy = false;
+  const announcer = document.getElementById("chat-announcer");
+  if (announcer) announcer.textContent = "";
+  const jumpBtn = document.getElementById("chat-jump-latest");
+  if (jumpBtn) jumpBtn.classList.add("hidden");
+  updateComposerState();
   const newInput = document.getElementById("chat-new-input");
   if (newInput) newInput.focus();
 }
@@ -1029,10 +1179,9 @@ async function stopActiveRun() {
   ));
   if (!activeRun) return;
   const button = document.getElementById("chat-message-send-btn");
-  if (button) {
-    button.disabled = true;
-    button.title = "Stopping…";
-  }
+  state._stopping = true;
+  if (button) button.title = "Stopping…";
+  updateComposerState();
   try {
     await api(`/api/cases/${state.activeCaseId}/runs/${activeRun.id}/cancel`, {
       method: "POST",
@@ -1049,6 +1198,7 @@ async function stopActiveRun() {
   } catch (error) {
     toast(error.message, true);
   } finally {
+    state._stopping = false;
     updateComposerState();
   }
 }

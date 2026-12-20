@@ -37,6 +37,16 @@ async function loadReport(silent = false) {
     state.report = await api(`/api/cases/${state.activeCaseId}/report?format=json`);
     renderReport();
   } catch (error) {
+    const container = document.getElementById("report-body");
+    if (container && !state.report) {
+      container.innerHTML = `
+        <div class="empty-note" role="alert">
+          Could not load the report: ${esc(error.message)}
+          <br><button type="button" class="btn btn-ghost btn-sm" id="retry-report-btn">Retry</button>
+        </div>
+      `;
+      container.querySelector("#retry-report-btn")?.addEventListener("click", () => loadReport(false));
+    }
     if (!silent) toast(error.message, true);
   }
 }

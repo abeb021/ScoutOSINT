@@ -1,7 +1,9 @@
 function renderBenchmark() {
   const container = document.getElementById("benchmark-body");
+  if (!container) return;
+  container.removeAttribute("aria-busy");
   if (!state.benchmarkAvailable || !state.benchmark) {
-    container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run benchmark” to execute the hermetic starter suite against the local tool suite.</div>`;
+    container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run hermetic benchmark” to execute the local starter suite against the tool suite.</div>`;
     return;
   }
   const result = state.benchmark;
@@ -59,9 +61,10 @@ function renderBenchmark() {
     </div>
     <div class="metrics-grid">${metricCards}</div>
     <h3>Tasks</h3>
-    <div style="overflow-x:auto">
+    <div class="data-table-wrap">
       <table class="data-table">
-        <thead><tr><th>Task</th><th>Selector</th><th>Result</th><th>Run</th><th>Findings</th><th>FP</th><th>Citation</th><th>Chain</th><th>Steps</th><th>Tools</th>${liveSuite ? "<th>Data mode</th><th>Cached/Live</th><th>Policy</th><th>Injection</th>" : ""}<th>Time</th><th>Cost</th></tr></thead>
+        <caption class="sr-only">Benchmark task results</caption>
+        <thead><tr><th scope="col">Task</th><th scope="col">Selector</th><th scope="col">Result</th><th scope="col">Run</th><th scope="col">Findings</th><th scope="col">FP</th><th scope="col">Citation</th><th scope="col">Chain</th><th scope="col">Steps</th><th scope="col">Tools</th>${liveSuite ? `<th scope="col">Data mode</th><th scope="col">Cached/Live</th><th scope="col">Policy</th><th scope="col">Injection</th>` : ""}<th scope="col">Time</th><th scope="col">Cost</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -89,14 +92,17 @@ async function loadBenchmark() {
 
 async function runBenchmark() {
   const button = document.getElementById("run-benchmark-btn");
+  const body = document.getElementById("benchmark-body");
   button.disabled = true;
   button.textContent = "Running…";
+  body?.setAttribute("aria-busy", "true");
   try {
     state.benchmark = await api("/api/benchmarks/run", { method: "POST" });
     state.benchmarkAvailable = true;
     renderBenchmark();
     toast("Benchmark completed");
   } catch (error) {
+    body?.removeAttribute("aria-busy");
     toast(error.message, true);
   } finally {
     button.disabled = false;
@@ -106,8 +112,10 @@ async function runBenchmark() {
 
 async function runLiveBenchmark() {
   const button = document.getElementById("run-live-benchmark-btn");
+  const body = document.getElementById("benchmark-body");
   button.disabled = true;
   button.textContent = "Running…";
+  body?.setAttribute("aria-busy", "true");
   try {
     state.benchmark = await api("/api/benchmarks/live/run", { method: "POST" });
     state.benchmarkAvailable = true;
@@ -115,6 +123,7 @@ async function runLiveBenchmark() {
     renderBenchmark();
     toast("Live-web benchmark completed");
   } catch (error) {
+    body?.removeAttribute("aria-busy");
     toast(error.message, true);
   } finally {
     button.disabled = false;

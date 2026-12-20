@@ -12,15 +12,31 @@ function renderCaseList() {
     return;
   }
   if (!items.length) {
-    container.innerHTML = `<div class="empty-note">No sessions match “${esc(state.caseSearch)}”.</div>`;
+    container.innerHTML = `<div class="empty-note">No sessions match “${esc(state.caseSearch)}”.<br><button type="button" class="btn btn-ghost btn-sm" data-clear-case-search>Clear search</button></div>`;
+    const clearBtn = container.querySelector("[data-clear-case-search]");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        state.caseSearch = "";
+        const search = document.getElementById("case-search");
+        if (search) {
+          search.value = "";
+          search.focus();
+        }
+        renderCaseList();
+      });
+    }
     return;
   }
   container.innerHTML = items
-    .map((item) => `
-      <button class="case-item ${item.id === state.activeCaseId ? "active" : ""}" data-case-id="${esc(item.id)}" data-initial="${esc(String(item.title || "S").trim().charAt(0).toUpperCase())}">
-        <span class="case-item-title">${esc(item.title)}</span>
+    .map((item) => {
+      const active = item.id === state.activeCaseId;
+      const title = String(item.title || "Untitled session");
+      return `
+      <button type="button" class="case-item ${active ? "active" : ""}" data-case-id="${esc(item.id)}" data-initial="${esc(title.trim().charAt(0).toUpperCase() || "S")}" title="${esc(title)}" aria-current="${active ? "true" : "false"}">
+        <span class="case-item-title">${esc(title)}</span>
       </button>
-    `)
+    `;
+    })
     .join("");
   container.querySelectorAll("[data-case-id]").forEach((btn) => {
     btn.addEventListener("click", () => selectCase(btn.dataset.caseId));
@@ -31,7 +47,10 @@ function renderHeader() {
   const c = state.activeCase;
   if (!c) return;
   const topbarLabel = document.getElementById("topbar-case-label");
-  if (topbarLabel) topbarLabel.textContent = c.title;
+  if (topbarLabel) {
+    topbarLabel.textContent = c.title;
+    topbarLabel.title = c.title;
+  }
   document.getElementById("case-id").textContent = `SESSION · ${c.id}`;
   document.getElementById("case-title").textContent = c.title;
   document.getElementById("case-meta").innerHTML = `
@@ -171,6 +190,29 @@ function resetArtifactVisibility() {
       btn.classList.remove("active");
     }
   });
+  syncArtifactTabAria();
+}
+
+function syncArtifactTabAria() {
+  const primaryTabs = [...document.querySelectorAll('.tab[role="tab"][data-tab]')];
+  let hasSelected = false;
+  primaryTabs.forEach((btn) => {
+    const selected = btn.classList.contains("active") && !btn.classList.contains("hidden");
+    if (selected) hasSelected = true;
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+    btn.tabIndex = selected ? 0 : -1;
+  });
+  if (!hasSelected) {
+    const firstVisible = primaryTabs.find((btn) => !btn.classList.contains("hidden"));
+    if (firstVisible) firstVisible.tabIndex = 0;
+  }
+  document.querySelectorAll('.artifact-more-menu .tab[data-tab]').forEach((btn) => {
+    if (btn.classList.contains("active")) btn.setAttribute("aria-current", "true");
+    else btn.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.setAttribute("aria-hidden", panel.classList.contains("hidden") ? "true" : "false");
+  });
 }
 
 function updateArtifactVisibility() {
@@ -213,6 +255,7 @@ function updateArtifactVisibility() {
   const activeValid = activeIsSecondary || (primaryTabs.includes(state.activeTab) && Boolean(avail[state.activeTab]));
   if (!showPane) {
     if (!activeValid) state.activeTab = availableTabs[0] || "dossier";
+    syncArtifactTabAria();
     return;
   }
   const targetTab = activeValid ? state.activeTab : availableTabs[0];
@@ -223,6 +266,7 @@ function updateArtifactVisibility() {
   document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === targetTab);
   });
+  syncArtifactTabAria();
   if (!activeValid) switchTab(targetTab);
 }
 
@@ -338,22 +382,29 @@ async function selectCase(caseId) {
   state.report = null;
   state.dossier = null;
   state.diagram = null;
-  state.dossierLoading = false;
+  state.dossierLoading = true;
   state.chatEvents = [];
   state.chatSignature = "";
   state._chatSeenKeys = null;
   state._chatSeenCaseId = null;
+  state._announcedBusy = false;
+  const announcer = document.getElementById("chat-announcer");
+  if (announcer) announcer.textContent = "";
+  if (typeof closeDeliveryMenu === "function") closeDeliveryMenu(false);
   state.activeTab = "dossier";
   resetArtifactVisibility();
   renderCaseList();
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
   switchTab("dossier");
+  if (typeof updateComposerState === "function") updateComposerState();
   try {
     state.activeCase = await api(`/api/cases/${caseId}`);
     await refreshCaseData(false);
+    state.dossierLoading = false;
     if (hasActiveRun()) schedulePoll();
   } catch (error) {
+    state.dossierLoading = false;
     toast(error.message, true);
   }
 }
@@ -366,10 +417,12 @@ async function loadDossier(silent = true) {
     const dossier = await api(`/api/cases/${caseId}/dossier`);
     if (state.activeCaseId !== caseId) return;
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
+    state.dossierLoading = false;
     if (state.activeTab === "dossier") renderDossier();
     updateCounts();
     updateArtifactVisibility();
   } catch (_) {
+    state.dossierLoading = false;
     if (state.activeCaseId === caseId && state.activeTab === "dossier") {
       renderDossier();
       updateCounts();
@@ -478,9 +531,13 @@ function switchTab(tab) {
     if (state.activeCaseId && !state.dossier && !state.dossierLoading) loadDossier(true);
   }
   if (tab === "diagram" && typeof renderDiagram === "function") renderDiagram();
-  if (tab === "report") loadReport(false);
+  if (tab === "report") {
+    if (typeof renderReport === "function") renderReport();
+    loadReport(false);
+  }
   if (tab === "benchmark") loadBenchmark();
   if (tab === "team") loadTeam();
+  syncArtifactTabAria();
   if (tab === "evidence" && state.selectedEvidenceId && !state.selectedEvidenceDetail) {
     selectEvidence(state.selectedEvidenceId);
   }
@@ -488,16 +545,83 @@ function switchTab(tab) {
 
 let modalLastFocused = null;
 let modalCloseTimer = null;
+let modalPreviousAriaHidden = null;
+
+function modalFocusable(modal) {
+  if (!modal) return [];
+  return [...modal.querySelectorAll(
+    "button:not([disabled]), [href], input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"
+  )].filter((element) => element.offsetParent !== null);
+}
+
+function captureModalFocusToken() {
+  const active = document.activeElement;
+  const content = document.getElementById("modal-content");
+  if (!active || !content || !content.contains(active)) return null;
+  if (active.id) {
+    return { selector: `#${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(active.id) : active.id}` };
+  }
+  const attrs = [
+    "data-provider-preset",
+    "data-provider-edit",
+    "data-provider-default",
+    "data-provider-delete",
+    "data-mcp-edit",
+    "data-mcp-test-server",
+    "data-mcp-delete",
+  ];
+  for (const attr of attrs) {
+    const value = active.getAttribute(attr);
+    if (value !== null) {
+      const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
+      return { selector: `[${attr}="${escaped}"]` };
+    }
+  }
+  return null;
+}
+
+function restoreModalFocusToken(token) {
+  const modal = document.getElementById("modal");
+  if (!token || !modal) return false;
+  const target = modal.querySelector(token.selector);
+  if (!target || typeof target.focus !== "function" || target.offsetParent === null) return false;
+  target.focus({ preventScroll: true });
+  return true;
+}
+
+function setModalBackgroundInert(inert) {
+  const shell = document.querySelector(".app-shell");
+  if (!shell) return;
+  if (inert) {
+    if (!shell.hasAttribute("inert")) {
+      shell.setAttribute("inert", "");
+      modalPreviousAriaHidden = shell.getAttribute("aria-hidden");
+    }
+    shell.setAttribute("aria-hidden", "true");
+  } else {
+    shell.removeAttribute("inert");
+    if (modalPreviousAriaHidden === null) shell.removeAttribute("aria-hidden");
+    else shell.setAttribute("aria-hidden", modalPreviousAriaHidden);
+    modalPreviousAriaHidden = null;
+  }
+}
 
 function openModal(eyebrow, title, html) {
   const active = document.activeElement;
-  if (active && active instanceof HTMLElement && !document.getElementById("modal-overlay").contains(active)) {
-    modalLastFocused = active;
+  const overlay = document.getElementById("modal-overlay");
+  const topbarMenu = document.getElementById("topbar-menu");
+  let trigger = active && active instanceof HTMLElement && active !== document.body ? active : null;
+  if (trigger && topbarMenu && topbarMenu.contains(trigger)) {
+    trigger = topbarMenu.querySelector("summary") || trigger;
+  }
+  if (trigger && overlay && !overlay.contains(trigger) && trigger.offsetParent !== null) {
+    modalLastFocused = trigger;
   }
   clearTimeout(modalCloseTimer);
   modalCloseTimer = null;
-  const overlay = document.getElementById("modal-overlay");
   overlay.classList.remove("hidden", "is-closing");
+  overlay.setAttribute("aria-hidden", "false");
+  setModalBackgroundInert(true);
   document.getElementById("modal").classList.remove("modal-wide");
   document.getElementById("modal-eyebrow").textContent = eyebrow;
   document.getElementById("modal-title").textContent = title;
@@ -505,10 +629,15 @@ function openModal(eyebrow, title, html) {
   window.requestAnimationFrame(() => {
     const modal = document.getElementById("modal");
     if (!modal || overlay.classList.contains("hidden")) return;
-    const first = modal.querySelector(
-      "input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href]"
-    );
-    if (first && typeof first.focus === "function") first.focus();
+    if (modal.contains(document.activeElement) && document.activeElement !== modal) return;
+    const content = document.getElementById("modal-content");
+    const preferred = content ? modalFocusable(content)[0] : null;
+    const first = preferred || modalFocusable(modal)[0];
+    if (first && typeof first.focus === "function") {
+      first.focus({ preventScroll: true });
+    } else if (typeof modal.focus === "function") {
+      modal.focus({ preventScroll: true });
+    }
   });
 }
 
@@ -521,14 +650,16 @@ function closeModal() {
   state.modalMode = null;
 
   const restoreFocus = () => {
-    if (modalLastFocused && modalLastFocused.isConnected) {
-      modalLastFocused.focus();
+    if (modalLastFocused && modalLastFocused.isConnected && modalLastFocused.offsetParent !== null) {
+      modalLastFocused.focus({ preventScroll: true });
     }
     modalLastFocused = null;
   };
   const finish = () => {
     overlay.classList.add("hidden");
     overlay.classList.remove("is-closing");
+    overlay.setAttribute("aria-hidden", "true");
+    setModalBackgroundInert(false);
     const content = document.getElementById("modal-content");
     if (content) content.innerHTML = "";
     const modal = document.getElementById("modal");

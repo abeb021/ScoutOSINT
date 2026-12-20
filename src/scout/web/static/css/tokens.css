@@ -10,9 +10,10 @@
   --ink: #eef0f2;
   --text: #eef0f2;
   --muted: #a3a8b1;
-  --faint: #868c96;
+  --faint: #8f96a1;
   --border: #2b2e34;
-  --border-strong: #3f434c;
+  --border-strong: #666d7a;
+  --focus: #f2a35c;
   --accent: #f2a35c;
   --accent-hover: #ffb474;
   --accent-ink: #1a1208;
@@ -43,6 +44,34 @@
   --chat-pane-fr: 56fr;
   --artifacts-pane-fr: 44fr;
 
+  /* Spacing scale (4/8px rhythm) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Type scale and rhythm */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --measure: 68ch;
+
+  /* Layer scale */
+  --z-sticky: 10;
+  --z-dropdown: 30;
+  --z-drawer: 40;
+  --z-modal: 50;
+  --z-toast: 100;
+
   /* Motion system — compact Material-style durations and easing.
      Enters use decelerate curves; exits use accelerate curves. */
   --motion-instant: 120ms;
@@ -63,6 +92,7 @@ body {
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.55;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -93,7 +123,7 @@ body.is-resizing * {
 ::placeholder { color: var(--faint); opacity: 1; }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -169,7 +199,7 @@ textarea { resize: vertical; }
 
 .eyebrow {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.07em;
   color: var(--faint);

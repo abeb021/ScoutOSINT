@@ -121,23 +121,26 @@ function toast(message, isError = false) {
   if (!node) return;
   node.textContent = message;
   node.classList.toggle("error", isError);
+  node.setAttribute("role", isError ? "alert" : "status");
+  node.setAttribute("aria-live", isError ? "assertive" : "polite");
   node.classList.remove("hidden", "is-leaving", "is-entering");
   void node.offsetWidth;
   node.classList.add("is-entering");
   clearTimeout(toast._timer);
   clearTimeout(toast._hideTimer);
+  const visibleMs = isError ? 6500 : 4200;
   const finish = () => {
     node.classList.add("hidden");
     node.classList.remove("is-entering", "is-leaving");
   };
   if (prefersReducedMotion()) {
-    toast._timer = setTimeout(finish, 4200);
+    toast._timer = setTimeout(finish, visibleMs);
     return;
   }
   toast._timer = setTimeout(() => {
     node.classList.add("is-leaving");
     toast._hideTimer = setTimeout(finish, 220);
-  }, 3980);
+  }, visibleMs - 220);
 }
 
 async function api(path, options = {}) {

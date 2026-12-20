@@ -160,6 +160,10 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
   };
   bindPrune("prune-dry-btn", true);
   bindPrune("prune-run-btn", false);
+  const modal = document.getElementById("modal");
+  if (modal && !modal.contains(document.activeElement)) {
+    document.getElementById("close-modal-btn")?.focus({ preventScroll: true });
+  }
 }
 
 async function openMCPModal() {
@@ -169,8 +173,33 @@ async function openMCPModal() {
     state.mcpEditingId = null;
     renderMCPModal();
   } catch (error) {
+    const box = document.getElementById("modal-content");
+    if (box) {
+      box.innerHTML = `
+        <div class="form-error" role="alert">
+          Could not load MCP configuration: ${esc(error.message)}
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-primary btn-sm" type="button" id="mcp-retry-load-btn">Retry</button>
+        </div>
+      `;
+      document.getElementById("mcp-retry-load-btn")?.addEventListener("click", openMCPModal);
+      document.getElementById("mcp-retry-load-btn")?.focus({ preventScroll: true });
+    }
     toast(error.message, true);
   }
+}
+
+function setMcpFormError(message) {
+  const box = document.getElementById("mcp-form-error");
+  if (!box) return;
+  if (!message) {
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.textContent = message;
 }
 
 function mcpFormDefaults() {
@@ -271,6 +300,7 @@ function mcpFormConfig() {
 function renderMCPModal() {
   const config = state.mcpConfig;
   if (!config) return;
+  const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
   const servers = config.servers || [];
   const health = config.health || [];
   const editing = state.mcpEditingId;
@@ -318,14 +348,15 @@ function renderMCPModal() {
         <h3 class="mt">Example templates</h3>
         <p class="hint">Templates are starting points only — no real OSINT data is bundled. Fill in your own server command/args and use ${"${ENV_VAR}"} references for secrets.</p>
         <div class="row wrap gap-sm">
-          <select id="mcp-template-select">${templateOptions}</select>
+          <select id="mcp-template-select" aria-label="Example MCP server template">${templateOptions}</select>
           <button class="btn btn-ghost btn-sm" id="mcp-apply-template-btn">Apply template to form</button>
         </div>
         <div class="mcp-form-actions">
-          <label class="btn btn-ghost btn-sm import-btn">Import JSON<input type="file" id="mcp-import-file" accept=".json,application/json" hidden></label>
-          <button class="btn btn-ghost btn-sm" id="mcp-export-btn">Export JSON</button>
+          <button class="btn btn-ghost btn-sm" id="mcp-import-btn" type="button">Import JSON</button>
+          <input type="file" id="mcp-import-file" accept=".json,application/json" hidden>
+          <button class="btn btn-ghost btn-sm" id="mcp-export-btn" type="button">Export JSON</button>
         </div>
-        <pre id="mcp-test-result" class="raw mcp-result hidden"></pre>
+        <pre id="mcp-test-result" class="raw mcp-result hidden" role="status" aria-live="polite"></pre>
       </div>
       <div>
         <h3>${editing ? `Edit server: ${esc(editing)}` : "Add / edit MCP server"}</h3>
@@ -354,16 +385,17 @@ function renderMCPModal() {
             <div class="field"><label for="mcp-pids">PIDs limit</label><input id="mcp-pids" type="number" min="1" value="${esc(initial.pids_limit ?? "")}" placeholder="none"></div>
             <div class="field"><label for="mcp-max-failures">Circuit max failures / cooldown s</label>
               <div class="row gap-sm">
-                <input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}">
-                <input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}">
+                <input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}" aria-label="Circuit max failures">
+                <input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}" aria-label="Cooldown seconds">
               </div>
             </div>
           </div>
           <label class="checkbox-line"><input type="checkbox" id="mcp-allow-network" ${initial.allow_network === false ? "" : "checked"}> Allow network from sandbox</label>
+          <div id="mcp-form-error" class="form-error hidden" role="alert"></div>
           <div class="mcp-form-actions">
-            <button class="btn btn-ghost btn-sm" id="mcp-test-form-btn">Test config</button>
-            <button class="btn btn-primary btn-sm" id="mcp-save-btn">Save server</button>
-            <button class="btn btn-ghost btn-sm" id="mcp-reset-btn">Reset form</button>
+            <button class="btn btn-ghost btn-sm" id="mcp-test-form-btn" type="button">Test config</button>
+            <button class="btn btn-primary btn-sm" id="mcp-save-btn" type="button">Save server</button>
+            <button class="btn btn-ghost btn-sm" id="mcp-reset-btn" type="button">Reset form</button>
           </div>
         </div>
       </div>
@@ -448,7 +480,11 @@ function renderMCPModal() {
       URL.revokeObjectURL(url);
     });
   }
+  const importBtn = document.getElementById("mcp-import-btn");
   const importInput = document.getElementById("mcp-import-file");
+  if (importBtn && importInput) {
+    importBtn.addEventListener("click", () => importInput.click());
+  }
   if (importInput) {
     importInput.addEventListener("change", async (event) => {
       const file = event.target.files && event.target.files[0];
@@ -464,6 +500,7 @@ function renderMCPModal() {
         toast(`Imported ${items.length} MCP server config(s)`);
         await refreshMCPState(latest);
       } catch (error) {
+        setMcpFormError(error.message);
         toast(error.message, true);
       } finally {
         event.target.value = "";
@@ -473,8 +510,17 @@ function renderMCPModal() {
   const testFormBtn = document.getElementById("mcp-test-form-btn");
   if (testFormBtn) {
     testFormBtn.addEventListener("click", async () => {
+      setMcpFormError("");
+      let config = null;
       try {
-        const config = mcpFormConfig();
+        config = mcpFormConfig();
+      } catch (error) {
+        setMcpFormError(error.message);
+        toast(error.message, true);
+        return;
+      }
+      testFormBtn.disabled = true;
+      try {
         const result = await api("/api/mcp/test", {
           method: "POST",
           body: { config },
@@ -482,20 +528,37 @@ function renderMCPModal() {
         showResult(result);
         toast(result.ok ? `Config ok: ${result.tools.length} tool(s)` : `Config test failed: ${result.error}`, !result.ok);
       } catch (error) {
+        setMcpFormError(error.message);
         toast(error.message, true);
+      } finally {
+        testFormBtn.disabled = false;
       }
     });
   }
   const saveBtn = document.getElementById("mcp-save-btn");
   if (saveBtn) {
     saveBtn.addEventListener("click", async () => {
+      setMcpFormError("");
+      let config = null;
+      try {
+        config = mcpFormConfig();
+      } catch (error) {
+        setMcpFormError(error.message);
+        toast(error.message, true);
+        return;
+      }
+      if (!config.id || !config.command) {
+        setMcpFormError("Server ID and command are required.");
+        toast("Server ID and command are required.", true);
+        return;
+      }
       saveBtn.disabled = true;
       try {
-        const config = mcpFormConfig();
         const next = await api("/api/mcp/servers", { method: "POST", body: config });
         toast(`Saved MCP server: ${config.id}`);
         await refreshMCPState(next);
       } catch (error) {
+        setMcpFormError(error.message);
         toast(error.message, true);
       } finally {
         saveBtn.disabled = false;
@@ -511,6 +574,10 @@ function renderMCPModal() {
     });
   }
   fillMCPForm(initial);
+  if (!restoreModalFocusToken(focusToken)) {
+    const fallback = document.getElementById("mcp-id");
+    if (fallback) fallback.focus({ preventScroll: true });
+  }
 }
 
 // ------------------------------------------------------------------ BYO AI providers

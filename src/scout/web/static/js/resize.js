@@ -57,6 +57,7 @@ function initSidebarResize() {
     width = Math.round(clampNumber(next, LAYOUT_LIMITS.sidebarMin, LAYOUT_LIMITS.sidebarMax));
     shell.style.setProperty("--sidebar-width", `${width}px`);
     handle.setAttribute("aria-valuenow", String(width));
+    handle.setAttribute("aria-valuetext", `${width} pixels`);
     if (persist) writeLayoutNumber(LAYOUT_STORAGE.sidebarWidth, width);
   };
 
@@ -98,7 +99,8 @@ function initSidebarResize() {
     let next = null;
     if (event.key === "ArrowLeft") next = width - step;
     else if (event.key === "ArrowRight") next = width + step;
-    else if (event.key === "Home") next = LAYOUT_DEFAULTS.sidebarWidth;
+    else if (event.key === "Home") next = LAYOUT_LIMITS.sidebarMin;
+    else if (event.key === "End") next = LAYOUT_LIMITS.sidebarMax;
     if (next === null) return;
     event.preventDefault();
     applyWidth(next);
@@ -122,6 +124,7 @@ function initWorkspaceResize() {
     workspace.style.setProperty("--chat-pane-fr", `${percent.toFixed(3)}fr`);
     workspace.style.setProperty("--artifacts-pane-fr", `${(100 - percent).toFixed(3)}fr`);
     handle.setAttribute("aria-valuenow", String(Math.round(percent)));
+    handle.setAttribute("aria-valuetext", `${Math.round(percent)} percent`);
     if (persist) writeLayoutNumber(LAYOUT_STORAGE.chatPanePercent, Number(percent.toFixed(2)));
   };
 
@@ -169,7 +172,8 @@ function initWorkspaceResize() {
     let next = null;
     if (event.key === "ArrowLeft") next = percent - step;
     else if (event.key === "ArrowRight") next = percent + step;
-    else if (event.key === "Home") next = LAYOUT_DEFAULTS.chatPanePercent;
+    else if (event.key === "Home") next = LAYOUT_LIMITS.chatMinPercent;
+    else if (event.key === "End") next = LAYOUT_LIMITS.chatMaxPercent;
     if (next === null) return;
     event.preventDefault();
     applyPercent(next);
@@ -183,14 +187,41 @@ function initSidebarToggle() {
   const shell = document.querySelector(".app-shell");
   const button = document.getElementById("sidebar-toggle-btn");
   const backdrop = document.getElementById("sidebar-backdrop");
+  const closeButton = document.getElementById("sidebar-close-btn");
+  const workspace = document.querySelector(".workspace");
   if (!shell || !button) return;
   const isNarrow = () => window.matchMedia("(max-width: 1100px)").matches;
 
-  const closeDrawer = () => {
+  const setDrawerBackgroundInert = (inert) => {
+    if (!workspace) return;
+    if (inert) {
+      workspace.setAttribute("inert", "");
+      workspace.setAttribute("aria-hidden", "true");
+    } else {
+      workspace.removeAttribute("inert");
+      workspace.removeAttribute("aria-hidden");
+    }
+  };
+
+  const closeDrawer = (returnFocus = false) => {
+    const wasOpen = shell.classList.contains("sidebar-open");
     shell.classList.remove("sidebar-open");
     if (backdrop) backdrop.classList.add("hidden");
     button.setAttribute("aria-expanded", "false");
+    setDrawerBackgroundInert(false);
+    if (returnFocus && wasOpen) button.focus({ preventScroll: true });
   };
+  const openDrawer = () => {
+    shell.classList.add("sidebar-open");
+    if (backdrop) backdrop.classList.remove("hidden");
+    button.setAttribute("aria-expanded", "true");
+    setDrawerBackgroundInert(true);
+    window.setTimeout(() => {
+      const target = document.getElementById("case-search");
+      if (target && shell.classList.contains("sidebar-open")) target.focus({ preventScroll: true });
+    }, 0);
+  };
+
   if (isNarrow()) {
     closeDrawer();
   } else {
@@ -199,10 +230,8 @@ function initSidebarToggle() {
 
   button.addEventListener("click", () => {
     if (isNarrow()) {
-      const open = !shell.classList.contains("sidebar-open");
-      shell.classList.toggle("sidebar-open", open);
-      if (backdrop) backdrop.classList.toggle("hidden", !open);
-      button.setAttribute("aria-expanded", String(open));
+      if (shell.classList.contains("sidebar-open")) closeDrawer(true);
+      else openDrawer();
       return;
     }
     const hidden = !shell.classList.contains("sidebar-hidden");
@@ -210,17 +239,46 @@ function initSidebarToggle() {
     button.setAttribute("aria-expanded", String(!hidden));
   });
 
-  if (backdrop) backdrop.addEventListener("click", closeDrawer);
+  if (backdrop) backdrop.addEventListener("click", () => closeDrawer(true));
+  if (closeButton) closeButton.addEventListener("click", () => closeDrawer(true));
   shell.addEventListener("click", (event) => {
     if (!isNarrow()) return;
-    if (event.target.closest("#case-list .case-item, #new-case-btn")) closeDrawer();
+    if (event.target.closest("#case-list .case-item")) closeDrawer(true);
+    else if (event.target.closest("#new-case-btn")) closeDrawer(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!isNarrow() || !shell.classList.contains("sidebar-open")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeDrawer(true);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const sidebar = document.getElementById("sidebar");
+    if (!sidebar) return;
+    const focusables = [...sidebar.querySelectorAll(
+      "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])"
+    )].filter((element) => element.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !sidebar.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus({ preventScroll: true });
+    } else if (!event.shiftKey && (document.activeElement === last || !sidebar.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+    }
   });
   window.addEventListener("resize", () => {
     if (isNarrow()) {
       shell.classList.remove("sidebar-hidden");
+      setDrawerBackgroundInert(shell.classList.contains("sidebar-open"));
     } else {
       shell.classList.remove("sidebar-open");
       if (backdrop) backdrop.classList.add("hidden");
+      setDrawerBackgroundInert(false);
+      button.setAttribute("aria-expanded", String(!shell.classList.contains("sidebar-hidden")));
     }
   });
 }
@@ -236,11 +294,23 @@ function resetResizableLayout() {
   workspaceResetHandler();
   const shell = document.querySelector(".app-shell");
   const backdrop = document.getElementById("sidebar-backdrop");
+  const workspace = document.querySelector(".workspace");
   if (shell) {
     shell.classList.remove("sidebar-hidden");
     shell.classList.remove("sidebar-open");
   }
   if (backdrop) backdrop.classList.add("hidden");
+  if (workspace) {
+    workspace.removeAttribute("inert");
+    workspace.removeAttribute("aria-hidden");
+  }
+  const button = document.getElementById("sidebar-toggle-btn");
+  if (button) {
+    button.setAttribute(
+      "aria-expanded",
+      String(window.matchMedia("(max-width: 1100px)").matches ? false : true)
+    );
+  }
 }
 
 function initResizableLayout() {
