@@ -250,6 +250,60 @@ def test_provider_api_crud_default_selection_and_secret_handling(tmp_path: Path)
             assert secret not in providers_text
 
 
+def test_provider_api_lists_models_from_remote_endpoint(tmp_path: Path, monkeypatch: Any) -> None:
+    with make_client(tmp_path) as (client, _service):
+        payload = {
+            "profile": {
+                "id": "deepseek",
+                "label": "DeepSeek",
+                "kind": "openai",
+                "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-chat",
+            },
+            "api_key": "remote-models-secret",
+        }
+        saved = client.post("/api/providers", headers=HEADERS, json=payload)
+        assert saved.status_code == 200, saved.text
+        captured: dict[str, Any] = {}
+
+        def fake_fetch(**kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return {
+                "profile_id": kwargs["profile_id"],
+                "provider_label": kwargs["provider_label"],
+                "models": [
+                    {"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash"},
+                    {"id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro"},
+                ],
+                "source": "remote",
+                "error": None,
+            }
+
+        monkeypatch.setattr("scout.providers.profiles.fetch_provider_models", fake_fetch)
+        models = client.get("/api/providers/deepseek/models", headers=HEADERS)
+        assert models.status_code == 200, models.text
+        body = models.json()
+        assert body["provider_label"] == "DeepSeek"
+        assert [item["id"] for item in body["models"]] == [
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ]
+        assert [item["name"] for item in body["models"]] == [
+            "DeepSeek-V4.1-Flash",
+            "DeepSeek-V4-Pro",
+        ]
+        assert captured["profile_id"] == "deepseek"
+        assert captured["kind"] == "openai"
+        assert captured["base_url"] == "https://api.deepseek.com/v1"
+        assert captured["api_key"] == "remote-models-secret"
+        assert "remote-models-secret" not in models.text
+
+        missing = client.get("/api/providers/missing/models", headers=HEADERS)
+        assert missing.status_code == 404
+        unauth = client.get("/api/providers/deepseek/models")
+        assert unauth.status_code == 401
+
+
 def test_provider_api_run_uses_selected_profile_and_model_override(tmp_path: Path) -> None:
     with make_client(tmp_path) as (client, _service):
         script = tmp_path / "finish.py"

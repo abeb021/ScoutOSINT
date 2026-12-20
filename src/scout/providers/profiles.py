@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+import httpx
 from pydantic import Field
 
 from ..domain.base import NonEmptyStr, ScoutModel
@@ -178,6 +179,119 @@ def provider_label_for_profile(
         if prefix:
             return prefix
     return "OpenAI-compatible"
+
+
+def _models_endpoint(kind: str, base_url: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if kind == "anthropic":
+        if base.endswith("/v1"):
+            return f"{base}/models"
+        return f"{base}/v1/models"
+    if base.endswith("/models"):
+        return base
+    return f"{base}/models"
+
+
+def _extract_model_entries(payload: Any) -> list[dict[str, str]]:
+    raw_items: Any = payload
+    if isinstance(payload, dict):
+        for key in ("data", "models"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                raw_items = candidate
+                break
+        else:
+            raw_items = []
+    if not isinstance(raw_items, list):
+        return []
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        model_id = ""
+        model_name = ""
+        if isinstance(item, str):
+            model_id = item.strip()
+            model_name = model_id
+        elif isinstance(item, dict):
+            model_id = str(item.get("id") or item.get("model") or item.get("slug") or "").strip()
+            model_name = str(
+                item.get("name") or item.get("display_name") or item.get("title") or model_id
+            ).strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        entries.append({"id": model_id, "name": model_name or model_id})
+    return entries
+
+
+def fetch_provider_models(
+    *,
+    profile_id: str,
+    provider_label: str,
+    kind: str,
+    base_url: str | None,
+    api_key: str | None,
+    timeout: float = 10.0,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Fetch model ids dynamically from a provider's models endpoint."""
+
+    result: dict[str, Any] = {
+        "profile_id": profile_id,
+        "provider_label": provider_label,
+        "models": [],
+        "source": "remote",
+        "error": None,
+    }
+    if kind == "opencode":
+        return result
+    raw_base = (base_url or "").strip()
+    if not raw_base:
+        return result
+    if not raw_base.lower().startswith(("http://", "https://")):
+        raw_base = f"https://{raw_base}"
+    url = _models_endpoint(kind, raw_base)
+    key = (api_key or "").strip()
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if kind == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
+        if key:
+            headers["x-api-key"] = key
+    elif key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    owns_client = client is None
+    http_client = client or httpx.Client(timeout=timeout, follow_redirects=True)
+    try:
+        response = http_client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        detail = str(exc)
+        if key:
+            detail = detail.replace(key, "[redacted]")
+        result["error"] = f"provider models request failed: {detail[:200]}"
+        return result
+    finally:
+        if owns_client:
+            http_client.close()
+    if response.status_code >= 400:
+        snippet = response.text[:200]
+        if key:
+            snippet = snippet.replace(key, "[redacted]")
+        result["error"] = (
+            f"provider models endpoint returned HTTP {response.status_code}: {snippet}"
+        )
+        return result
+    try:
+        payload = response.json()
+    except ValueError:
+        result["error"] = "provider models endpoint returned non-JSON response"
+        return result
+    entries = _extract_model_entries(payload)
+    if not entries:
+        result["error"] = "provider models endpoint returned no models"
+        return result
+    result["models"] = entries
+    return result
 
 
 def build_provider_for_profile(
@@ -440,6 +554,64 @@ class ProviderConfigStore:
             default_provider=default_provider,
             api_key_override=secret,
             model_override=model,
+        )
+
+    def list_profile_models(
+        self,
+        profile_id: str,
+        *,
+        default_provider: LLMProvider | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        profile = self.get_profile(profile_id)
+        label = provider_label_for_profile(profile, default_provider=default_provider)
+        if profile.kind == "opencode":
+            model = (profile.model or "opencode").strip()
+            return {
+                "profile_id": profile.id,
+                "provider_label": label,
+                "models": [{"id": model, "name": model}],
+                "source": "profile",
+                "error": None,
+            }
+        if profile.kind == "env":
+            target = default_provider
+            if target is None:
+                return {
+                    "profile_id": profile.id,
+                    "provider_label": label,
+                    "models": [],
+                    "source": "profile",
+                    "error": None,
+                }
+            base_url = str(getattr(target, "base_url", "") or "")
+            api_key = str(getattr(target, "api_key", "") or "")
+            kind = "anthropic" if str(getattr(target, "name", "")) == "anthropic" else "openai"
+            if not base_url:
+                return {
+                    "profile_id": profile.id,
+                    "provider_label": label,
+                    "models": [],
+                    "source": "profile",
+                    "error": None,
+                }
+            return fetch_provider_models(
+                profile_id=profile.id,
+                provider_label=label,
+                kind=kind,
+                base_url=base_url,
+                api_key=api_key,
+                timeout=timeout,
+            )
+        api_key = self.get_secret(profile.id) or _env_api_key(profile.api_key_env) or ""
+        effective_timeout = min(timeout, profile.timeout) if profile.timeout else timeout
+        return fetch_provider_models(
+            profile_id=profile.id,
+            provider_label=label,
+            kind="anthropic" if profile.kind == "anthropic" else "openai",
+            base_url=profile.base_url,
+            api_key=api_key,
+            timeout=effective_timeout,
         )
 
     def test_profile(

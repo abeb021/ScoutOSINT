@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
+
 from scout.domain.policy import AutonomyMode
 from scout.providers.demo import DemoProvider
 from scout.providers.openai_compatible import OpenAICompatibleProvider
@@ -13,6 +15,7 @@ from scout.providers.profiles import (
     ProviderConfigStore,
     ProviderProfile,
     build_provider_for_profile,
+    fetch_provider_models,
     load_provider_profiles,
 )
 from scout.providers.scripted import ScriptedProvider
@@ -171,3 +174,41 @@ def test_provider_config_store_object_shape_and_key_override(tmp_path: Path) -> 
     assert isinstance(overridden, OpenAICompatibleProvider)
     assert overridden.api_key == "override-key"
     assert load_provider_profiles(tmp_path)[-1].id == "deepseek"
+
+
+def test_fetch_provider_models_extracts_remote_ids_and_names() -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["authorization"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [
+                    {"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash"},
+                    {"id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro"},
+                    {"id": "deepseek-flash", "name": "duplicate ignored"},
+                ],
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    result = fetch_provider_models(
+        profile_id="deepseek",
+        provider_label="DeepSeek",
+        kind="openai",
+        base_url="https://api.deepseek.com/v1",
+        api_key="secret-key",
+        client=client,
+    )
+    client.close()
+    assert captured["url"] == "https://api.deepseek.com/v1/models"
+    assert captured["authorization"] == "Bearer secret-key"
+    assert result["error"] is None
+    assert result["provider_label"] == "DeepSeek"
+    assert result["models"] == [
+        {"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash"},
+        {"id": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro"},
+    ]

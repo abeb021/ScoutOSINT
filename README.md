@@ -58,7 +58,7 @@ Two built-in MCP servers can be installed from the MCP manager templates: **Publ
 ### Interfaces
 - **FastAPI local API** with OpenAPI, local token, role-based access control, and endpoints for cases (chat sessions), maps, entities/relationships, link-chart diagrams (`/diagram?format=json|markdown|mermaid|svg`), evidence, attachments, runs (`message` for follow-up chat turns), approvals, decisions, identity edges, dossiers (`?format=json|markdown`), reports, export/import, team, providers, benchmarks, diagnostics.
 - **Full local web UI** (`/` served by `scout serve`):
-  - harness-style chat sessions with **New chat**, follow-up messages, collapsible investigation steps, inline approval cards and a minimal composer with permissions plus a dynamic **LLM provider/model selector** (populated from configured provider profiles/presets, labeled with the provider source, and honored per run; assistant replies show the provider/model used)
+  - harness-style chat sessions with **New chat**, follow-up messages, collapsible investigation steps, inline approval cards and a minimal composer with permissions plus a dynamic **LLM provider/model selector** (populated live from each configured provider profile's `/models` endpoint, showing provider + model names/IDs such as `DeepSeek · DeepSeek-V4.1-Flash (deepseek-flash)`, and honored per run; assistant replies show the provider/model used)
   - per-session artifact tabs: **Dossier** (default), Research map (Board / Entity graph SVG / Timeline / Open questions / Evidence), **Link chart** (draggable relationship graph with entity/relationship modals and SVG/Mermaid/JSON/AI-brief export), Evidence drawer, Approvals & review, Runs & replay, Report, Benchmark, Team
   - AI-friendly artifact actions: copy Markdown dossier/report/link-chart briefs, download chart formats, and inspect stable IDs/evidence links
   - sessions search, local bundle import/export, attachment step rendering
@@ -197,7 +197,7 @@ uv run mypy src tests
 node --check src/scout/web/static/app.js
 ```
 
-Current checks: 252 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
+Current checks: 254 passed, 1 skipped (opt-in real-provider smoke test, enabled with `SCOUT_RUN_REAL_PROVIDER_SMOKE=1`); ruff, ruff format, mypy, and JS syntax clean.
 
 ## Core principles
 

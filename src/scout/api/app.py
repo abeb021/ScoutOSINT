@@ -278,6 +278,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return current_service(request).delete_provider_profile(profile_id)
 
+    @app.get(
+        "/api/providers/{profile_id}/models",
+        dependencies=[Depends(require_token)],
+    )
+    def list_provider_models(profile_id: str, request: Request) -> dict[str, Any]:
+        return current_service(request).list_provider_models(profile_id)
+
     @app.post("/api/providers/{profile_id}/default")
     def set_default_provider(
         profile_id: str,

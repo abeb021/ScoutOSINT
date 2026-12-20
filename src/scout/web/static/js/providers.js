@@ -48,12 +48,12 @@ const PROVIDER_PRESETS = [
     description: "DeepSeek API",
     needsKey: true,
     showBaseUrlMain: false,
-    models: ["deepseek-chat", "deepseek-reasoner"],
+    models: ["deepseek-flash", "deepseek-v4-pro"],
     profile: {
       id: "deepseek",
       label: "DeepSeek",
       kind: "openai",
-      model: "deepseek-chat",
+      model: "deepseek-flash",
       base_url: "https://api.deepseek.com/v1",
       api_key_env: "DEEPSEEK_API_KEY",
       timeout: 60,
@@ -277,6 +277,7 @@ function applyProvidersPayload(payload) {
   state.providersDefault = defaultProfile;
   state.providersActive = active;
   if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+  if (typeof loadProviderModels === "function") void loadProviderModels();
   return state.providers;
 }
 
@@ -385,18 +386,97 @@ function providerDisplayNameFromRun(run) {
 function providerLabelForRun(run) {
   if (!run || typeof run !== "object") return "";
   const label = providerDisplayNameFromRun(run);
-  const model = String(run.model_name || "").trim();
+  let model = String(run.model_name || "").trim();
+  if (model) {
+    const profileId = String(run.provider_profile || "");
+    const profile = profileId
+      ? providerProfilesList().find((item) => item.id === profileId) || null
+      : null;
+    if (profile) {
+      const remote = providerRemoteModelEntry(profile);
+      if (remote && remote.status === "ready" && Array.isArray(remote.models)) {
+        const match = remote.models.find((item) => {
+          if (!item || typeof item !== "object") return false;
+          const id = String(item.id || item.model || "").trim();
+          return id === model;
+        });
+        if (match && match.name && String(match.name).trim() !== model) {
+          model = `${String(match.name).trim()} (${model})`;
+        }
+      }
+    }
+  }
   if (!label && !model) return "";
   if (!label) return model;
   if (!model) return label;
   return label.toLowerCase() === model.toLowerCase() ? label : `${label} · ${model}`;
 }
 
-function providerModelCandidates(profile) {
-  const models = [];
-  const add = (value) => {
-    const model = String(value || "").trim();
-    if (model && !models.includes(model)) models.push(model);
+function composerVisibleProfiles() {
+  const profiles = providerProfilesList();
+  const hasCustom = profiles.some((profile) => profile.id !== "default");
+  return profiles.filter((profile) => {
+    const kind = String(profile.kind || "").toLowerCase();
+    if (profile.id === "default" && kind === "env" && hasCustom && state.providersDefault !== "default") {
+      return false;
+    }
+    return true;
+  });
+}
+
+function providerModelFingerprint(profile) {
+  return [
+    String(profile.kind || ""),
+    String(profile.base_url || ""),
+    String(profile.model || ""),
+    profile.available === false ? "0" : "1",
+  ].join("|");
+}
+
+function providerRemoteModelEntry(profile) {
+  const cache = state.providerModels && typeof state.providerModels === "object"
+    ? state.providerModels
+    : {};
+  const entry = cache[profile.id];
+  if (!entry || typeof entry !== "object") return null;
+  if (entry.fingerprint && entry.fingerprint !== providerModelFingerprint(profile)) return null;
+  return entry;
+}
+
+function providerModelsForProfile(profile) {
+  const remote = providerRemoteModelEntry(profile);
+  if (remote && remote.status === "ready" && Array.isArray(remote.models) && remote.models.length) {
+    const normalized = remote.models
+      .map((item) => {
+        if (typeof item === "string") return { id: item.trim(), name: item.trim() };
+        if (!item || typeof item !== "object") return null;
+        const id = String(item.id || item.model || "").trim();
+        const name = String(item.name || item.display_name || id).trim();
+        return id ? { id, name: name || id } : null;
+      })
+      .filter(Boolean);
+    const seen = new Set();
+    const unique = normalized.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+    const configured = String(profile.model || "").trim();
+    if (configured) {
+      const idx = unique.findIndex((item) => item.id === configured);
+      if (idx > 0) {
+        const [match] = unique.splice(idx, 1);
+        unique.unshift(match);
+      }
+    }
+    if (unique.length) return unique;
+  }
+  const fallback = [];
+  const add = (id) => {
+    const value = String(id || "").trim();
+    if (value && !fallback.some((item) => item.id === value)) {
+      fallback.push({ id: value, name: value });
+    }
   };
   const active = state.providersActive || state.config?.provider || {};
   const activeFallback = typeof isFallbackProvider === "function"
@@ -405,24 +485,19 @@ function providerModelCandidates(profile) {
   if (profile.id === "default" || String(profile.kind || "").toLowerCase() === "env") {
     if (!activeFallback) add(active.model);
     add(profile.model);
-    return models;
+    return fallback;
   }
   add(profile.model);
-  const presetKey = presetKeyForProfile(profile);
-  const preset = PROVIDER_PRESETS.find((item) => item.key === presetKey);
-  if (preset && presetKey !== "custom") {
-    providerPresetModels(preset).forEach(add);
-  }
-  return models;
+  return fallback;
 }
 
 function composerModelOptions() {
-  const profiles = providerProfilesList();
+  const profiles = composerVisibleProfiles();
   const options = [];
   for (const profile of profiles) {
     const providerLabel = providerDisplayName(profile);
     const kind = String(profile.kind || "").toLowerCase();
-    const models = providerModelCandidates(profile);
+    const models = providerModelsForProfile(profile);
     const disabled = profile.available === false && profile.id !== "default";
     if (!models.length) {
       if (profile.id === "default" || kind === "env") {
@@ -434,30 +509,100 @@ function composerModelOptions() {
           kind,
           providerLabel,
           modelName: model,
+          modelId: "",
           label: `${providerLabel} · ${model}`,
           disabled,
         });
       }
       continue;
     }
-    for (const model of models) {
+    for (const entry of models) {
+      const modelId = entry.id;
+      const modelName = entry.name || modelId;
       const isEnv = kind === "env";
-      const label = providerLabel && providerLabel.toLowerCase() !== model.toLowerCase()
-        ? `${providerLabel} · ${model}`
-        : model;
+      let label = modelName;
+      if (providerLabel && providerLabel.toLowerCase() !== modelName.toLowerCase()) {
+        label = `${providerLabel} · ${modelName}`;
+      }
+      if (modelName && modelId && modelName.toLowerCase() !== modelId.toLowerCase()) {
+        label = `${label} (${modelId})`;
+      }
       options.push({
-        value: `${profile.id}::${isEnv ? "" : model}`,
+        value: `${profile.id}::${isEnv ? "" : modelId}`,
         profileId: profile.id,
-        model: isEnv ? null : model,
+        model: isEnv ? null : modelId,
         kind,
         providerLabel,
-        modelName: model,
+        modelName,
+        modelId,
         label,
         disabled,
       });
     }
   }
   return options;
+}
+
+async function loadProviderModels(options = {}) {
+  const force = Boolean(options.force);
+  const profiles = composerVisibleProfiles().filter(
+    (profile) => profile && profile.id && (profile.available !== false || profile.id === "default")
+  );
+  if (!state.providerModels || typeof state.providerModels !== "object") {
+    state.providerModels = {};
+  }
+  const currentIds = new Set(profiles.map((profile) => profile.id));
+  for (const id of Object.keys(state.providerModels)) {
+    if (!currentIds.has(id)) delete state.providerModels[id];
+  }
+  const targets = [];
+  for (const profile of profiles) {
+    const fingerprint = providerModelFingerprint(profile);
+    const existing = state.providerModels[profile.id];
+    if (!force && existing && existing.fingerprint === fingerprint) {
+      if (existing.status === "loading" || existing.status === "ready" || existing.status === "error") {
+        continue;
+      }
+    }
+    state.providerModels[profile.id] = {
+      status: "loading",
+      models: [],
+      error: null,
+      fingerprint,
+    };
+    targets.push({ profile, fingerprint });
+  }
+  if (!targets.length) {
+    if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+    return;
+  }
+  if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+  await Promise.all(targets.map(async ({ profile, fingerprint }) => {
+    try {
+      const payload = await api(`/api/providers/${encodeURIComponent(profile.id)}/models`);
+      const models = Array.isArray(payload?.models) ? payload.models : [];
+      state.providerModels[profile.id] = {
+        status: models.length ? "ready" : "error",
+        models,
+        error: payload?.error || (models.length ? null : "No models returned"),
+        fingerprint,
+      };
+    } catch (error) {
+      state.providerModels[profile.id] = {
+        status: "error",
+        models: [],
+        error: error?.message || "Unable to load models",
+        fingerprint,
+      };
+    }
+  }));
+  if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+}
+
+function invalidateProviderModelCache(profileId) {
+  if (!state.providerModels || typeof state.providerModels !== "object") return;
+  if (profileId) delete state.providerModels[profileId];
+  else state.providerModels = {};
 }
 
 function selectedComposerModel() {
@@ -1219,6 +1364,7 @@ async function deleteProviderProfile(profileId) {
     });
     if (state.providersEditingId === profileId) state.providersEditingId = null;
     state.providersTestResult = null;
+    invalidateProviderModelCache(profileId);
     applyProvidersPayload(next);
     await refreshProvidersAfterChange();
     renderProvidersModal();
@@ -1249,6 +1395,7 @@ async function saveProviderProfile() {
     const next = editingId
       ? await api(`/api/providers/${encodeURIComponent(editingId)}`, { method: "PUT", body })
       : await api("/api/providers", { method: "POST", body });
+    invalidateProviderModelCache(profile.id);
     applyProvidersPayload(next);
     if (setDefault) followDefaultComposerModel();
     await refreshProvidersAfterChange();

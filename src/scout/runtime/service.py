@@ -414,6 +414,17 @@ class ScoutService:
         )
         return self.list_provider_profiles()
 
+    def list_provider_models(self, profile_id: str) -> dict[str, Any]:
+        result = self.provider_store.list_profile_models(profile_id, default_provider=self.provider)
+        self.diagnostics.log(
+            "info" if not result.get("error") else "warning",
+            "provider_models_listed",
+            profile_id=profile_id,
+            count=len(result.get("models") or []),
+            error=result.get("error"),
+        )
+        return result
+
     def test_provider_profile(
         self,
         profile_id: str | None = None,

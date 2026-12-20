@@ -178,6 +178,12 @@ class ScoutClient:
             self._request("POST", f"/api/providers/{profile_id}/default"),
         )
 
+    def list_provider_models(self, profile_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self._request("GET", f"/api/providers/{profile_id}/models"),
+        )
+
     def test_provider(
         self,
         profile_id: str | None = None,
