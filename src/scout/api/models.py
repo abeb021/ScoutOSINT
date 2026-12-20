@@ -132,6 +132,7 @@ class EntityCreateRequest(ScoutModel):
     status: EntityStatus | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
+    platform_evidence: dict[NonEmptyStr, list[NonEmptyStr]] = Field(default_factory=dict)
 
 
 class EntityUpdateRequest(ScoutModel):
@@ -152,6 +153,7 @@ class EntityUpdateRequest(ScoutModel):
     status: str | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     evidence_ids: list[str] | None = None
+    platform_evidence: dict[str, list[str]] | None = None
 
 
 class EntityMergeRequest(ScoutModel):

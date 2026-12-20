@@ -2195,6 +2195,7 @@ class ScoutService:
         status: str | EntityStatus | None = None,
         confidence: float | None = None,
         evidence_ids: list[str] | None = None,
+        platform_evidence: dict[str, list[str]] | None = None,
         operator: str | None = None,
     ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
@@ -2238,6 +2239,7 @@ class ScoutService:
             if not isinstance(node, EvidenceNode):
                 raise ValueError(f"evidence node not found: {evidence_id}")
             clean_evidence.append(evidence_id)
+        clean_platform_evidence = self._clean_platform_evidence(platform_evidence, nodes_by_id)
         effective_photo_url = photo_url if photo_url not in (None, "") else avatar_url
         node = EntityNode(
             id=new_id("ent"),
@@ -2260,6 +2262,7 @@ class ScoutService:
             status=parsed_status,
             confidence=confidence,
             evidence_ids=clean_evidence,
+            platform_evidence=clean_platform_evidence,
         )
         store.append_event(
             EventType.NODE_ADDED,
@@ -2293,6 +2296,36 @@ class ScoutService:
             value = str(item).strip()
             if value and value not in cleaned:
                 cleaned.append(value)
+        return cleaned
+
+    @staticmethod
+    def _clean_platform_evidence(
+        values: Any,
+        nodes_by_id: dict[str, Any],
+    ) -> dict[str, list[str]]:
+        if values is None:
+            return {}
+        if not isinstance(values, dict):
+            raise ValueError("platform_evidence must be an object mapping platforms to lists")
+        cleaned: dict[str, list[str]] = {}
+        for raw_platform, raw_ids in values.items():
+            platform = str(raw_platform).strip()
+            if not platform:
+                raise ValueError("platform_evidence platform names must not be empty")
+            if platform in cleaned:
+                raise ValueError("platform_evidence must not contain duplicate platforms")
+            if raw_ids is not None and not isinstance(raw_ids, (list, tuple)):
+                raise ValueError("platform_evidence values must be lists of evidence node ids")
+            evidence_ids: list[str] = []
+            for item in raw_ids or []:
+                evidence_id = str(item).strip()
+                if not evidence_id or evidence_id in evidence_ids:
+                    continue
+                node = nodes_by_id.get(evidence_id)
+                if not isinstance(node, EvidenceNode):
+                    raise ValueError(f"evidence node not found: {evidence_id}")
+                evidence_ids.append(evidence_id)
+            cleaned[platform] = evidence_ids
         return cleaned
 
     def update_entity(
@@ -2330,6 +2363,7 @@ class ScoutService:
             "status",
             "confidence",
             "evidence_ids",
+            "platform_evidence",
         }
         unknown = sorted(set(updates) - allowed_fields)
         if unknown:
@@ -2367,6 +2401,8 @@ class ScoutService:
                         raise ValueError(f"evidence node not found: {evidence_id}")
                     clean_evidence.append(evidence_id)
                 next_data["evidence_ids"] = clean_evidence
+            elif key == "platform_evidence":
+                next_data["platform_evidence"] = self._clean_platform_evidence(value, nodes_by_id)
             elif key == "attributes":
                 if value is None:
                     next_data["attributes"] = {}
@@ -2563,6 +2599,14 @@ class ScoutService:
                     if text and text not in combined:
                         combined.append(text)
             merged_data[list_field] = combined
+        merged_platform_evidence: dict[str, list[str]] = {}
+        for entity in [target, *sources]:
+            for platform, evidence_ids in entity.platform_evidence.items():
+                bucket = merged_platform_evidence.setdefault(platform, [])
+                for evidence_id in evidence_ids:
+                    if evidence_id not in bucket:
+                        bucket.append(evidence_id)
+        merged_data["platform_evidence"] = merged_platform_evidence
         merged_attributes: dict[str, JsonValue] = {}
         for source in sources:
             merged_attributes.update(dict(source.attributes))

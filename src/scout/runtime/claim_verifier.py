@@ -402,6 +402,74 @@ _DOMAIN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DOMAIN_SUFFIX_PATTERN = rf"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{{0,61}}[A-Za-z0-9])?)*\.{_TLD_PATTERN}"
+_SHORTHAND_RANGE_RE = re.compile(
+    rf"(?<![\w@.-])(?P<prefix>[A-Za-z][A-Za-z0-9._-]*?)"
+    rf"(?P<start>\d{{1,3}})-(?P<end>\d{{1,3}})(?P<suffix>{_DOMAIN_SUFFIX_PATTERN})",
+    re.IGNORECASE,
+)
+_SHORTHAND_LIST_RE = re.compile(
+    rf"(?<![\w@.-])(?P<prefix>[A-Za-z][A-Za-z0-9._-]*?)"
+    rf"(?P<items>\d{{1,3}}(?:\s*[,/]\s*(?:(?P=prefix))?\d{{1,3}})+)"
+    rf"(?P<suffix>{_DOMAIN_SUFFIX_PATTERN})",
+    re.IGNORECASE,
+)
+_MAX_SHORTHAND_EXPANSIONS = 10
+_COUNTABLE_LIST_KEYS = frozenset(
+    {
+        "selectors_checked",
+        "checked_selectors",
+        "selectors",
+        "results",
+        "links",
+        "items",
+        "records",
+        "entries",
+        "ports",
+        "hits",
+        "matches",
+        "queries",
+        "providers",
+        "errors",
+        "urls",
+        "nameservers",
+        "mx_records",
+        "spf_records",
+        "keys",
+        "mechanisms",
+        "found_platforms",
+        "not_found_platforms",
+        "unknown_platforms",
+        "accounts",
+        "profiles",
+        "mentions",
+        "candidates",
+        "sources",
+        "evidence_ids",
+        "identifiers",
+    }
+)
+_TERM_SYNONYMS = {
+    "registered": "register",
+    "registering": "register",
+    "registration": "register",
+    "registrant": "register",
+    "registrar": "register",
+    "register": "register",
+    "expired": "expire",
+    "expiration": "expire",
+    "expiring": "expire",
+    "expiry": "expire",
+    "expire": "expire",
+    "redacted": "redact",
+    "redaction": "redact",
+    "redacting": "redact",
+    "redact": "redact",
+    "found": "find",
+    "finding": "find",
+    "find": "find",
+}
+
 _DATE_YMD_RE = re.compile(
     r"(?<![\w.])(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=(?:T\d{2}:\d{2})|[^\w]|$)(?![./]\d)"
 )
@@ -445,6 +513,104 @@ def _coerce_text(value: object) -> str:
     if value is None:
         return ""
     return str(value)
+
+
+def _expand_shorthands(text: str) -> str:
+    """Expand bounded shorthand identifiers into concrete grounded tokens.
+
+    Examples: ``route1-3.mx.example.net`` -> route1/route2/route3 variants, and
+    ``route1/2/3.mx.example.net`` -> route1/route2/route3 variants. Invalid or
+    oversized ranges are left untouched so they fail grounding conservatively.
+    """
+
+    expansions: list[tuple[int, int, list[str]]] = []
+    for match in _SHORTHAND_RANGE_RE.finditer(text):
+        prefix = match.group("prefix")
+        start_text = match.group("start")
+        end_text = match.group("end")
+        suffix = match.group("suffix")
+        start = int(start_text)
+        end = int(end_text)
+        if end < start:
+            continue
+        count = end - start + 1
+        if count < 2 or count > _MAX_SHORTHAND_EXPANSIONS:
+            continue
+        width = len(start_text) if start_text.startswith("0") else 0
+        expanded = [
+            f"{prefix}{str(value).zfill(width) if width else value}{suffix}"
+            for value in range(start, end + 1)
+        ]
+        expansions.append((match.start(), match.end(), expanded))
+    for match in _SHORTHAND_LIST_RE.finditer(text):
+        prefix = match.group("prefix")
+        suffix = match.group("suffix")
+        tokens = [
+            token.strip()
+            for token in re.split(r"\s*[,/]\s*", match.group("items"))
+            if token.strip()
+        ]
+        numbers: list[str] = []
+        valid = True
+        for token in tokens:
+            if token.lower().startswith(prefix.lower()):
+                token = token[len(prefix) :]
+            if not token.isdigit():
+                valid = False
+                break
+            numbers.append(token)
+        if not valid or len(numbers) < 2 or len(numbers) > _MAX_SHORTHAND_EXPANSIONS:
+            continue
+        expanded = [f"{prefix}{number}{suffix}" for number in numbers]
+        expansions.append((match.start(), match.end(), expanded))
+    if not expansions:
+        return text
+    expansions.sort(key=lambda item: item[0])
+    selected: list[tuple[int, int, list[str]]] = []
+    last_end = -1
+    for start, end, expanded in expansions:
+        if start < last_end:
+            continue
+        selected.append((start, end, expanded))
+        last_end = end
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, expanded in selected:
+        pieces.append(text[cursor:start])
+        pieces.append(" ".join(expanded))
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _json_list_count_hints(text: str) -> list[str]:
+    """Derive bounded list-length hints from JSON evidence for count claims."""
+
+    stripped = text.strip()
+    if not stripped or stripped[0] not in "{[":
+        return []
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return []
+    hints: list[str] = []
+
+    def visit(value: object, depth: int = 0) -> None:
+        if depth > 8 or len(hints) >= 100:
+            return
+        if isinstance(value, dict):
+            for raw_key, item in value.items():
+                key = str(raw_key)
+                if isinstance(item, list) and key.lower() in _COUNTABLE_LIST_KEYS:
+                    length = len(item)
+                    hints.append(f"{key} count {length} length {length}")
+                visit(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item, depth + 1)
+
+    visit(parsed)
+    return hints
 
 
 def _expand_json_evidence(text: str) -> str:
@@ -500,16 +666,18 @@ def normalize_term(term: str) -> str:
     if normalized in _STEM_EXCEPTIONS:
         return normalized
     if len(normalized) > 4 and normalized.endswith("ies"):
-        return f"{normalized[:-3]}y"
-    if len(normalized) > 4 and normalized.endswith(("sses", "shes", "ches", "xes", "zes")):
-        return normalized[:-2]
-    if (
+        stemmed = f"{normalized[:-3]}y"
+    elif len(normalized) > 4 and normalized.endswith(("sses", "shes", "ches", "xes", "zes")):
+        stemmed = normalized[:-2]
+    elif (
         len(normalized) > 3
         and normalized.endswith("s")
         and not normalized.endswith(("ss", "us", "is"))
     ):
-        return normalized[:-1]
-    return normalized
+        stemmed = normalized[:-1]
+    else:
+        stemmed = normalized
+    return _TERM_SYNONYMS.get(stemmed, stemmed)
 
 
 def _validate_threshold(threshold: float) -> float:
@@ -860,7 +1028,7 @@ def verify_claim(
     """
 
     validated_threshold = _validate_threshold(threshold)
-    claim_surface = _normalize_surface(_coerce_text(claim))
+    claim_surface = _expand_shorthands(_normalize_surface(_coerce_text(claim)))
     normalized_claim = claim_surface.lower()
 
     claim_identifiers, claim_id_spans = _extract_identifiers(claim_surface)
@@ -873,7 +1041,13 @@ def verify_claim(
     evidence_normalized_parts: list[str] = []
 
     for raw_text in evidence_texts:
-        surface_evidence = _normalize_surface(_expand_json_evidence(_coerce_text(raw_text)))
+        raw_text_str = _coerce_text(raw_text)
+        count_hints = _json_list_count_hints(raw_text_str)
+        surface_evidence = _expand_shorthands(
+            _normalize_surface(_expand_json_evidence(raw_text_str))
+        )
+        if count_hints:
+            surface_evidence = surface_evidence + "\n" + "\n".join(count_hints)
         norm_evidence = surface_evidence.lower()
         evidence_normalized_parts.append(norm_evidence)
 

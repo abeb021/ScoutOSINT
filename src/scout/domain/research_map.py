@@ -149,6 +149,7 @@ class EntityNode(NodeBase):
     status: EntityStatus | None = None
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
+    platform_evidence: dict[NonEmptyStr, list[NonEmptyStr]] = Field(default_factory=dict)
 
     @field_validator("username", "email", "phone", "organization", "location", mode="before")
     @classmethod
@@ -184,6 +185,27 @@ class EntityNode(NodeBase):
         if len(set(value)) != len(value):
             raise ValueError("entity evidence_ids must not contain duplicates")
         return value
+
+    @field_validator("platform_evidence")
+    @classmethod
+    def _validate_platform_evidence(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        if len(value) > 64:
+            raise ValueError("platform_evidence must map at most 64 platforms")
+        cleaned: dict[str, list[str]] = {}
+        for raw_platform, evidence_ids in value.items():
+            platform = str(raw_platform).strip()
+            if not platform:
+                raise ValueError("platform_evidence platform names must not be empty")
+            if platform in cleaned:
+                raise ValueError("platform_evidence must not contain duplicate platforms")
+            if len(evidence_ids) > 200:
+                raise ValueError(
+                    "platform_evidence must contain at most 200 evidence ids per platform"
+                )
+            if len(set(evidence_ids)) != len(evidence_ids):
+                raise ValueError("platform_evidence evidence ids must not contain duplicates")
+            cleaned[platform] = list(evidence_ids)
+        return cleaned
 
 
 class EvidenceNode(NodeBase):
@@ -436,4 +458,12 @@ class ResearchMap(ScoutModel):
                         raise ValueError(
                             f"entity {node.id} references missing Evidence node {evidence_id}"
                         )
+                for platform, platform_evidence_ids in node.platform_evidence.items():
+                    for evidence_id in platform_evidence_ids:
+                        target = nodes_by_id.get(evidence_id)
+                        if not isinstance(target, EvidenceNode):
+                            raise ValueError(
+                                f"entity {node.id} platform_evidence[{platform!r}] references "
+                                f"missing Evidence node {evidence_id}"
+                            )
         return self
