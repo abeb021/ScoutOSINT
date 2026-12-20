@@ -110,6 +110,8 @@ class WatchlistRunRecord(ScoutModel):
     snapshot: dict[str, JsonValue] = Field(default_factory=dict)
     changed: bool = False
     baseline: bool = False
+    unknown_suppressed: int = Field(default=0, ge=0)
+    unavailable_sources: list[str] = Field(default_factory=list)
     change_id: NonEmptyStr | None = None
     change_summary: dict[str, JsonValue] = Field(default_factory=dict)
     error: str | None = None
@@ -130,6 +132,8 @@ class WatchlistChangeRecord(ScoutModel):
     fingerprint: Sha256Hex
     baseline: bool = False
     changed: bool = False
+    unknown_suppressed: int = Field(default=0, ge=0)
+    unavailable_sources: list[str] = Field(default_factory=list)
     added_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     changed_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     removed_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)

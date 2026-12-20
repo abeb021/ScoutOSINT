@@ -1,0 +1,14 @@
+# ScoutOSINT watchlist cron template (fallback only).
+#
+# Preferred: keep the Scout service running with
+#   SCOUT_WATCHLIST_INTERVAL_SECONDS=<seconds>
+# in its environment so the built-in scheduler runs due watchlists safely under
+# the service's data lock and opt-in notifier configuration.
+#
+# If you cannot use the built-in scheduler, run a specific watchlist via the CLI
+# against the already-running local API. Replace YOU, the URL/token file if
+# needed, and watch_REPLACE_ME. Do not put secrets directly in this file; the CLI
+# reads the local API token from the Scout data directory or --token-file.
+#
+# m h dom mon dow command
+*/15 * * * * /home/YOU/.local/bin/scout --url http://127.0.0.1:8765 watchlist run watch_REPLACE_ME >> /home/YOU/.local/state/scout/cron-watchlist.log 2>&1

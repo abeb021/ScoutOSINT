@@ -1,0 +1,34 @@
+[Unit]
+Description=ScoutOSINT local API and web UI (user service)
+Documentation=file://%h/projects/scout-osint/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace the placeholder paths below with your checkout and executable paths.
+WorkingDirectory=%h/projects/scout-osint
+EnvironmentFile=-%h/.config/scout/env
+# Recommended local-only defaults (put values in ~/.config/scout/env instead):
+# Environment=SCOUT_DATA_DIR=%h/.local/share/scout
+# Environment=SCOUT_ALLOWED_HOSTS=127.0.0.1,localhost
+# Environment=SCOUT_WATCHLIST_INTERVAL_SECONDS=60
+# Environment=SCOUT_NOTIFY_TELEGRAM_BOT_TOKEN=
+# Environment=SCOUT_NOTIFY_TELEGRAM_CHAT_ID=
+# Environment=SCOUT_NOTIFY_SMTP_HOST=
+# Environment=SCOUT_NOTIFY_SMTP_FROM=
+# Environment=SCOUT_NOTIFY_SMTP_TO=
+# Environment=SCOUT_NOTIFY_SMTP_USER=
+# Environment=SCOUT_NOTIFY_SMTP_PASSWORD=
+# Environment=SCOUT_NOTIFY_SMTP_PORT=587
+ExecStart=%h/.local/bin/scout serve --host 127.0.0.1 --port 8765 --data-dir %h/.local/share/scout --log-level info
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/scout
+
+[Install]
+WantedBy=default.target
