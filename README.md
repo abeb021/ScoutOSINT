@@ -9,6 +9,7 @@ Bring your own model, provider, or agent. Scout supplies the shovel: registered 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#quickstart)
 [![Local-first](https://img.shields.io/badge/local--first-no%20telemetry-2ea44f?style=flat-square)](#security-and-opsec)
 [![MCP native](https://img.shields.io/badge/MCP-native-6f42c1?style=flat-square)](#mcp-tools)
+[![License MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![Status](https://img.shields.io/badge/status-working%20local%20MVP-orange?style=flat-square)](#status)
 
 [Quickstart](#quickstart) · [Why Scout](#why-scout) · [Features](#whats-inside) · [MCP tools](#mcp-tools) · [Providers](#bring-your-own-ai) · [Configuration](#configuration) · [CLI & SDK](#cli-and-sdk) · [Development](#development)
@@ -381,6 +382,10 @@ Scout is independent and does not fork, vendor, or depend on other OSINT agents.
 
 - **Working local MVP+:** local API, full web UI, Python SDK, MCP server exposure, CLI, local team roles, parallel run branches, playbooks/skills, benchmarks, diagnostics, Docker packaging, built-in web/DNS/OSINT MCP servers, and identity-centric graph.
 - **Local-only:** no hosted backend, accounts, telemetry, or server-side user-data storage.
-- **Naming and license:** working names are **Scout AI** and **ScoutOSINT**; the final product name and open-source license choice are still open. Do not assume a license until one is added to the repository.
+- **Naming:** working names are **Scout AI** and **ScoutOSINT**; the final product name is still open.
 - **Help and contributions:** open an issue or pull request in the [ScoutOSINT repository](https://github.com/abeb021/ScoutOSINT). Contributions should keep tests, lint, type checks, and deterministic/hermetic MCP behavior green.
 - **Responsible use:** use Scout only for lawful, authorized investigations. Search/API providers see your queries; Scout is not an anonymity tool.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
