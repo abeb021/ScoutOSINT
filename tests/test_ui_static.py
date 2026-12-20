@@ -86,6 +86,9 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert "providerLabelForRun" in providers_js
         assert "loadProviderModels" in providers_js
         assert "/models`" in providers_js
+        assert "provider-current-strip" in providers_js
+        assert "provider-preset-pills" in providers_js
+        assert "provider-simple-list" in providers_js
         chat_js = client.get("/static/js/chat.js").text
         assert "selectedRunModelOptions" in chat_js
         assert "provider_profile" in chat_js

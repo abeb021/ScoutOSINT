@@ -948,7 +948,7 @@ function renderProviderTestResult() {
   if (entry.testing) {
     box.className = "provider-test-result pending";
     box.innerHTML = `
-      <div class="provider-test-head">
+      <div class="provider-test-line">
         <span class="pill status-awaiting_approval">testing…</span>
         <span class="muted small">${esc(entry.label || "Provider test")}</span>
       </div>
@@ -958,8 +958,8 @@ function renderProviderTestResult() {
   if (entry.error) {
     box.className = "provider-test-result fail";
     box.innerHTML = `
-      <div class="provider-test-head">
-        <span class="pill fail">test failed</span>
+      <div class="provider-test-line">
+        <span class="pill fail">failed</span>
         <span class="muted small">${esc(entry.label || "Provider test")}</span>
       </div>
       <div class="fail small">${esc(entry.error)}</div>
@@ -970,24 +970,16 @@ function renderProviderTestResult() {
   const ok = Boolean(result.ok);
   const latency = result.latency_ms !== null && result.latency_ms !== undefined
     ? `${Number(result.latency_ms).toFixed(1)} ms`
-    : "—";
-  const capabilities = result.capabilities ? JSON.stringify(result.capabilities, null, 2) : "";
-  const preview = result.response_preview ? String(result.response_preview) : "";
+    : "";
+  const modelLine = [result.provider || "provider", result.model || "model"].join(" · ");
   box.className = `provider-test-result ${ok ? "ok" : "fail"}`;
   box.innerHTML = `
-    <div class="provider-test-head">
-      <span class="pill ${ok ? "pass" : "fail"}">${ok ? "connection ok" : "connection failed"}</span>
-      <span class="muted small">${esc(entry.label || result.profile_id || "Provider test")}</span>
-    </div>
-    <div class="provider-test-grid">
-      <div><span class="lbl">Provider</span><span class="val">${esc(result.provider || "—")}</span></div>
-      <div><span class="lbl">Model</span><span class="val">${esc(result.model || "—")}</span></div>
-      <div><span class="lbl">Latency</span><span class="val">${esc(latency)}</span></div>
-      <div><span class="lbl">Profile</span><span class="val">${esc(result.profile_id || "—")}</span></div>
+    <div class="provider-test-line">
+      <span class="pill ${ok ? "pass" : "fail"}">${ok ? "connected" : "failed"}</span>
+      <span class="provider-test-name">${esc(modelLine)}</span>
+      ${latency ? `<span class="muted small">${esc(latency)}</span>` : ""}
     </div>
     ${result.error ? `<div class="fail small">${esc(result.error)}</div>` : ""}
-    ${capabilities ? `<span class="eyebrow">CAPABILITIES</span><pre class="raw">${esc(capabilities)}</pre>` : ""}
-    ${preview ? `<span class="eyebrow">RESPONSE PREVIEW</span><pre class="raw">${esc(preview)}</pre>` : ""}
   `;
 }
 
@@ -1040,41 +1032,28 @@ function renderProviderStatusPills(profile) {
 
 function renderProviderCard(profile, { builtin = false } = {}) {
   const isDefault = profile.id === state.providersDefault;
-  const kind = profile.kind || (profile.id === "default" ? "env" : "custom");
-  const label = profile.id === "default"
-    ? "Environment-configured provider"
-    : (profile.label || profile.id);
-  const subBits = [profile.id, kind];
-  if (profile.model) subBits.push(profile.model);
-  const meta = [];
-  if (profile.base_url && profile.id !== "default") meta.push(`base ${profile.base_url}`);
-  if (profile.api_key_env && !profile.api_key_set) meta.push(`env ${profile.api_key_env}`);
-  if (profile.id === "default" && profile.label && profile.label !== label) meta.push(profile.label);
-  const buttons = [
-    `<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" ${isDefault ? "disabled" : ""}>Set default</button>`,
-    `<button class="btn btn-ghost btn-sm" data-provider-test="${esc(profile.id)}">Test</button>`,
-  ];
+  const title = profile.id === "default" ? "Environment fallback" : (profile.label || profile.id);
+  const subBits = [];
+  const modelText = String(profile.model || "").trim();
+  if (modelText && !title.toLowerCase().includes(modelText.toLowerCase())) subBits.push(modelText);
+  if (profile.id === "default") subBits.push("environment variables");
+  else subBits.push(profile.available ? "ready" : "needs setup");
+  const actions = [];
+  if (!isDefault) {
+    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider">Use</button>`);
+  }
   if (!builtin) {
-    buttons.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
-    buttons.push(`<button class="btn btn-danger btn-sm" data-provider-delete="${esc(profile.id)}">Delete</button>`);
+    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
+    actions.push(`<button class="btn btn-danger btn-sm" data-provider-delete="${esc(profile.id)}">Delete</button>`);
   }
   return `
-    <article class="provider-card ${isDefault ? "is-default" : ""}">
-      <div class="provider-card-head">
-        <div>
-          <div class="provider-card-title">${esc(label)}</div>
-          <div class="provider-card-sub">${esc(subBits.join(" · "))}</div>
-        </div>
-        <div class="provider-pills">
-          ${isDefault ? `<span class="pill pill-default">default</span>` : ""}
-          ${isDefault ? `<span class="pill pass">active</span>` : ""}
-          <span class="pill provider-kind kind-${esc(kind)}">${esc(kind)}</span>
-        </div>
+    <div class="provider-row ${isDefault ? "is-default" : ""}" title="${esc(profile.id)}">
+      <div class="provider-row-main">
+        <div class="provider-row-title">${esc(title)}${isDefault ? ` <span class="pill pill-default">default</span>` : ""}</div>
+        <div class="provider-row-sub">${esc(subBits.join(" · "))}</div>
       </div>
-      <div class="provider-pills">${renderProviderStatusPills(profile)}</div>
-      ${meta.length ? `<div class="provider-meta">${esc(meta.join(" · "))}</div>` : ""}
-      <div class="provider-card-actions">${buttons.join("")}</div>
-    </article>
+      ${actions.length ? `<div class="provider-row-actions">${actions.join("")}</div>` : ""}
+    </div>
   `;
 }
 
@@ -1087,47 +1066,46 @@ function renderProviderActiveSummary(profiles, defaultId) {
   };
   const active = state.providersActive || state.config?.provider || {};
   const fallback = isFallbackProvider(active);
-  const activeName = fallback ? "Local planner" : (active.name || "—");
-  const activeModel = fallback ? "deterministic" : (active.model || "—");
-  const activeMode = fallback ? "local fallback" : (active.mode || "—");
-  const defaultLabel = defaultProfile.id === "default"
-    ? "Environment-configured provider"
-    : (defaultProfile.label || defaultProfile.id);
+  const providerName = fallback
+    ? "Local planner"
+    : (typeof providerDisplayName === "function" ? providerDisplayName(defaultProfile) : "")
+      || active.provider_label
+      || active.name
+      || "LLM";
+  const model = fallback ? "deterministic" : (defaultProfile.model || active.model || "—");
+  const statusPill = fallback
+    ? `<span class="pill status-awaiting_approval">local fallback</span>`
+    : `<span class="pill pass">connected</span>`;
   return `
-    <div class="provider-active-summary">
-      <div class="provider-summary-card">
-        <span class="eyebrow">DEFAULT PROFILE</span>
-        <div class="provider-summary-value">${esc(defaultLabel)} <span class="pill">${esc(cleanDefaultId)}</span></div>
-        <div class="provider-pills">
-          ${defaultProfile.available ? `<span class="pill pass">available</span>` : `<span class="pill">not available</span>`}
-        </div>
+    <div class="provider-current-strip">
+      <div class="provider-current-main">
+        <span class="eyebrow">CURRENT AI</span>
+        <div class="provider-current-value">${esc(providerName)} · ${esc(model)}</div>
       </div>
-      <div class="provider-summary-card">
-        <span class="eyebrow">ACTIVE PROVIDER</span>
-        <div class="provider-summary-value">${esc(activeName)} · ${esc(activeModel)}</div>
-        <div class="provider-pills"><span class="pill">mode ${esc(activeMode)}</span></div>
-      </div>
-      <div class="provider-summary-card">
-        <span class="eyebrow">STATUS</span>
-        <div class="provider-pills">
-          ${fallback
-            ? `<span class="pill status-awaiting_approval">local fallback</span>`
-            : `<span class="pill pass">external AI connected</span>`}
-        </div>
-        <div class="hint">${fallback
-          ? "No external AI yet — choose a provider above to connect."
-          : "Your model is driving Scout's tools, map, evidence and policy gates."}</div>
-      </div>
+      <div class="provider-current-status">${statusPill}</div>
     </div>
   `;
+}
+
+function providerPresetChipLabel(preset) {
+  const labels = {
+    openai: "OpenAI",
+    anthropic: "Anthropic",
+    deepseek: "DeepSeek",
+    openrouter: "OpenRouter",
+    ollama: "Ollama",
+    opencode: "OpenCode",
+    custom: "Custom endpoint",
+  };
+  return labels[preset?.key] || preset?.name || "";
 }
 
 function renderProvidersModal() {
   if (state.modalMode !== "providers") return;
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
-  document.getElementById("modal-eyebrow").textContent = "BRING YOUR AI · SCOUT IS THE SHOVEL";
-  document.getElementById("modal-title").textContent = "Connect your AI";
+  document.getElementById("modal-eyebrow").textContent = "AI PROVIDERS";
+  document.getElementById("modal-title").textContent = "Connect AI";
   const { defaultProfile, custom } = providerBuiltins();
   const profiles = [defaultProfile, ...custom];
   const activeSummary = renderProviderActiveSummary(profiles, state.providersDefault || "default");
@@ -1135,7 +1113,7 @@ function renderProvidersModal() {
   const customCards = custom.map((profile) => renderProviderCard(profile)).join("");
   const customEmpty = custom.length
     ? ""
-    : `<div class="empty-note">No saved provider profiles yet. Pick a provider above to connect your AI.</div>`;
+    : `<div class="empty-note">No connected providers yet — add one above.</div>`;
   const editing = providerEditingProfile();
   const selectedPreset = providerSelectedPreset();
   const selectedKind = (editing && editing.kind) || selectedPreset.profile.kind || "openai";
@@ -1144,11 +1122,7 @@ function renderProvidersModal() {
   const presetsHtml = PROVIDER_PRESETS.map((preset) => {
     const isSelected = preset.key === selectedPreset.key;
     return `
-      <button type="button" class="preset-card provider-preset ${isSelected ? "active is-active" : ""}" data-provider-preset="${esc(preset.key)}" aria-pressed="${isSelected ? "true" : "false"}">
-        <span class="preset-kind">${esc(preset.tag || preset.profile.kind)}</span>
-        <span class="preset-name">${esc(preset.name)}</span>
-        <span class="preset-desc">${esc(preset.description)}</span>
-      </button>
+      <button type="button" class="provider-pill ${isSelected ? "active is-active" : ""}" data-provider-preset="${esc(preset.key)}" aria-pressed="${isSelected ? "true" : "false"}">${esc(providerPresetChipLabel(preset))}</button>
     `;
   }).join("");
   const baseFieldHtml = `
@@ -1167,94 +1141,87 @@ function renderProvidersModal() {
       </div>
     `
     : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
-      ? "Uses your local OpenCode CLI — no API key needed."
+      ? "Uses local OpenCode CLI — no API key needed."
       : selectedKind === "env"
-        ? "Uses local environment configuration."
-        : "Local endpoint — no API key needed."}</p>`;
+        ? "Uses environment variables."
+        : "Local endpoint — no key needed."}</p>`;
   document.getElementById("modal-content").innerHTML = `
-    <div class="providers-modal">
-      ${state.providersError ? `<div class="provider-notice">Provider management API unavailable (${esc(state.providersError)}). Showing local config fallback; saving changes requires the backend provider routes.</div>` : ""}
+    <div class="providers-modal providers-simple">
+      ${state.providersError ? `<div class="provider-notice">Provider API unavailable (${esc(state.providersError)}).</div>` : ""}
       ${activeSummary}
-      <div class="provider-section-head">
-        <div>
-          <div class="eyebrow">${editing ? "EDIT PROFILE" : "CONNECT PROVIDER"}</div>
-          <h3>${editing ? "Update your provider" : "Choose a provider"}</h3>
+      <section class="provider-block">
+        <div class="provider-simple-head">
+          <h3>${editing ? "Edit provider" : "Add provider"}</h3>
+          <span class="muted small">${editing ? "Leave key blank to keep it" : "Keys stay local"}</span>
         </div>
-        <div class="muted small">${editing ? "Leave the key blank to keep the saved key." : "Pick a provider, add a key, connect."}</div>
-      </div>
-      <div class="preset-grid provider-preset-grid" role="group" aria-label="Provider presets">
-        ${presetsHtml}
-      </div>
-      <div class="provider-form-card provider-connect-card">
-        <input type="hidden" id="provider-kind" value="${esc(selectedKind)}">
-        <div class="provider-form-head">
-          <div>
-            <div class="eyebrow">${editing ? "EDIT" : "CONNECT"}</div>
+        <div class="provider-preset-pills" role="group" aria-label="Provider presets">
+          ${presetsHtml}
+        </div>
+        <div class="provider-form-card provider-connect-card">
+          <input type="hidden" id="provider-kind" value="${esc(selectedKind)}">
+          <div class="provider-form-head provider-form-head-simple">
             <h3 id="provider-form-title">${editing ? `Edit ${esc(editing.label || editing.id)}` : `Connect ${esc(selectedPreset.name)}`}</h3>
           </div>
-          <span class="pill">write-only key</span>
-        </div>
-        <div class="form-grid provider-connect-fields">
-          ${keyFieldHtml}
-          <div class="field">
-            <label for="provider-model">Model</label>
-            <select id="provider-model">${providerModelOptionsHtml(selectedPreset)}</select>
-            <input id="provider-model-custom" class="hidden" placeholder="Enter model name" autocomplete="off" spellcheck="false" aria-label="Custom model">
+          <div class="form-grid provider-connect-fields">
+            ${keyFieldHtml}
+            <div class="field">
+              <label for="provider-model">Model</label>
+              <select id="provider-model">${providerModelOptionsHtml(selectedPreset)}</select>
+              <input id="provider-model-custom" class="hidden" placeholder="Enter model name" autocomplete="off" spellcheck="false" aria-label="Custom model">
+            </div>
+            ${showBaseMain ? baseFieldHtml : ""}
+            <label class="checkbox-line provider-default-line"><input type="checkbox" id="provider-set-default" checked> Set as default</label>
           </div>
-          ${showBaseMain ? baseFieldHtml : ""}
-          <label class="checkbox-line provider-default-line"><input type="checkbox" id="provider-set-default" checked> Set as default</label>
-        </div>
-        <details class="provider-advanced">
-          <summary>Advanced settings</summary>
-          <div class="form-grid provider-advanced-body">
-            <div class="field-row">
-              <div class="field">
-                <label for="provider-id">Profile ID</label>
-                <input id="provider-id" placeholder="Auto-generated from provider + model" autocomplete="off" spellcheck="false">
+          <details class="provider-advanced">
+            <summary>Advanced settings</summary>
+            <div class="form-grid provider-advanced-body">
+              <div class="field-row">
+                <div class="field">
+                  <label for="provider-id">Profile ID</label>
+                  <input id="provider-id" placeholder="Auto-generated from provider + model" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="field">
+                  <label for="provider-label">Label</label>
+                  <input id="provider-label" placeholder="Auto from provider + model">
+                </div>
               </div>
-              <div class="field">
-                <label for="provider-label">Label</label>
-                <input id="provider-label" placeholder="Auto from provider + model">
+              ${showBaseMain ? "" : baseFieldHtml}
+              <div class="field" data-provider-field="env">
+                <label for="provider-api-key-env">Environment variable for key</label>
+                <input id="provider-api-key-env" placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off">
+                <span class="hint">Optional fallback when no stored key is set.</span>
               </div>
+              <div class="field ${selectedKind === "opencode" ? "" : "hidden"}" data-provider-field="command">
+                <label for="provider-command">Command</label>
+                <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false" autocomplete="off">
+                <span class="hint">Include the {prompt} placeholder.</span>
+              </div>
+              <div class="field-row provider-small-grid">
+                <div class="field"><label for="provider-timeout">Timeout (sec)</label><input id="provider-timeout" type="number" min="1" value="60"></div>
+                <div class="field"><label for="provider-input-cost">Input $ / 1M</label><input id="provider-input-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
+                <div class="field"><label for="provider-output-cost">Output $ / 1M</label><input id="provider-output-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
+              </div>
+              <label class="checkbox-line" data-provider-field="json_mode"><input type="checkbox" id="provider-json-mode" checked> JSON mode</label>
             </div>
-            ${showBaseMain ? "" : baseFieldHtml}
-            <div class="field" data-provider-field="env">
-              <label for="provider-api-key-env">Environment variable for key</label>
-              <input id="provider-api-key-env" placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off">
-              <span class="hint">Optional env var fallback when no stored key is set.</span>
-            </div>
-            <div class="field ${selectedKind === "opencode" ? "" : "hidden"}" data-provider-field="command">
-              <label for="provider-command">Command</label>
-              <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false" autocomplete="off">
-              <span class="hint">Include the {prompt} placeholder.</span>
-            </div>
-            <div class="field-row provider-small-grid">
-              <div class="field"><label for="provider-timeout">Timeout (seconds)</label><input id="provider-timeout" type="number" min="1" value="60"></div>
-              <div class="field"><label for="provider-input-cost">Input $ / 1M tokens</label><input id="provider-input-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
-              <div class="field"><label for="provider-output-cost">Output $ / 1M tokens</label><input id="provider-output-cost" type="number" min="0" step="0.0001" placeholder="0"></div>
-            </div>
-            <label class="checkbox-line" data-provider-field="json_mode"><input type="checkbox" id="provider-json-mode" checked> JSON mode (structured responses for OpenAI-compatible endpoints)</label>
+          </details>
+          <div class="provider-form-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="provider-save-btn">${editing ? "Save & use" : "Connect"}</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="provider-test-form-btn">Test connection</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="provider-reset-btn">${editing ? "Cancel edit" : "Reset"}</button>
           </div>
-        </details>
-        <div class="provider-form-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="provider-save-btn">${editing ? "Save & use" : "Connect"}</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="provider-test-form-btn">Test connection</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="provider-reset-btn">${editing ? "Cancel edit" : "Reset"}</button>
         </div>
-      </div>
+      </section>
       <div id="provider-test-result" class="provider-test-result hidden"></div>
-      <div class="provider-section-head">
-        <div>
-          <div class="eyebrow">SAVED PROFILES</div>
-          <h3>Your providers</h3>
+      <section class="provider-block">
+        <div class="provider-simple-head">
+          <h3>Saved providers</h3>
         </div>
-        <div class="muted small">Secrets are write-only and stay on this machine.</div>
-      </div>
-      <div class="provider-cards-grid">
-        ${defaultCard}
-        ${customCards}
-      </div>
-      ${customEmpty}
+        <div class="provider-simple-list">
+          ${defaultCard}
+          ${customCards}
+        </div>
+        ${customEmpty}
+      </section>
     </div>
   `;
   fillProviderForm(editing || selectedPreset.profile);
@@ -1271,16 +1238,6 @@ function renderProvidersModal() {
   });
   document.querySelectorAll("[data-provider-default]").forEach((button) => {
     button.addEventListener("click", () => setDefaultProviderProfile(button.dataset.providerDefault));
-  });
-  document.querySelectorAll("[data-provider-test]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const profileId = button.dataset.providerTest;
-      testProviderRequest(
-        { profile_id: profileId, profile: null, api_key: null },
-        `profile ${profileId}`,
-        button
-      );
-    });
   });
   document.querySelectorAll("[data-provider-edit]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1320,9 +1277,9 @@ async function openProvidersModal() {
   state.providersError = null;
   state.providersPresetKey = DEFAULT_PROVIDER_PRESET_KEY;
   openModal(
-    "BRING YOUR AI · SCOUT IS THE SHOVEL",
-    "Connect your AI",
-    `<div class="muted">Loading provider profiles…</div>`
+    "AI PROVIDERS",
+    "Connect AI",
+    `<div class="muted">Loading providers…</div>`
   );
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
