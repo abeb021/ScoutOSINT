@@ -201,7 +201,7 @@ async function runGlobalSearch(rawQuery) {
   } catch (error) {
     if (requestSeq !== state.searchRequestSeq) return;
     state.searchLoading = false;
-    if (error && error.status === 404) {
+    if (error && [404, 405, 501].includes(error.status)) {
       const fallback = localSearchFallback(query, caseId);
       state.searchFallback = true;
       state.searchError = "";
@@ -342,6 +342,8 @@ async function navigateToSearchResult(result) {
   } else if (kind === "node") {
     if (refText === "finding") tab = "review";
     else if (refText === "entity") tab = "diagram";
+    else if (refText === "evidence") tab = "evidence";
+    else if (refText === "report") tab = "report";
     else tab = "map";
   } else if (kind === "edge") {
     tab = "map";
@@ -352,7 +354,7 @@ async function navigateToSearchResult(result) {
   closeSearchOverlay({ restoreFocus: false, updateRoute: false, clearFocus: true });
   state._routeApplying = true;
   try {
-    if (targetCaseId !== state.activeCaseId || !state.activeCase) {
+    if (targetCaseId !== state.activeCaseId || !state.activeCase || state.watchlistsOpen) {
       const ok = await selectCase(targetCaseId, { skipRouteSync: true });
       if (!ok) return;
     }
@@ -365,6 +367,11 @@ async function navigateToSearchResult(result) {
         tab = "runs";
       }
     }
+    if (kind === "node" && refText === "evidence" && !evidenceId) {
+      const node = (state.map && Array.isArray(state.map.nodes) ? state.map.nodes : [])
+        .find((item) => String(item.id) === String(result.id));
+      if (node && node.evidence_id) evidenceId = String(node.evidence_id);
+    }
     if (tab) {
       state.artifactsOpen = true;
       state.forcedArtifactsTab = tab;
@@ -373,6 +380,11 @@ async function navigateToSearchResult(result) {
     } else if (kind === "case") {
       state.artifactsOpen = false;
       updateArtifactVisibility();
+    }
+    if (kind === "node" && refText === "entity") {
+      const node = (state.map && Array.isArray(state.map.nodes) ? state.map.nodes : [])
+        .find((item) => String(item.id) === String(result.id));
+      if (node && typeof openDiagramNode === "function") openDiagramNode(node.id);
     }
     if (evidenceId) await selectEvidence(evidenceId, { skipRouteSync: true });
     if (runId) await inspectRun(runId, { skipRouteSync: true, scroll: false });

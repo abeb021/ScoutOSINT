@@ -380,6 +380,9 @@ async function selectCase(caseId, options = {}) {
     toast("Invalid case link", true);
     return false;
   }
+  if (state.watchlistsOpen && typeof leaveWatchlistsView === "function") {
+    leaveWatchlistsView({ skipRouteSync: true });
+  }
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);
@@ -619,8 +622,18 @@ async function applyAppRoute(route = null, options = {}) {
     if (typeof closeSearchOverlay === "function" && state.searchOpen) {
       closeSearchOverlay({ restoreFocus: false, updateRoute: false });
     }
+    if (parsed.kind === "watchlists") {
+      if (typeof openWatchlistsView === "function") {
+        await openWatchlistsView({
+          watchlistId: parsed.watchlistId || null,
+          focus: options.focus !== false,
+          updateRoute: false,
+        });
+      }
+      return true;
+    }
     if (parsed.kind !== "case" || !parsed.caseId) {
-      const shouldReset = Boolean(options.resetOnNew || parsed.malformed || state.activeCaseId);
+      const shouldReset = Boolean(options.resetOnNew || parsed.malformed || state.activeCaseId || state.watchlistsOpen);
       if (shouldReset) {
         if (typeof resetToNewChat === "function") resetToNewChat({ skipRouteSync: true });
         state._routeApplying = false;

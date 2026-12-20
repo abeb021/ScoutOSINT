@@ -250,7 +250,7 @@ function renderBranchMergePanel() {
       <div class="branch-result">${esc(bd.error || "Detailed branch diff is unavailable; simple merge applies all branch changes.")}</div>
       ${policyRow}
       <div class="branch-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="branch-simple-merge-btn">Merge branch</button>
+        <button type="button" class="btn btn-primary btn-sm" id="branch-simple-merge-btn" ${bd.merging ? "disabled" : ""}>${bd.merging ? "Merging…" : "Merge branch"}</button>
       </div>
       <div id="branch-merge-result">${branchMergeResultMarkup(bd)}</div>
     `;
@@ -261,15 +261,9 @@ function renderBranchMergePanel() {
     const simpleBtn = document.getElementById("branch-simple-merge-btn");
     if (simpleBtn) {
       simpleBtn.addEventListener("click", async () => {
+        if (simpleBtn.disabled) return;
         simpleBtn.disabled = true;
-        const result = await mergeRun(bd.runId, { body: { conflict_policy: state.branchConflictPolicy || "prefer_branch" } });
-        if (state.branchDiff && state.branchDiff.runId === bd.runId) {
-          if (result) {
-            state.branchDiff.result = result;
-            state.branchDiff.mergeError = "";
-          }
-          renderBranchMergePanel();
-        }
+        await submitBranchMerge(bd, { conflict_policy: state.branchConflictPolicy || "prefer_branch" });
       });
     }
     return;
@@ -388,33 +382,19 @@ function branchMergeResultMarkup(bd) {
   return parts.join("");
 }
 
-async function mergeBranchSelection() {
-  const bd = state.branchDiff;
+async function submitBranchMerge(bd, body) {
   if (!bd || bd.merging || !state.activeCaseId) return;
-  if (!bd.mapDiff) {
-    await mergeRun(bd.runId);
-    return;
-  }
-  const allNodes = bd.nodeChanges.map((item) => item.id);
-  const allEdges = bd.edgeChanges.map((item) => item.id);
-  const selectedNodes = allNodes.filter((id) => bd.selectedNodeIds.has(id));
-  const selectedEdges = allEdges.filter((id) => bd.selectedEdgeIds.has(id));
-  const selective = selectedNodes.length !== allNodes.length || selectedEdges.length !== allEdges.length;
-  const body = { conflict_policy: state.branchConflictPolicy || "prefer_branch" };
-  if (selective) {
-    body.node_ids = selectedNodes;
-    body.edge_ids = selectedEdges;
-  }
+  const caseId = state.activeCaseId;
   bd.merging = true;
   bd.mergeError = "";
   bd.mergeConflicts = [];
   renderBranchMergePanel();
   try {
-    const result = await api(`/api/cases/${encodeURIComponent(state.activeCaseId)}/runs/${encodeURIComponent(bd.runId)}/merge`, {
+    const result = await api(`/api/cases/${encodeURIComponent(caseId)}/runs/${encodeURIComponent(bd.runId)}/merge`, {
       method: "POST",
       body,
     });
-    if (!state.branchDiff || state.branchDiff.runId !== bd.runId) return;
+    if (!state.branchDiff || state.branchDiff.runId !== bd.runId || state.activeCaseId !== caseId) return;
     state.branchDiff.merging = false;
     state.branchDiff.result = result;
     state.branchDiff.mergeError = "";
@@ -429,12 +409,32 @@ async function mergeBranchSelection() {
   } catch (error) {
     if (!state.branchDiff || state.branchDiff.runId !== bd.runId) return;
     state.branchDiff.merging = false;
-    state.branchDiff.mergeError = error.message || "Branch merge failed";
+    state.branchDiff.mergeError = (error && error.message) || "Branch merge failed";
     const conflictList = error && error.data && Array.isArray(error.data.conflicts) ? error.data.conflicts : [];
     state.branchDiff.mergeConflicts = conflictList;
     toast(state.branchDiff.mergeError, true);
     renderBranchMergePanel();
   }
+}
+
+async function mergeBranchSelection() {
+  const bd = state.branchDiff;
+  if (!bd || bd.merging || !state.activeCaseId) return;
+  if (!bd.mapDiff) {
+    await submitBranchMerge(bd, { conflict_policy: state.branchConflictPolicy || "prefer_branch" });
+    return;
+  }
+  const allNodes = bd.nodeChanges.map((item) => item.id);
+  const allEdges = bd.edgeChanges.map((item) => item.id);
+  const selectedNodes = allNodes.filter((id) => bd.selectedNodeIds.has(id));
+  const selectedEdges = allEdges.filter((id) => bd.selectedEdgeIds.has(id));
+  const selective = selectedNodes.length !== allNodes.length || selectedEdges.length !== allEdges.length;
+  const body = { conflict_policy: state.branchConflictPolicy || "prefer_branch" };
+  if (selective) {
+    body.node_ids = selectedNodes;
+    body.edge_ids = selectedEdges;
+  }
+  await submitBranchMerge(bd, body);
 }
 
 async function startRun() {

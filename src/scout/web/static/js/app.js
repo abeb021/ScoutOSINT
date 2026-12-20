@@ -6,6 +6,7 @@ async function init() {
   if (typeof initEvidenceCompare === "function") initEvidenceCompare();
   if (typeof initBulkReview === "function") initBulkReview();
   if (typeof initGlobalSearch === "function") initGlobalSearch();
+  if (typeof initWatchlists === "function") initWatchlists();
   if (typeof initKeyboardShortcuts === "function") initKeyboardShortcuts();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
@@ -315,6 +316,9 @@ async function init() {
   } else if (bootRoute.kind === "case") {
     const ok = await applyAppRoute(bootRoute, { resetOnNew: true, fallbackOnError: true });
     if (!ok) resetToNewChat({ skipRouteSync: true });
+  } else if (bootRoute.kind === "watchlists") {
+    resetToNewChat({ skipRouteSync: true, focusNew: false });
+    await applyAppRoute(bootRoute, { resetOnNew: true, fallbackOnError: false, focus: false });
   } else {
     resetToNewChat({ skipRouteSync: true, focusNew: true });
     if (bootRoute.malformed) syncRoute({ replace: true });
