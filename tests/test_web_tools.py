@@ -15,6 +15,7 @@ from scout.web_tools import (
     WebToolError,
     brave_search,
     duckduckgo_search,
+    exa_search,
     github_user_profile,
     github_user_search,
     multi_search,
@@ -25,7 +26,7 @@ from scout.web_tools import (
     wikipedia_search,
     wikipedia_summary,
 )
-from scout.web_tools.search import parse_duckduckgo_html
+from scout.web_tools.search import parse_duckduckgo_html, parse_exa_text
 
 PUBLIC_IP = "93.184.216.34"
 
@@ -597,6 +598,109 @@ def test_github_user_search_and_profile_via_mock_transport() -> None:
         github_user_profile("missing", client=client)
 
 
+def test_exa_search_calls_keyless_mcp_and_parses_results() -> None:
+    seen: list[dict[str, Any]] = []
+    exa_text = (
+        "Title: First Result\n"
+        "URL: https://example.com/first\n"
+        "Published: 2026-01-02T00:00:00Z\n"
+        "Author: Alice\n"
+        "Highlights:\n"
+        "# Heading\nFirst **body** text.\n\n---\n\n"
+        "Title: Second Result\n"
+        "URL: https://example.com/second\n"
+        "Published: N/A\n"
+        "Author: N/A\n"
+        "Highlights:\nSecond body.\n"
+    )
+    sse_body = (
+        "event: message\n"
+        "data: "
+        + json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": exa_text}]},
+            }
+        )
+        + "\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content.decode()))
+        return httpx.Response(
+            200,
+            text=sse_body,
+            headers={"Content-Type": "text/event-stream"},
+        )
+
+    results = exa_search("example query", max_results=2, client=_make_client(handler))
+    assert seen == [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "web_search_exa",
+                "arguments": {"query": "example query", "numResults": 2},
+            },
+        }
+    ]
+    assert results == [
+        {
+            "title": "First Result",
+            "url": "https://example.com/first",
+            "snippet": "# Heading First **body** text.",
+            "provider": "exa",
+            "domain": "example.com",
+            "published_at": "2026-01-02T00:00:00Z",
+            "author": "Alice",
+        },
+        {
+            "title": "Second Result",
+            "url": "https://example.com/second",
+            "snippet": "Second body.",
+            "provider": "exa",
+            "domain": "example.com",
+        },
+    ]
+
+    assert parse_exa_text(exa_text)[1]["url"] == "https://example.com/second"
+
+
+def test_exa_search_surfaces_rate_limit_and_mcp_errors() -> None:
+    def rate_limited(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text="slow down")
+
+    with pytest.raises(ValueError, match=r"HTTP 429 \(rate limited\)"):
+        exa_search("q", client=_make_client(rate_limited))
+
+    def tool_error(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{"type": "text", "text": "Rate limited by Exa API."}],
+                    "isError": True,
+                },
+            },
+        )
+
+    with pytest.raises(ValueError, match="Rate limited by Exa API"):
+        exa_search("q", client=_make_client(tool_error))
+
+    def jsonrpc_error(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": 1, "error": {"message": "bad request"}},
+        )
+
+    with pytest.raises(ValueError, match="bad request"):
+        exa_search("q", client=_make_client(jsonrpc_error))
+
+
 def test_multi_search_dedupes_limits_results_and_collects_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -706,7 +810,7 @@ def test_mcp_server_initialize_list_and_tool_dispatch(
     names = {tool["name"] for tool in tools}
     assert names == {
         "web_search",
-        "fetch_public_page",
+        "web_fetch",
         "wikipedia_search",
         "wikipedia_summary",
         "wikidata_search",
@@ -780,7 +884,7 @@ def test_mcp_server_initialize_list_and_tool_dispatch(
             {"query": "ada", "providers": [], "results": [], "errors": []},
         ),
         (
-            "fetch_public_page",
+            "web_fetch",
             {"url": "https://example.com"},
             {"url": "https://example.com", "final_url": "https://example.com", "status_code": 200},
         ),
@@ -919,12 +1023,12 @@ def test_default_provider_environment_and_missing_ddg_client_path(
         seen_queries.append(query)
         return []
 
-    monkeypatch.setattr("scout.web_tools.search.duckduckgo_search", fake_provider)
+    monkeypatch.setattr("scout.web_tools.search.exa_search", fake_provider)
     monkeypatch.setattr("scout.web_tools.search.wikipedia_search", fake_provider)
     monkeypatch.setattr("scout.web_tools.search.wikidata_search", fake_provider)
 
     output = multi_search("default providers")
-    assert output["providers"] == ["duckduckgo", "wikipedia", "wikidata"]
+    assert output["providers"] == ["exa", "wikipedia", "wikidata"]
     assert seen_queries == ["default providers", "default providers", "default providers"]
     assert output["results"] == []
     assert output["errors"] == []

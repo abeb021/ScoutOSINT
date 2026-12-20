@@ -1,7 +1,7 @@
 """Public-web OSINT stdio MCP server (newline-delimited JSON-RPC 2.0).
 
 Exposes bounded public page fetching plus keyless/keyed search providers and
-passive infrastructure helpers: web_search, fetch_public_page, wikipedia_search,
+passive infrastructure helpers: web_search, web_fetch, wikipedia_search,
 wikipedia_summary, wikidata_search, wikidata_entity, github_user_search,
 github_user_profile, certificate_transparency, wayback_snapshots,
 ip_exposure_profile and rdap_ip_lookup.
@@ -55,8 +55,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "web_search",
         "description": (
-            "Search public web sources (DuckDuckGo HTML, Wikipedia, Wikidata, or configured "
-            "keyed providers) and return normalized, deduplicated results with provider errors."
+            "Search public web sources (free keyless Exa MCP plus Wikipedia and Wikidata by "
+            "default; optional Tavily/Brave/Serper keys) and return normalized, deduplicated "
+            "results with provider errors. Pass providers= to select specific providers."
         ),
         "inputSchema": _schema(
             {
@@ -73,7 +74,7 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": PASSIVE_NETWORK_ANNOTATIONS,
     },
     {
-        "name": "fetch_public_page",
+        "name": "web_fetch",
         "description": (
             "Fetch a public http(s) page with hard timeout, private/internal address "
             "blocking, manual redirect validation, size limits, and extracted "
@@ -259,7 +260,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 max_results=max_results,
             )
             return _tool_result(payload)
-        if name == "fetch_public_page":
+        if name == "web_fetch":
             url = _required_string(arguments, "url")
             fetcher = WebFetcher()
             try:

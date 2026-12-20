@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 from collections.abc import Iterator
@@ -16,10 +17,12 @@ import httpx
 from .fetch import USER_AGENT
 
 DEFAULT_TIMEOUT = 10.0
-DEFAULT_PROVIDERS = "duckduckgo,wikipedia,wikidata"
+DEFAULT_PROVIDERS = "exa,wikipedia,wikidata"
 DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
+EXA_MCP_URL = "https://mcp.exa.ai/mcp"
 WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
 GITHUB_API_URL = "https://api.github.com"
+_EXA_SNIPPET_CHARS = 800
 
 _BROWSER_HEADERS = {
     "User-Agent": (
@@ -324,12 +327,174 @@ def duckduckgo_search(
             "anomaly" in body_lower or "bots use duckduckgo" in body_lower
         ):
             raise ValueError(
-                "DuckDuckGo returned an anti-bot challenge (HTTP 202); automated search "
-                "from this host is blocked — configure TAVILY_API_KEY/BRAVE_SEARCH_API_KEY/"
-                "SERPER_API_KEY or use providers=wikipedia,wikidata"
+                "DuckDuckGo returned an anti-bot challenge (HTTP 202); automated scraping "
+                "from this host is blocked — use the default free exa provider, configure "
+                "TAVILY_API_KEY/BRAVE_SEARCH_API_KEY/SERPER_API_KEY, or use "
+                "providers=wikipedia,wikidata"
             )
         raise ValueError(f"DuckDuckGo returned HTTP {response.status_code}")
     return parse_duckduckgo_html(response.text)[:max_results]
+
+
+def _mcp_messages(text: str) -> list[dict[str, Any]]:
+    """Decode a plain JSON or SSE MCP response into JSON-RPC message dictionaries."""
+
+    stripped = text.strip()
+    if not stripped:
+        return []
+    try:
+        payload: Any = json.loads(stripped)
+    except json.JSONDecodeError:
+        payload = None
+    else:
+        if isinstance(payload, dict):
+            return [payload]
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        return []
+
+    messages: list[dict[str, Any]] = []
+    data_lines: list[str] = []
+
+    def flush() -> None:
+        if not data_lines:
+            return
+        raw = "\n".join(data_lines)
+        data_lines.clear()
+        try:
+            decoded: Any = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if isinstance(decoded, dict):
+            messages.append(decoded)
+        elif isinstance(decoded, list):
+            messages.extend(item for item in decoded if isinstance(item, dict))
+
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+        elif not line.strip():
+            flush()
+    flush()
+    return messages
+
+
+def _mcp_result_text(result: dict[str, Any]) -> str:
+    content = result.get("content")
+    if not isinstance(content, list):
+        return ""
+    texts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        value = block.get("text")
+        if isinstance(value, str):
+            texts.append(value)
+    return "\n".join(texts).strip()
+
+
+_EXA_BLOCK_RE = re.compile(
+    r"(?m)^Title:\s*(?P<title>[^\n]*)\n"
+    r"URL:\s*(?P<url>[^\n]+)\n"
+    r"(?:Published:\s*(?P<published>[^\n]*)\n)?"
+    r"(?:Author:\s*(?P<author>[^\n]*)\n)?"
+    r"(?:Highlights:\s*\n)?"
+)
+
+
+def parse_exa_text(document: str) -> list[dict[str, Any]]:
+    """Parse Exa MCP's Title/URL/Highlights text blocks into normalized results."""
+
+    matches = list(_EXA_BLOCK_RE.finditer(document))
+    results: list[dict[str, Any]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(document)
+        snippet_raw = re.sub(r"(?m)^\s*---+\s*$", " ", document[match.end() : end])
+        snippet = _collapse(snippet_raw)
+        if len(snippet) > _EXA_SNIPPET_CHARS:
+            snippet = snippet[:_EXA_SNIPPET_CHARS].rstrip()
+        url = match.group("url").strip()
+        if not url:
+            continue
+        result = _normalized_result(
+            title=match.group("title") or url,
+            url=url,
+            snippet=snippet,
+            provider="exa",
+        )
+        published = (match.group("published") or "").strip()
+        if published and published != "N/A":
+            result["published_at"] = published
+        author = (match.group("author") or "").strip()
+        if author and author != "N/A":
+            result["author"] = author
+        results.append(result)
+    return results
+
+
+def exa_search(
+    query: str,
+    max_results: int = 8,
+    client: httpx.Client | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> list[dict[str, Any]]:
+    """Use Exa's free keyless remote MCP search endpoint."""
+
+    if max_results <= 0:
+        return []
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search_exa",
+            "arguments": {"query": query, "numResults": max_results},
+        },
+    }
+    with _client_scope(client, timeout) as http:
+        try:
+            response = http.post(
+                EXA_MCP_URL,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise ValueError(f"Exa search request failed: {exc}") from exc
+    if response.status_code != 200:
+        if response.status_code == 429:
+            raise ValueError(
+                "Exa search returned HTTP 429 (rate limited); retry later or use "
+                "providers=wikipedia,wikidata"
+            )
+        raise ValueError(f"Exa search returned HTTP {response.status_code}")
+    messages = _mcp_messages(response.text)
+    message = next((item for item in messages if item.get("id") == 1), None)
+    if message is None:
+        message = next(
+            (item for item in reversed(messages) if "result" in item or "error" in item),
+            None,
+        )
+    if message is None:
+        raise ValueError("Exa search returned an invalid MCP response")
+    error = message.get("error")
+    if isinstance(error, dict):
+        detail = error.get("message")
+        if not isinstance(detail, str) or not detail.strip():
+            detail = "MCP error"
+        raise ValueError(f"Exa search failed: {detail.strip()}")
+    result = message.get("result")
+    if not isinstance(result, dict):
+        raise ValueError("Exa search returned an invalid MCP response")
+    text = _mcp_result_text(result)
+    if result.get("isError") is True:
+        raise ValueError(f"Exa search failed: {_collapse(text) or 'unknown error'}")
+    return parse_exa_text(text)[:max_results]
 
 
 def wikipedia_search(
@@ -862,6 +1027,7 @@ def github_user_profile(
 
 _PROVIDER_ALIASES = {
     "ddg": "duckduckgo",
+    "exa_search": "exa",
     "brave_search": "brave",
     "serper_search": "serper",
     "tavily_search": "tavily",
@@ -870,6 +1036,8 @@ _PROVIDER_ALIASES = {
 
 def _resolve_provider(name: str) -> Any:
     canonical = _PROVIDER_ALIASES.get(name, name)
+    if canonical == "exa":
+        return exa_search
     if canonical == "duckduckgo":
         return duckduckgo_search
     if canonical == "wikipedia":

@@ -251,8 +251,8 @@ def _fixtures() -> tuple[
         ),
         _evidence(
             "evi_fetch",
-            source_url="mcp://web/fetch_public_page",
-            parser_version="mcp_web.fetch_public_page@0.1.0",
+            source_url="mcp://web/web_fetch",
+            parser_version="mcp_web.web_fetch@0.1.0",
             tool_call_id="call_2",
             retrieved_at=_at(2),
             redactions=["email"],
@@ -331,8 +331,8 @@ def _fixtures() -> tuple[
             _at(2),
             {
                 "tool_call_id": "call_2",
-                "tool_id": "web.fetch_public_page",
-                "tool_name": "fetch_public_page",
+                "tool_id": "web.web_fetch",
+                "tool_name": "web_fetch",
                 "arguments": {"url": "https://github.com/alice"},
             },
         ),
@@ -534,7 +534,7 @@ def test_build_dossier_contract_and_outputs() -> None:
     assert confirmed["analyst_note"] == "Verified against fetched page"
     assert findings["needs_review"][0]["confidence"] is None
     citations = {citation["id"]: citation for citation in confirmed["evidence"]}
-    assert citations["evi_fetch"]["source_url"] == "mcp://web/fetch_public_page"
+    assert citations["evi_fetch"]["source_url"] == "mcp://web/web_fetch"
     assert citations["evi_fetch"]["domain"] == "github.com"
     assert citations["evi_fetch"]["title"] == "Alice Profile Page"
     assert citations["evi_search"]["domain"] == ""
@@ -547,7 +547,7 @@ def test_build_dossier_contract_and_outputs() -> None:
     assert sources["evi_search"]["domain"] == ""
     assert sources["evi_search"]["title"] == "alice"
     assert sources["evi_search"]["preview"]
-    assert sources["evi_fetch"]["tool_name"] == "fetch_public_page"
+    assert sources["evi_fetch"]["tool_name"] == "web_fetch"
     assert sources["evi_fetch"]["domain"] == "github.com"
     assert sources["evi_fetch"]["title"] == "Alice Profile Page"
     assert sources["evi_fetch"]["preview"] == "Alice is a researcher"
@@ -627,9 +627,9 @@ def test_build_dossier_contract_and_outputs() -> None:
     assert methodology["autonomy_modes"] == []
     assert methodology["tools_used"] == [
         "custom",
-        "fetch_public_page",
         "github_user_profile",
         "missing_tool",
+        "web_fetch",
         "web_search",
         "wikipedia_summary",
     ]
@@ -728,8 +728,8 @@ def test_dossier_limitations_distinguish_failed_calls_and_pending_identities() -
             _at(7),
             {
                 "tool_call_id": "call_fail",
-                "tool_id": "web.fetch_public_page",
-                "tool_name": "fetch_public_page",
+                "tool_id": "web.web_fetch",
+                "tool_name": "web_fetch",
                 "status": "error",
                 "error": "request timed out",
             },
@@ -763,7 +763,7 @@ def test_dossier_limitations_distinguish_failed_calls_and_pending_identities() -
     assert len(limitations["failed_tool_calls"]) == 1
     failed = limitations["failed_tool_calls"][0]
     assert failed["tool_call_id"] == "call_fail"
-    assert failed["tool_name"] == "fetch_public_page"
+    assert failed["tool_name"] == "web_fetch"
     assert failed["error"] == "request timed out"
     pending = limitations["pending_identity_candidates"]
     assert len(pending) == 1
@@ -777,7 +777,7 @@ def test_dossier_limitations_distinguish_failed_calls_and_pending_identities() -
     assert "## Methodology" in markdown
     assert "- Playbooks: person_username" in markdown
     assert "## Limitations and open questions" in markdown
-    assert "Tool call failed (not an empty result): `fetch_public_page`" in markdown
+    assert "Tool call failed (not an empty result): `web_fetch`" in markdown
     assert "call_fail" in markdown
     assert "Pending identity match" in markdown
     assert "Similar avatar only" in markdown

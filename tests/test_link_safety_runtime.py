@@ -23,9 +23,9 @@ from scout.tools.gateway import MCPGateway, ToolCallResult, ToolNotFoundError
 
 def _passive_manifest() -> ToolManifest:
     return ToolManifest(
-        id="web.fetch_public_page",
+        id="web.web_fetch",
         server_id="web",
-        name="fetch_public_page",
+        name="web_fetch",
         description="Fetch a public web page",
         input_schema={"type": "object"},
         output_schema={"type": "object"},
@@ -149,13 +149,13 @@ def test_runtime_denied_suspicious_url_is_not_executed_and_run_continues(tmp_pat
         [
             {
                 "action": "call_tool",
-                "tool_id": "web.fetch_public_page",
+                "tool_id": "web.web_fetch",
                 "arguments": {"url": "https://bit.ly/suspicious"},
                 "rationale": "check link",
             },
             {
                 "action": "call_tool",
-                "tool_id": "web.fetch_public_page",
+                "tool_id": "web.web_fetch",
                 "arguments": {"url": safe_url},
                 "rationale": "safe page",
             },
@@ -195,7 +195,7 @@ def test_runtime_denied_suspicious_url_is_not_executed_and_run_continues(tmp_pat
         )
         assert result["approval"]["status"] == "denied"
         assert result["run"]["status"] == "completed"
-        assert gateway.calls == [("web.fetch_public_page", {"url": safe_url})]
+        assert gateway.calls == [("web.web_fetch", {"url": safe_url})]
 
         events = store.list_events(run_id=run.id)
         requested_after = [event for event in events if event.type.value == "tool_call_requested"]
@@ -215,7 +215,7 @@ def test_runtime_approved_suspicious_url_executes_once(tmp_path: Path) -> None:
         [
             {
                 "action": "call_tool",
-                "tool_id": "web.fetch_public_page",
+                "tool_id": "web.web_fetch",
                 "arguments": {"url": "https://bit.ly/suspicious"},
                 "rationale": "analyst wants to verify",
             },
@@ -240,4 +240,4 @@ def test_runtime_approved_suspicious_url_executes_once(tmp_path: Path) -> None:
         )
         assert result["approval"]["status"] == "approved"
         assert result["run"]["status"] == "completed"
-        assert gateway.calls == [("web.fetch_public_page", {"url": "https://bit.ly/suspicious"})]
+        assert gateway.calls == [("web.web_fetch", {"url": "https://bit.ly/suspicious"})]

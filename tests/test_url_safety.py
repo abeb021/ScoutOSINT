@@ -10,7 +10,7 @@ from scout.security.url_safety import (
 )
 
 
-def _manifest(name: str = "fetch_public_page") -> ToolManifest:
+def _manifest(name: str = "web_fetch") -> ToolManifest:
     return ToolManifest(
         id=f"web.{name}",
         server_id="web",
@@ -126,5 +126,5 @@ def test_assess_tool_call_risk_flags_suspicious_and_allows_safe() -> None:
 
 
 def test_assess_tool_call_risk_flags_scheme_less_fetch_url() -> None:
-    reasons = assess_tool_call_risk(_manifest("fetch_public_page"), {"url": "bit.ly/abc"})
+    reasons = assess_tool_call_risk(_manifest("web_fetch"), {"url": "bit.ly/abc"})
     assert reasons == ["bit.ly/abc: scheme-less URL"]

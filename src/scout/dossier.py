@@ -242,7 +242,7 @@ def _extract_profiles(
             for key in ("url", "final_url")
             if (value := content.get(key)) and isinstance(value, str)
         ]
-        if tool_name == "fetch_public_page" or (
+        if tool_name in {"web_fetch", "fetch_public_page"} or (
             "status_code" in content and "url" in content and "final_url" in content
         ):
             if page_urls:

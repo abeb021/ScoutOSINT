@@ -21,7 +21,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.tools import NoiseLevel, RateLimit, ToolClass, ToolCost, ToolManifest
@@ -67,6 +67,24 @@ class MCPServerConfig(ScoutModel):
     pids_limit: int | None = Field(default=None, ge=1)
     max_failures: int = Field(default=3, ge=1)
     cooldown_seconds: float = Field(default=30.0, ge=0.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _map_legacy_tool_override_names(cls, data: Any) -> Any:
+        """Keep persisted configs working after the fetch_public_page -> web_fetch rename."""
+
+        if not isinstance(data, dict):
+            return data
+        overrides = data.get("tool_overrides")
+        if not isinstance(overrides, dict):
+            return data
+        if "fetch_public_page" not in overrides or "web_fetch" in overrides:
+            return data
+        migrated = dict(data)
+        migrated_overrides = dict(overrides)
+        migrated_overrides["web_fetch"] = migrated_overrides.pop("fetch_public_page")
+        migrated["tool_overrides"] = migrated_overrides
+        return migrated
 
 
 @dataclass

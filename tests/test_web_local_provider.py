@@ -44,7 +44,7 @@ def _obs(tool_name: str, evidence_id: str, payload: dict[str, Any]) -> dict[str,
 
 def test_web_local_provider_plans_search_fetch_and_finding() -> None:
     state = _state(
-        ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+        ["web_search", "web_fetch", "wikipedia_search", "wikidata_search"],
         nodes=[{"id": "ent_1", "kind": "entity", "name": "Jane Doe"}],
     )
     action = decide_web(state)
@@ -105,19 +105,19 @@ def test_web_local_provider_plans_search_fetch_and_finding() -> None:
         ),
     ]
     state_fetch = _state(
-        ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+        ["web_search", "web_fetch", "wikipedia_search", "wikidata_search"],
         observations=observations,
         nodes=[{"id": "ent_1", "kind": "entity", "name": "Jane Doe"}],
     )
     fetch_action = decide_web(state_fetch)
     assert fetch_action["action"] == "call_tool"
-    assert fetch_action["tool_id"].endswith("fetch_public_page")
+    assert fetch_action["tool_id"].endswith("web_fetch")
     assert fetch_action["arguments"]["url"] == "https://en.wikipedia.org/wiki/Jane_Doe"
 
     observations_fetched = [
         *observations,
         _obs(
-            "fetch_public_page",
+            "web_fetch",
             "evi_fetch",
             {
                 "url": "https://en.wikipedia.org/wiki/Jane_Doe",
@@ -131,7 +131,7 @@ def test_web_local_provider_plans_search_fetch_and_finding() -> None:
         ),
     ]
     state_finding = _state(
-        ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+        ["web_search", "web_fetch", "wikipedia_search", "wikidata_search"],
         observations=observations_fetched,
         nodes=[{"id": "ent_1", "kind": "entity", "name": "Jane Doe"}],
     )
@@ -180,7 +180,7 @@ def test_web_local_domain_selector_skips_extra_lookups() -> None:
     nodes = [{"id": "ent_1", "kind": "entity", "name": "support.com"}]
     start = decide_web(
         _state(
-            ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+            ["web_search", "web_fetch", "wikipedia_search", "wikidata_search"],
             nodes=nodes,
             selector="support.com",
         )
@@ -189,7 +189,7 @@ def test_web_local_domain_selector_skips_extra_lookups() -> None:
     assert start["tool_id"].endswith("web_search")
     after_search = decide_web(
         _state(
-            ["web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"],
+            ["web_search", "web_fetch", "wikipedia_search", "wikidata_search"],
             observations=[
                 _obs(
                     "web_search",
@@ -210,4 +210,4 @@ def test_web_local_domain_selector_skips_extra_lookups() -> None:
         )
     )
     assert after_search["action"] == "call_tool"
-    assert after_search["tool_id"].endswith("fetch_public_page")
+    assert after_search["tool_id"].endswith("web_fetch")

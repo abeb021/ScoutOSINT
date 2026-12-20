@@ -45,9 +45,9 @@ def mcp_templates() -> list[MCPTemplate]:
             id="web-public-sources",
             name="Public web + passive infrastructure sources",
             description=(
-                "Built-in public-web OSINT source server: web search across public "
-                "providers (DuckDuckGo/Wikipedia/Wikidata by default; optional "
-                "Tavily/Brave/Serper API keys), safe public page fetcher with SSRF "
+                "Built-in public-web OSINT source server: web search via the free keyless "
+                "Exa MCP endpoint plus Wikipedia/Wikidata by default (optional "
+                "Tavily/Brave/Serper API keys), safe public page fetcher (web_fetch) with SSRF "
                 "guards, Wikipedia/Wikidata lookups, GitHub account/profile search, "
                 "certificate transparency (crt.sh), Wayback CDX history, passive "
                 "Shodan InternetDB IP exposure and RDAP IP registration data. No "
@@ -69,7 +69,7 @@ def mcp_templates() -> list[MCPTemplate]:
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=20, per_seconds=60),
                     ),
-                    "fetch_public_page": ToolOverride(
+                    "web_fetch": ToolOverride(
                         tool_class="passive",
                         noise_level="low",
                         rate_limit=RateLimit(max_calls=30, per_seconds=60),

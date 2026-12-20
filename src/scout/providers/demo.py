@@ -90,7 +90,7 @@ class DemoProvider(LLMProvider):
 
         web_tool_names = {
             "web_search",
-            "fetch_public_page",
+            "web_fetch",
             "wikipedia_search",
             "wikipedia_summary",
             "wikidata_search",

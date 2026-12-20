@@ -20,6 +20,7 @@ from .passive import (
 from .search import (
     brave_search,
     duckduckgo_search,
+    exa_search,
     github_user_profile,
     github_user_search,
     multi_search,
@@ -38,6 +39,7 @@ __all__ = [
     "brave_search",
     "certificate_transparency",
     "duckduckgo_search",
+    "exa_search",
     "github_user_profile",
     "github_user_search",
     "ip_exposure_profile",

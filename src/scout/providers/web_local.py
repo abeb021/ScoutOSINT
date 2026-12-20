@@ -1,7 +1,8 @@
 """Deterministic local web-dossier planner for configured public web MCP tools.
 
 Used automatically when no real LLM provider is configured and the configured
-MCP servers expose public web tools (web_search/fetch_public_page/...). It plans
+MCP servers expose public web tools (web_search/web_fetch/...). Exa is the
+default free keyless search source, with Wikipedia/Wikidata fallbacks. It plans
 real source searches and page fetches, then records an evidence-backed finding
 or gap. It never invents claims beyond parsed tool-output metadata.
 """
@@ -272,7 +273,7 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
     wd_obs = by_tool.get("wikidata_search", [])
     gh_search_obs = by_tool.get("github_user_search", [])
     gh_profile_obs = by_tool.get("github_user_profile", [])
-    fetch_obs = by_tool.get("fetch_public_page", [])
+    fetch_obs = by_tool.get("web_fetch", [])
 
     if "web_search" in tools_by_name and not web_obs:
         return {
@@ -339,7 +340,7 @@ def decide_web(state: dict[str, Any]) -> dict[str, Any]:
         }
 
     candidates = _collect_candidates(web_obs, wiki_obs, wiki_summary_obs, gh_profile_obs)
-    fetch_tool = tools_by_name.get("fetch_public_page")
+    fetch_tool = tools_by_name.get("web_fetch")
     fetched_urls = {
         str(parsed.get("final_url") or parsed.get("url"))
         for obs in fetch_obs
@@ -394,6 +395,6 @@ class WebLocalProvider(DemoProvider):
     def _decide(self, state: dict[str, Any]) -> dict[str, Any]:
         tools = [item for item in state.get("tools", []) if isinstance(item, dict)]
         tool_names = {str(tool.get("name")) for tool in tools}
-        if {"web_search", "fetch_public_page", "wikipedia_search", "wikidata_search"} & tool_names:
+        if {"web_search", "web_fetch", "wikipedia_search", "wikidata_search"} & tool_names:
             return decide_web(state)
         return super()._decide(state)

@@ -74,6 +74,7 @@ def test_mcp_templates_and_server_test() -> None:
     assert any(tool["tool_class"] == "active" for tool in result["tools"])
 
     web_builtin = next(t for t in templates if t.id == "web-public-sources").config
+    assert "web_fetch" in web_builtin.tool_overrides
     assert "rdap_ip_lookup" in web_builtin.tool_overrides
     rdap_override = web_builtin.tool_overrides["rdap_ip_lookup"]
     assert rdap_override.tool_class == "passive"
@@ -90,3 +91,25 @@ def test_mcp_templates_and_server_test() -> None:
     failed = check_server_config(broken)
     assert failed["ok"] is False
     assert failed["error"]
+
+
+def test_persisted_legacy_fetch_override_is_migrated_to_web_fetch() -> None:
+    legacy = MCPServerConfig.model_validate(
+        {
+            "id": "web",
+            "command": sys.executable,
+            "args": ["-m", "scout.web_mcp.server"],
+            "tool_overrides": {
+                "fetch_public_page": {
+                    "tool_class": "passive",
+                    "noise_level": "low",
+                    "rate_limit": {"max_calls": 30, "per_seconds": 60},
+                }
+            },
+        }
+    )
+    assert "web_fetch" in legacy.tool_overrides
+    assert "fetch_public_page" not in legacy.tool_overrides
+    override = legacy.tool_overrides["web_fetch"]
+    assert override.rate_limit is not None
+    assert override.rate_limit.max_calls == 30
