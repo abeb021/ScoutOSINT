@@ -278,6 +278,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             offset=offset,
         )
 
+    @app.get("/api/classify", dependencies=[Depends(require_token)])
+    def classify_target(
+        request: Request,
+        value: str,
+        override: str | None = None,
+    ) -> dict[str, Any]:
+        return current_service(request).classify_target(value, override=override)
+
     @app.get("/api/media", dependencies=[Depends(require_token)])
     def get_media(request: Request, url: str) -> Response:
         result = current_service(request).fetch_media(url)
@@ -667,6 +675,19 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             case_id,
             entity_id,
             updates=body.model_dump(exclude_unset=True),
+            operator=actor.id,
+        )
+
+    @app.post("/api/cases/{case_id}/entities/{entity_id}/avatar-hash")
+    def compute_entity_avatar_hash(
+        case_id: str,
+        entity_id: str,
+        request: Request,
+        actor: Annotated[ActorContext, Depends(require_analyst)],
+    ) -> dict[str, Any]:
+        return current_service(request).compute_entity_avatar_hash(
+            case_id,
+            entity_id,
             operator=actor.id,
         )
 

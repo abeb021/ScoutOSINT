@@ -87,6 +87,16 @@ function renderReview() {
       const left = entityInfo(candidate.source_id);
       const right = entityInfo(candidate.target_id);
       const scorePct = Math.round(Number(candidate.score || 0) * 100);
+      const signals = Array.isArray(candidate.signals) ? candidate.signals : [];
+      const signalsHtml = signals.length
+        ? `<div class="row wrap gap-sm suggestion-signals">${signals.map((signal) => {
+            const effectivePct = Math.round(Number(signal.effective || 0) * 100);
+            const cls = signal.negative ? "fail" : "pass";
+            const sign = signal.negative ? "−" : "+";
+            const title = `${signal.category || ""}${signal.explanation ? `: ${signal.explanation}` : ""}`;
+            return `<span class="pill ${cls}" title="${esc(title)}">${sign}${esc(signal.id)} · ${esc(signal.category || "")} · ${effectivePct}%</span>`;
+          }).join("")}</div>`
+        : "";
       return `
         <div class="suggestion-box">
           <div class="row wrap gap-sm">
@@ -102,6 +112,7 @@ function renderReview() {
               <div class="item-card-meta">${esc(right.meta)}</div>
             </div>
           </div>
+          ${signalsHtml}
           <div class="suggestion-reasons">${(candidate.reasons || []).map(esc).join(" · ")}</div>
           <div class="item-card-actions">
             <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc((candidate.reasons || []).join("; "))}">Create candidate link</button>

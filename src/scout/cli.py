@@ -410,6 +410,31 @@ def _cmd_case_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_classify(args: argparse.Namespace) -> int:
+    from .target_classifier import classify_target
+
+    result = classify_target(args.value, override=args.override).model_dump(mode="json")
+    if args.json:
+        _print_json(result)
+        return 0
+    print(f"Type: {result['type']} (confidence {result['confidence']:.2f})")
+    if result.get("subtype"):
+        print(f"Subtype: {result['subtype']}")
+    if result.get("normalized"):
+        print(f"Normalized: {result['normalized']}")
+    if result.get("override"):
+        print("Override: yes")
+    candidates = result.get("candidates") or []
+    if candidates:
+        print("Candidates:")
+        for candidate in candidates:
+            print(
+                f"  - {candidate['type']} ({candidate['confidence']:.2f})"
+                + (f" [{candidate['subtype']}]" if candidate.get("subtype") else "")
+            )
+    return 0
+
+
 def _cmd_diagnostics(args: argparse.Namespace) -> int:
     with _client(args) as client:
         if args.case_id:
@@ -722,6 +747,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     case_report.add_argument("--output", default=None)
     case_report.set_defaults(func=_cmd_case_report)
+
+    classify = sub.add_parser("classify", help="Classify a selector target deterministically")
+    classify.add_argument("value")
+    classify.add_argument("--override", default=None, help="Operator override type")
+    classify.add_argument("--json", action="store_true")
+    classify.set_defaults(func=_cmd_classify)
 
     diagnostics = sub.add_parser("diagnostics", help="Show local diagnostics")
     _add_client_args(diagnostics)
