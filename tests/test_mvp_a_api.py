@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import zipfile
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
@@ -14,7 +16,7 @@ from scout.providers.base import LLMProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
-from scout.tools.gateway import MCPServerConfig
+from scout.tools.gateway import MCPServerConfig, SandboxMode
 
 HEADERS = {"X-Scout-Token": "test-token"}
 
@@ -83,6 +85,7 @@ def test_mcp_config_api_save_test_delete_and_templates(tmp_path: Path) -> None:
             id="fixture2",
             command=sys.executable,
             args=["-m", "scout.mcp_fixture.server"],
+            sandbox=SandboxMode.DIRECT,
             env={"TOKEN": "${SCOUT_TEST_TOKEN:-demo}"},
         )
         saved = client.post(
@@ -109,6 +112,59 @@ def test_mcp_config_api_save_test_delete_and_templates(tmp_path: Path) -> None:
     finally:
         client.close()
         service.close()
+
+
+def test_config_api_survives_bad_saved_mcp_config_and_reload_keeps_old_gateway(
+    tmp_path: Path,
+) -> None:
+    bad_config = [
+        {
+            "id": "bad",
+            "command": sys.executable,
+            "args": ["-m", "scout.mcp_fixture.server"],
+            "env": {"TOKEN": "${SCOUT_MISSING_CONFIG_TEST_VAR}"},
+            "sandbox": "direct",
+        }
+    ]
+
+    # Fresh service started from an unloadable saved config must not 500 /api/config.
+    bad_dir = tmp_path / f"bad-config-{uuid4().hex}"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "mcp_servers.json").write_text(json.dumps(bad_config), encoding="utf-8")
+    bad_service = ScoutService(data_dir=bad_dir, provider=DemoProvider(), token="test-token")
+    bad_client = TestClient(create_app(bad_service))
+    try:
+        config_response = bad_client.get("/api/config", headers=HEADERS)
+        assert config_response.status_code == 200
+        body = config_response.json()
+        assert body["tools"] == []
+        assert body["tool_error"]
+        assert "SCOUT_MISSING_CONFIG_TEST_VAR" in body["tool_error"]
+        assert bad_client.get("/api/mcp/config", headers=HEADERS).status_code == 200
+    finally:
+        bad_client.close()
+        bad_service.close()
+
+    # A failed reload keeps the previous working gateway usable.
+    good_dir = tmp_path / f"good-config-{uuid4().hex}"
+    good_service = ScoutService(data_dir=good_dir, provider=DemoProvider(), token="test-token")
+    good_client = TestClient(create_app(good_service))
+    try:
+        initial = good_client.get("/api/config", headers=HEADERS)
+        assert initial.status_code == 200
+        assert initial.json()["tools"]
+        (good_service.mcp_config_store.path).write_text(
+            json.dumps(bad_config), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="MCP reload failed"):
+            good_service.reload_gateway()
+        after = good_client.get("/api/config", headers=HEADERS)
+        assert after.status_code == 200
+        assert after.json()["tools"]
+        assert after.json()["tool_error"] is None
+    finally:
+        good_client.close()
+        good_service.close()
 
 
 def test_identity_suggestion_propose_and_decide_api(tmp_path: Path) -> None:

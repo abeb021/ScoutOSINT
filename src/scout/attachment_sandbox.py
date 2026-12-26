@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
 import re
 import shutil
 import subprocess
+import uuid
 import zipfile
 from collections.abc import Sequence
 from typing import Any
@@ -507,6 +509,48 @@ def _sandbox_result(
     }
 
 
+def _cleanup_docker_container(name: str) -> None:
+    """Force-remove a sandbox container; best effort if it already exited."""
+
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _bubblewrap_command(
+    argv: list[str],
+    *,
+    memory_limit_mb: int,
+    timeout_seconds: float,
+) -> list[str]:
+    """Prefix bubblewrap with prlimit best-effort resource limits when available.
+
+    bubblewrap itself has no rlimit flags; util-linux ``prlimit`` caps address
+    space and CPU time for the sandboxed process tree. PID limits are left to
+    the outer bubblewrap PID namespace because RLIMIT_NPROC is per host UID.
+    """
+
+    if shutil.which("prlimit") is None:
+        return argv
+    memory_bytes = max(16, int(memory_limit_mb)) * 1024 * 1024
+    cpu_seconds = max(1, math.ceil(timeout_seconds))
+    return [
+        "prlimit",
+        f"--as={memory_bytes}",
+        f"--cpu={cpu_seconds}",
+        "--",
+        *argv,
+    ]
+
+
 def run_sandboxed_command(
     command: Sequence[str] | None,
     data: bytes,
@@ -565,17 +609,21 @@ def run_sandboxed_command(
             ),
         )
 
+    container_name: str | None = None
     if effective_mode == "docker":
         resolved_image = (
             (image or "").strip()
             or os.environ.get("SCOUT_ATTACHMENT_SANDBOX_IMAGE", "").strip()
             or "python:3.12-slim"
         )
+        container_name = f"scout-attachment-{uuid.uuid4().hex[:12]}"
         sandbox_argv = [
             "docker",
             "run",
             "--rm",
             "-i",
+            "--name",
+            container_name,
             "--user",
             "65534:65534",
             "--network",
@@ -597,23 +645,27 @@ def run_sandboxed_command(
             *argv,
         ]
     else:
-        sandbox_argv = [
-            "bwrap",
-            *bubblewrap_mount_args(),
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-            "--die-with-parent",
-            "--unshare-all",
-            "--new-session",
-            "--cap-drop",
-            "ALL",
-            "--",
-            *argv,
-        ]
+        sandbox_argv = _bubblewrap_command(
+            [
+                "bwrap",
+                *bubblewrap_mount_args(),
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--die-with-parent",
+                "--unshare-all",
+                "--new-session",
+                "--cap-drop",
+                "ALL",
+                "--",
+                *argv,
+            ],
+            memory_limit_mb=memory_limit_mb,
+            timeout_seconds=timeout,
+        )
 
     try:
         completed = subprocess.run(
@@ -637,6 +689,11 @@ def run_sandboxed_command(
             available=False,
             error=str(exc),
         )
+    finally:
+        if container_name is not None:
+            # Never rely solely on --rm: explicitly kill/remove the container on
+            # success, failure, or timeout paths.
+            _cleanup_docker_container(container_name)
 
     exit_code = int(completed.returncode)
     return _sandbox_result(
