@@ -28,7 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..security.data_lock import data_dir_lock
+from ..security.data_lock import DataDirectoryLockedError, data_dir_lock
 
 PASSPHRASE_ENV = "SCOUT_DB_PASSPHRASE"
 _STORE_INVALIDATOR: Callable[[Path], None] | None = None
@@ -149,6 +149,8 @@ def open_database(
     passphrase: str | None,
     *,
     check_same_thread: bool = True,
+    allow_legacy_migration: bool = True,
+    configure: bool = True,
 ) -> Any:
     """Open a case database, encrypted when ``passphrase`` is set.
 
@@ -156,8 +158,12 @@ def open_database(
     ``PRAGMA key`` so a wrong passphrase fails with a clear error instead of
     appearing as an empty database. Plaintext databases keep using the standard
     library ``sqlite3`` driver. Legacy raw-key databases are verified with the
-    legacy key, transparently migrated to the standard passphrase KDF, and then
-    opened normally.
+    legacy key, transparently migrated to the standard passphrase KDF under the
+    data-directory lock (closing cached stores first), and then opened normally.
+
+    ``allow_legacy_migration=False`` and ``configure=False`` are used by
+    read-only verification paths so preflight inspection never migrates keys or
+    changes journal-mode/schema state.
     """
 
     if passphrase is None:
@@ -185,6 +191,8 @@ def open_database(
         except Exception as exc:
             if not (db_path.exists() and is_case_encrypted(db_path)):
                 raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from exc
+            if not allow_legacy_migration:
+                raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from exc
             try:
                 _migrate_legacy_key(db_path, passphrase)
                 conn = _connect_standard_key(
@@ -192,16 +200,19 @@ def open_database(
                     passphrase,
                     check_same_thread=check_same_thread,
                 )
+            except DataDirectoryLockedError:
+                raise
             except Exception as legacy_exc:
                 raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from legacy_exc
         conn.row_factory = sqlcipher3.Row
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-    except Exception:
-        conn.close()
-        raise
+    if configure:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+        except Exception:
+            conn.close()
+            raise
     return conn
 
 
@@ -255,44 +266,88 @@ def _check_standard_encrypted_db(
     return row
 
 
+def _data_root_for_db(db_path: Path) -> Path:
+    """Return the owning Scout data root for a case database path."""
+
+    resolved = Path(db_path).expanduser().resolve()
+    parent = resolved.parent
+    if parent.parent.name == "cases":
+        return parent.parent.parent
+    return parent
+
+
+def _fsync_path(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _fsync_parent(path: Path) -> None:
+    try:
+        fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _migrate_legacy_key(db_path: Path, passphrase: str) -> None:
     """Verify a legacy raw-key database and atomically rewrite it with the KDF.
 
     The legacy key must decrypt the database and pass an integrity check before
     any temporary file is written, and the migrated database is verified with
-    the standard passphrase key before replacing the original.
+    the standard passphrase key before replacing the original. The whole
+    replacement runs under the data-directory lock and closes cached stores
+    before the original file is replaced.
     """
 
-    sqlcipher3 = _sqlcipher3()
-    conn: Any = None
-    tmp_path: Path | None = None
-    try:
-        conn = sqlcipher3.connect(str(db_path), timeout=10)
-        conn.execute(f"PRAGMA key = {_legacy_key_literal(passphrase)}")
-        conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
-        row = conn.execute("PRAGMA integrity_check").fetchone()
-        if row is None or str(row[0]).lower() != "ok":
-            raise RuntimeError(f"legacy encrypted case database failed integrity check: {db_path}")
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        tmp_path = _temp_db_path(db_path.parent, db_path.name)
-        conn.execute(
-            f"ATTACH DATABASE {_sql_string(str(tmp_path))} AS migrated "
-            f"KEY {_key_literal(passphrase)}"
-        )
-        conn.execute("SELECT sqlcipher_export('migrated')").fetchone()
-        conn.execute("DETACH DATABASE migrated")
-        conn.close()
-        conn = None
-        if not is_case_encrypted(tmp_path):
-            raise RuntimeError(f"migrated database is unexpectedly plaintext: {tmp_path}")
-        _check_standard_encrypted_db(tmp_path, passphrase)
-        _replace_db(tmp_path, db_path)
-        tmp_path = None
-    finally:
-        if conn is not None:
+    data_root = _data_root_for_db(db_path)
+    with data_dir_lock(data_root):
+        sqlcipher3 = _sqlcipher3()
+        conn: Any = None
+        tmp_path: Path | None = None
+        try:
+            conn = sqlcipher3.connect(str(db_path), timeout=10)
+            conn.execute(f"PRAGMA key = {_legacy_key_literal(passphrase)}")
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            if row is None or str(row[0]).lower() != "ok":
+                raise RuntimeError(
+                    f"legacy encrypted case database failed integrity check: {db_path}"
+                )
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            tmp_path = _temp_db_path(db_path.parent, db_path.name)
+            conn.execute(
+                f"ATTACH DATABASE {_sql_string(str(tmp_path))} AS migrated "
+                f"KEY {_key_literal(passphrase)}"
+            )
+            conn.execute("SELECT sqlcipher_export('migrated')").fetchone()
+            conn.execute("DETACH DATABASE migrated")
             conn.close()
-        if tmp_path is not None:
-            _remove_db_files(tmp_path)
+            conn = None
+            if not is_case_encrypted(tmp_path):
+                raise RuntimeError(f"migrated database is unexpectedly plaintext: {tmp_path}")
+            _check_standard_encrypted_db(tmp_path, passphrase)
+            _fsync_path(tmp_path)
+            _invalidate_stores(data_root)
+            _replace_db(tmp_path, db_path)
+            tmp_path = None
+        finally:
+            if conn is not None:
+                conn.close()
+            if tmp_path is not None:
+                _remove_db_files(tmp_path)
 
 
 def _check_encrypted_db(db_path: Path, passphrase: str, *, checkpoint: bool = False) -> Any:
@@ -303,6 +358,8 @@ def _check_encrypted_db(db_path: Path, passphrase: str, *, checkpoint: bool = Fa
             raise
         try:
             _migrate_legacy_key(db_path, passphrase)
+        except DataDirectoryLockedError:
+            raise
         except Exception:
             raise standard_exc from None
         return _check_standard_encrypted_db(db_path, passphrase, checkpoint=checkpoint)
@@ -344,7 +401,9 @@ def _remove_db_files(path: Path) -> None:
 
 
 def _replace_db(tmp_path: Path, target: Path) -> None:
+    _fsync_path(tmp_path)
     os.replace(tmp_path, target)
+    _fsync_parent(target)
     for suffix in ("-wal", "-shm", "-journal"):
         for candidate in (Path(f"{target}{suffix}"), Path(f"{tmp_path}{suffix}")):
             try:

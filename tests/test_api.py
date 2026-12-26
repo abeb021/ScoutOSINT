@@ -816,7 +816,9 @@ def test_blocking_backup_and_restore_run_in_threadpool(
             )
             await asyncio.wait_for(asyncio.to_thread(restore_started.wait, 3.0), timeout=4.0)
             health = await asyncio.wait_for(client.get("/api/health"), timeout=2.0)
-            assert health.status_code == 200
+            assert health.status_code == 503
+            assert health.json()["ready"] is False
+            assert health.json()["status"] == "degraded"
             restore_release.set()
             response = await asyncio.wait_for(task, timeout=5.0)
             assert response.status_code == 200

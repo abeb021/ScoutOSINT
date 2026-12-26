@@ -366,7 +366,11 @@ def _cmd_decrypt(args: argparse.Namespace) -> int:
 def _cmd_verify(args: argparse.Namespace) -> int:
     from .backup import verify_data_dir
 
-    result = verify_data_dir(_resolve_data_dir(args.data_dir))
+    try:
+        result = verify_data_dir(_resolve_data_dir(args.data_dir))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     if args.json:
         _print_json(result)
     else:

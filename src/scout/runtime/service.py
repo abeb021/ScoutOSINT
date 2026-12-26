@@ -103,7 +103,7 @@ from ..store.models import (
 )
 from ..store.watchlist_store import WatchlistStore
 from ..target_classifier import classify_target as classify_target_value
-from ..team import TeamManager
+from ..team import Role, TeamManager
 from ..tools.gateway import (
     MCPGateway,
     MCPServerConfig,
@@ -238,7 +238,7 @@ def _service_mutation[**P, R](method: Callable[P, R]) -> Callable[P, R]:
 class ScoutService:
     @property
     def manager(self) -> StoreManager:
-        if not self._guard_bypass_active():
+        if not self._guard_bypass_active() and int(getattr(self._guard_local, "active", 0)) == 0:
             with self._restore_cond:
                 while (
                     self._restoring
@@ -271,11 +271,12 @@ class ScoutService:
         default_dir = Path.home() / ".local" / "share" / "scout"
         resolved = data_dir or os.environ.get("SCOUT_DATA_DIR") or default_dir
         self.data_dir = Path(resolved).expanduser().resolve()
-        ensure_private_dir(self.data_dir)
 
         # Lifecycle/synchronization primitives are created before any resources
         # so init failure cleanup and restore hooks can always release them.
         self._close_lock = threading.Lock()
+        self._close_cleanup_lock = threading.Lock()
+        self._close_finalized = False
         self._closed = False
         self._stopping = threading.Event()
         self._engine_stop = threading.Event()
@@ -284,6 +285,7 @@ class ScoutService:
         self._active_mutations = 0
         self._guard_local = threading.local()
         self._restore_state: dict[str, Any] | None = None
+        self._restore_snapshot: Any | None = None
         self._restore_previous_scheduler_interval: float | None = None
         self._restore_owner_thread: int | None = None
         self._restore_maintenance: Any | None = None
@@ -292,6 +294,8 @@ class ScoutService:
         self._reload_lock = threading.Lock()
         self._gateway_inflight: dict[int, int] = {}
         self._retired_gateways: dict[int, Any] = {}
+        self._restore_hold_old_gateway = False
+        self._restore_previous_gateway: Any | None = None
         self._threads: dict[str, threading.Thread] = {}
         self._thread_lock = threading.Lock()
         self._active_runs: dict[str, str] = {}
@@ -303,11 +307,14 @@ class ScoutService:
 
         # One live service/process owns mutation and recovery for a data dir.
         # A conflicting instance is refused instead of running write-enabled.
+        # The lock path is deterministic and does not depend on the data dir
+        # already existing, so acquire it before creating the directory.
         self.data_lock = DataDirLock(self.data_dir)
         self.data_lock.acquire()
         try:
+            ensure_private_dir(self.data_dir)
             self.provider_store = ProviderConfigStore(self.data_dir)
-            self.manager = StoreManager(self.data_dir)
+            self.manager = StoreManager(self.data_dir, data_lock=self.data_lock)
             self.media_proxy = media_proxy or MediaProxy(self.data_dir)
             self._owns_media_proxy = media_proxy is None
             self.watchlist_store = WatchlistStore(self.data_dir)
@@ -438,6 +445,14 @@ class ScoutService:
         if self._guard_bypass_active():
             yield
             return
+        nested_depth = int(getattr(self._guard_local, "active", 0))
+        if nested_depth > 0:
+            self._guard_local.active = nested_depth + 1
+            try:
+                yield
+            finally:
+                self._guard_local.active = nested_depth
+            return
         with self._restore_cond:
             while self._restoring and not self._closed:
                 if self._stopping.is_set():
@@ -446,9 +461,11 @@ class ScoutService:
             if self._closed or self._stopping.is_set():
                 raise RuntimeError("Scout service is shutting down")
             self._active_mutations += 1
+        self._guard_local.active = 1
         try:
             yield
         finally:
+            self._guard_local.active = 0
             with self._restore_cond:
                 self._active_mutations = max(0, self._active_mutations - 1)
                 if self._active_mutations == 0:
@@ -461,6 +478,14 @@ class ScoutService:
         if self._guard_bypass_active():
             yield True
             return
+        nested_depth = int(getattr(self._guard_local, "active", 0))
+        if nested_depth > 0:
+            self._guard_local.active = nested_depth + 1
+            try:
+                yield True
+            finally:
+                self._guard_local.active = nested_depth
+            return
         with self._restore_cond:
             blocked = self._restoring or self._closed or self._stopping.is_set()
             if not blocked:
@@ -468,9 +493,11 @@ class ScoutService:
         if blocked:
             yield False
             return
+        self._guard_local.active = 1
         try:
             yield True
         finally:
+            self._guard_local.active = 0
             with self._restore_cond:
                 self._active_mutations = max(0, self._active_mutations - 1)
                 if self._active_mutations == 0:
@@ -515,6 +542,19 @@ class ScoutService:
                 close()
             except Exception:
                 pass
+
+    def _retire_gateway(self, gateway: Any) -> None:
+        """Retire a replaced gateway, deferring close while calls are in flight."""
+
+        close_gateway: Any | None = None
+        with self._gateway_lock:
+            key = id(gateway)
+            if self._gateway_inflight.get(key, 0) > 0:
+                self._retired_gateways[key] = gateway
+            else:
+                close_gateway = gateway
+        if close_gateway is not None:
+            self._safe_close_resource(close_gateway)
 
     def _recover_interrupted_runs(self) -> None:
         """Mark background runs left RUNNING by a previous process as failed."""
@@ -569,7 +609,10 @@ class ScoutService:
         Thread joins are bounded by ``SCOUT_SHUTDOWN_TIMEOUT_SECONDS`` so a
         provider blocked in an external call cannot hang shutdown forever; the
         engine's stopping checks prevent late writes after a timed-out worker
-        eventually returns.
+        eventually returns. Active in-flight mutations and restores are waited
+        for (bounded); if one outlives the timeout, resource closing and lock
+        release are deferred until it finishes so the lock is never released
+        while another operation can still write into the data directory.
         """
 
         with self._close_lock:
@@ -579,7 +622,10 @@ class ScoutService:
         self._stopping.set()
         self._engine_stop.set()
         with self._restore_cond:
+            self._state_generation += 1
             self._restore_cond.notify_all()
+        deadline = time.monotonic() + self._shutdown_timeout
+        quiescent = False
         try:
             self._stop_auto_prune()
             self.stop_watchlist_scheduler()
@@ -591,7 +637,6 @@ class ScoutService:
                         self.cancel_run(case_id, _run_id)
                 except Exception:
                     pass
-            deadline = time.monotonic() + self._shutdown_timeout
             while True:
                 with self._thread_lock:
                     threads = [
@@ -609,12 +654,48 @@ class ScoutService:
                     if remaining <= 0:
                         break
                     thread.join(timeout=remaining)
+            quiescent = self._wait_for_service_quiescence(deadline)
         finally:
+            if quiescent:
+                self._finalize_close()
+            else:
+                self._schedule_deferred_close()
+
+    def _wait_for_service_quiescence(self, deadline: float) -> bool:
+        with self._restore_cond:
+            while self._active_mutations > 0 or self._restoring:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._restore_cond.wait(timeout=min(0.05, remaining))
+            return True
+
+    def _schedule_deferred_close(self) -> None:
+        """Close resources and release the data lock once active work drains."""
+
+        def _deferred() -> None:
+            with self._restore_cond:
+                while self._active_mutations > 0 or self._restoring:
+                    self._restore_cond.wait(timeout=0.1)
+            self._finalize_close()
+
+        thread = threading.Thread(
+            target=_deferred,
+            daemon=True,
+            name="scout-close-cleanup",
+        )
+        thread.start()
+
+    def _finalize_close(self) -> None:
+        with self._close_cleanup_lock:
+            if self._close_finalized:
+                return
+            self._close_finalized = True
+            with self._gateway_lock:
+                current_gateway = getattr(self, "gateway", None)
+                retired = list(self._retired_gateways.values())
+                self._retired_gateways.clear()
             try:
-                with self._gateway_lock:
-                    current_gateway = getattr(self, "gateway", None)
-                    retired = list(self._retired_gateways.values())
-                    self._retired_gateways.clear()
                 for gateway in [current_gateway, *retired]:
                     if gateway is not None:
                         self._safe_close_resource(gateway)
@@ -640,12 +721,63 @@ class ScoutService:
                 pass
             self._safe_close_resource(getattr(self, "media_proxy", None))
 
+    def _clear_restore_flags(self) -> None:
+        self._restore_previous_scheduler_interval = None
+        self._restore_scheduler_was_running = False
+        self._restore_auto_prune_was_running = False
+
+    def _complete_restore_release(
+        self,
+        *,
+        restart_scheduler: bool,
+        interval: float | None,
+        restart_prune: bool,
+    ) -> None:
+        """Release the restore gate and restart preserved background work safely."""
+
+        with self._close_lock:
+            with self._restore_cond:
+                self._restoring = False
+                self._restore_cond.notify_all()
+            if not self._closed:
+                if restart_scheduler and interval is not None:
+                    self.start_watchlist_scheduler(interval)
+                if self.auto_prune_enabled and restart_prune:
+                    self._start_auto_prune()
+
+    def _commit_restore_snapshot(self) -> None:
+        snapshot = self._restore_snapshot
+        self._restore_snapshot = None
+        if snapshot is not None:
+            try:
+                snapshot.commit()
+            except Exception:
+                pass
+
+    def _rollback_restore_snapshot(self) -> None:
+        snapshot = self._restore_snapshot
+        self._restore_snapshot = None
+        if snapshot is None:
+            return
+        try:
+            snapshot.rollback()
+        except Exception as exc:
+            try:
+                self.diagnostics.log(
+                    "error",
+                    "restore_snapshot_rollback_failed",
+                    error=str(exc),
+                )
+            except Exception:
+                pass
+
     def begin_restore(self) -> None:
         """Quiesce live work and block mutations before restoring data files.
 
         Stops schedulers/auto-prune, waits for in-flight mutations, cancels and
         joins active runs (bounded timeout), and closes cached SQLite stores so
-        the subsequent atomic file swap cannot race WAL writes.
+        the subsequent atomic file swap cannot race WAL writes. A disk snapshot
+        is captured so a later reload failure can roll back the file swap.
         """
 
         with self._restore_cond:
@@ -654,6 +786,7 @@ class ScoutService:
             if self._restoring:
                 raise RuntimeError("a restore is already in progress")
             self._restoring = True
+            self._state_generation += 1
             while self._active_mutations > 0 and not self._closed:
                 self._restore_cond.wait(timeout=0.1)
             if self._closed:
@@ -713,6 +846,9 @@ class ScoutService:
                             break
                         thread.join(timeout=remaining)
                 self.quiesce()
+                from ..backup import DataDirRestoreSnapshot
+
+                self._restore_snapshot = DataDirRestoreSnapshot(self.data_dir)
         except BaseException:
             self.abort_restore()
             raise
@@ -727,8 +863,14 @@ class ScoutService:
             new_manager: StoreManager | None = None
             old_mcp_store = state["mcp_config_store"]
             old_provider = state["provider"]
+            old_gateway = getattr(self, "gateway", None)
             try:
-                new_manager = StoreManager(self.data_dir)
+                with self._restore_cond:
+                    if self._closed or self._stopping.is_set():
+                        raise RuntimeError(
+                            "cannot finish restore while Scout service is shutting down"
+                        )
+                new_manager = StoreManager(self.data_dir, data_lock=self.data_lock)
                 new_watchlist_store = WatchlistStore(self.data_dir)
                 new_team = TeamManager(self.data_dir, self.token)
                 new_provider_store = ProviderConfigStore(self.data_dir)
@@ -758,10 +900,27 @@ class ScoutService:
                         from ..providers.web_local import WebLocalProvider
 
                         selected_provider = WebLocalProvider()
+                with self._restore_cond:
+                    if self._closed or self._stopping.is_set():
+                        raise RuntimeError(
+                            "cannot finish restore while Scout service is shutting down"
+                        )
+                self._restore_hold_old_gateway = True
+                self._restore_previous_gateway = None
                 self.mcp_config_store = new_mcp_store
-                self.reload_gateway()
+                try:
+                    self.reload_gateway()
+                finally:
+                    self._restore_hold_old_gateway = False
+                with self._restore_cond:
+                    if self._closed or self._stopping.is_set():
+                        raise RuntimeError(
+                            "cannot finish restore while Scout service is shutting down"
+                        )
                 # No further fallible reload step after the gateway swap: commit
                 # all restored service state atomically.
+                previous_gateway = self._restore_previous_gateway
+                self._restore_previous_gateway = None
                 self._manager = new_manager
                 self.watchlist_store = new_watchlist_store
                 self.team = new_team
@@ -774,26 +933,49 @@ class ScoutService:
                     self.provider = selected_provider
                     if old_provider is not self.provider:
                         self._safe_close_resource(old_provider)
+                if previous_gateway is not None and previous_gateway is not self.gateway:
+                    self._retire_gateway(previous_gateway)
+                self._commit_restore_snapshot()
                 self._release_restore_maintenance()
                 self._restore_owner_thread = None
                 self._restore_state = None
-                self._state_generation += 1
-                self._restoring = False
+                with self._restore_cond:
+                    self._state_generation += 1
                 if not self._stopping.is_set():
                     self._engine_stop.clear()
-                with self._restore_cond:
-                    self._restore_cond.notify_all()
-                if self._restore_previous_scheduler_interval is not None and not self._closed:
-                    self.start_watchlist_scheduler(self._restore_previous_scheduler_interval)
-                if self.auto_prune_enabled and not self._closed:
-                    self._start_auto_prune()
+                restart_scheduler = bool(getattr(self, "_restore_scheduler_was_running", False))
+                restart_prune = bool(getattr(self, "_restore_auto_prune_was_running", False))
+                interval = self._restore_previous_scheduler_interval
+                self._clear_restore_flags()
+                self._complete_restore_release(
+                    restart_scheduler=restart_scheduler,
+                    interval=interval,
+                    restart_prune=restart_prune,
+                )
             except BaseException:
+                self._restore_hold_old_gateway = False
+                previous_gateway = self._restore_previous_gateway
+                self._restore_previous_gateway = None
+                if previous_gateway is not None:
+                    failed_gateway: Any | None = None
+                    with self._gateway_lock:
+                        if self.gateway is not previous_gateway:
+                            failed_gateway = self.gateway
+                            self.gateway = previous_gateway
+                    if failed_gateway is not None:
+                        self._retire_gateway(failed_gateway)
+                elif getattr(self, "gateway", None) is not old_gateway:
+                    with self._gateway_lock:
+                        failed_gateway = self.gateway
+                        self.gateway = old_gateway
+                    self._retire_gateway(failed_gateway)
                 self.mcp_config_store = old_mcp_store
                 if new_manager is not None:
                     try:
                         new_manager.close()
                     except Exception:
                         pass
+                self._rollback_restore_snapshot()
                 self._restore_state = state
                 self._restore_auto_prune_was_running = bool(state.get("auto_prune_was_running"))
                 self._restore_scheduler_was_running = bool(state.get("scheduler_was_running"))
@@ -812,6 +994,8 @@ class ScoutService:
     def _finish_restore_release(self) -> None:
         self._release_restore_maintenance()
         self._restore_owner_thread = None
+        self._restore_hold_old_gateway = False
+        self._restore_previous_gateway = None
         state = self._restore_state
         if state is not None:
             self._manager = state["manager"]
@@ -826,17 +1010,17 @@ class ScoutService:
             self.auto_prune_enabled = state["auto_prune_enabled"]
             self.watchlist_scheduler_interval = state["watchlist_scheduler_interval"]
         self._restore_state = None
-        self._restoring = False
         if not self._stopping.is_set():
             self._engine_stop.clear()
-        with self._restore_cond:
-            self._restore_cond.notify_all()
-        if not self._closed:
-            interval = self._restore_previous_scheduler_interval
-            if interval is not None and getattr(self, "_restore_scheduler_was_running", False):
-                self.start_watchlist_scheduler(interval)
-            if self.auto_prune_enabled and getattr(self, "_restore_auto_prune_was_running", False):
-                self._start_auto_prune()
+        restart_scheduler = bool(getattr(self, "_restore_scheduler_was_running", False))
+        restart_prune = bool(getattr(self, "_restore_auto_prune_was_running", False))
+        interval = self._restore_previous_scheduler_interval
+        self._clear_restore_flags()
+        self._complete_restore_release(
+            restart_scheduler=restart_scheduler,
+            interval=interval,
+            restart_prune=restart_prune,
+        )
 
     def abort_restore(self) -> None:
         """Release restore gate after a failed restore without losing old refs."""
@@ -844,11 +1028,13 @@ class ScoutService:
         if self._restore_state is None:
             self._release_restore_maintenance()
             self._restore_owner_thread = None
+            self._rollback_restore_snapshot()
             with self._restore_cond:
                 self._restoring = False
                 self._restore_cond.notify_all()
             return
         with self._bypass_restore_guard():
+            self._rollback_restore_snapshot()
             self._restore_auto_prune_was_running = bool(
                 self._restore_state.get("auto_prune_was_running")
             )
@@ -864,6 +1050,7 @@ class ScoutService:
 
     # -------------------------------------------------------------------- media
 
+    @_service_mutation
     def fetch_media(
         self,
         url: str,
@@ -873,6 +1060,7 @@ class ScoutService:
     ) -> MediaResult:
         return self.media_proxy.fetch(url, case_id=case_id, evidence_id=evidence_id)
 
+    @_service_mutation
     def compute_entity_avatar_hash(
         self,
         case_id: str,
@@ -998,9 +1186,19 @@ class ScoutService:
                 path.unlink(missing_ok=True)
             else:
                 secure_write_text(path, previous, mode=0o600)
-        except OSError:
-            pass
+        except OSError as exc:
+            try:
+                self.diagnostics.log(
+                    "error",
+                    "mcp_config_rollback_failed",
+                    path=str(path),
+                    error=str(exc),
+                )
+            except Exception:
+                pass
+            raise RuntimeError(f"MCP config rollback failed: {exc}") from exc
 
+    @_service_mutation
     def reload_gateway(self) -> dict[str, Any]:
         with self._reload_lock:
             try:
@@ -1016,27 +1214,40 @@ class ScoutService:
             with self._gateway_lock:
                 old_gateway = self.gateway
                 self.gateway = new_gateway
-                old_key = id(old_gateway)
-                if self._gateway_inflight.get(old_key, 0) > 0:
-                    # In-flight calls keep the old process set alive; the last
-                    # released reference closes it.
-                    self._retired_gateways[old_key] = old_gateway
-                    old_to_close = None
-                else:
-                    old_to_close = old_gateway
-            if old_to_close is not None:
-                self._safe_close_resource(old_to_close)
             try:
-                tool_count = len(new_gateway.list_manifests())
+                try:
+                    tool_count = len(new_gateway.list_manifests())
+                except Exception:
+                    tool_count = 0
+                result = self.get_mcp_config()
+            except BaseException:
+                with self._gateway_lock:
+                    if self.gateway is new_gateway:
+                        self.gateway = old_gateway
+                self._retire_gateway(new_gateway)
+                raise
+            if self._restore_hold_old_gateway:
+                self._restore_previous_gateway = old_gateway
+            else:
+                self._retire_gateway(old_gateway)
+            try:
+                self.diagnostics.log(
+                    "info",
+                    "mcp_gateway_reloaded",
+                    server_count=len(configs),
+                    tool_count=tool_count,
+                )
             except Exception:
-                tool_count = 0
-            self.diagnostics.log(
-                "info",
-                "mcp_gateway_reloaded",
-                server_count=len(configs),
-                tool_count=tool_count,
-            )
-            return self.get_mcp_config()
+                pass
+            return result
+
+    def _rollback_mcp_config_or_raise(self, previous: str | None, original: BaseException) -> None:
+        try:
+            self._restore_mcp_config_text(previous)
+        except Exception as rollback_exc:
+            raise RuntimeError(
+                f"{original}; MCP config rollback failed: {rollback_exc}"
+            ) from rollback_exc
 
     @_service_mutation
     def save_mcp_server(self, config: MCPServerConfig) -> dict[str, Any]:
@@ -1045,8 +1256,8 @@ class ScoutService:
         self.mcp_config_store.upsert(config)
         try:
             result = self.reload_gateway()
-        except BaseException:
-            self._restore_mcp_config_text(previous)
+        except BaseException as exc:
+            self._rollback_mcp_config_or_raise(previous, exc)
             raise
         self.diagnostics.log(
             "info",
@@ -1063,8 +1274,8 @@ class ScoutService:
         self.mcp_config_store.delete(server_id)
         try:
             result = self.reload_gateway()
-        except BaseException:
-            self._restore_mcp_config_text(previous)
+        except BaseException as exc:
+            self._rollback_mcp_config_or_raise(previous, exc)
             raise
         self.diagnostics.log("info", "mcp_server_deleted", server_id=server_id)
         return result
@@ -1094,6 +1305,20 @@ class ScoutService:
             tool_count=len(result["tools"]),
         )
         return result
+
+    # -------------------------------------------------------------------- team
+
+    @_service_mutation
+    def add_team_member(self, name: str, role: Role) -> tuple[dict[str, Any], str]:
+        return self.team.add_member(name, role)
+
+    @_service_mutation
+    def update_team_member(self, member_id: str, role: Role) -> dict[str, Any]:
+        return self.team.update_member(member_id, role)
+
+    @_service_mutation
+    def delete_team_member(self, member_id: str) -> None:
+        self.team.remove_member(member_id)
 
     # ------------------------------------------------------------------ config
 
@@ -3670,6 +3895,7 @@ class ScoutService:
         evidence = store.list_evidence()
         return build_link_chart_data(case, research_map, evidence)
 
+    @_service_mutation
     def build_report(
         self,
         case_id: str,
@@ -3710,6 +3936,20 @@ class ScoutService:
     @_service_mutation
     def import_case(self, bundle: bytes) -> CaseRecord:
         return self.manager.import_case(bundle)
+
+    @_service_mutation
+    def create_backup_archive(self, output: Path) -> dict[str, Any]:
+        from .. import backup as backup_module
+
+        with self.data_lock.maintenance():
+            return backup_module.create_backup(self.data_dir, output)
+
+    @_service_mutation
+    def verify_data(self) -> dict[str, Any]:
+        from .. import backup as backup_module
+
+        with self.data_lock.maintenance():
+            return backup_module.verify_data_dir(self.data_dir)
 
     @staticmethod
     def _optional_int_env(name: str) -> int | None:
@@ -5018,6 +5258,10 @@ class ScoutService:
                 "errors": [],
                 "results": [],
             }
+        with self._mutation_guard():
+            return self._run_due_watchlists_inner(current=current, background=background)
+
+    def _run_due_watchlists_inner(self, *, current: datetime, background: bool) -> dict[str, Any]:
         due_ids: list[str] = []
         ran_ids: list[str] = []
         skipped: list[dict[str, Any]] = []
@@ -5119,7 +5363,9 @@ class ScoutService:
             ):
                 break
             try:
-                with self._bypass_restore_guard():
+                with self._try_mutation_guard() as allowed:
+                    if not allowed:
+                        break
                     self.run_due_watchlists(background=True)
             except Exception as exc:
                 try:

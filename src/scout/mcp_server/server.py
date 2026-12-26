@@ -482,7 +482,7 @@ def _approval_token() -> str:
     return os.environ.get(APPROVAL_TOKEN_ENV, "").strip()
 
 
-def _operator(default: str = "mcp-client") -> str:
+def _operator(default: str = "mcp-operator") -> str:
     value = os.environ.get(OPERATOR_ENV, "").strip()
     return value or default
 
