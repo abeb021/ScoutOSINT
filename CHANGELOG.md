@@ -110,6 +110,13 @@ include breaking changes).
   semantics, normalized dark/light tokens and reduced-motion behavior, and fixed
   frontend state/error/refresh issues (stale selections, modal request-token
   races, provider/report/benchmark loading states, menu/delivery/error states).
+- **Role-aware UI and UI audit polish:** viewer/analyst/admin role helpers and
+  read-only states/notices, admin-only settings/MCP/team/import/provider controls
+  and team tab, backend error-detail surfacing, compact `include_checkpoint=false`
+  run refreshes, hidden dossier/diagram/identity dirty-slice gating with
+  single-flight refresh and flush-on-open, failed provider model-load retry, SSE
+  terminal reconnect suppression, compact report/evidence render signatures,
+  humanized status/watchlist labels, and friendly MCP sandbox labels.
 
 ### Changed
 
@@ -126,16 +133,18 @@ include breaking changes).
   Node `node:test` unit tests, optional `tsc` JSDoc check) with no runtime build
   step; added compositor-friendly refresh/signature optimizations for chat,
   map/graph, diagram, runs, evidence, review, dossier, and CSS rendering.
-- **Performance: store, search, dossier/report, and media:** per-case reused
-  SQLite connection + lock and incrementally maintained research-map projection
-  cache; engine step query/revision optimizations; bounded process-local search
-  corpus/prefix/query caches validated by case revisions with TTL/invalidation;
-  revision-keyed dossier and non-recording report caches; bounded
-  `read_prefix` evidence previews/dossier loads and single-scan report/event
-  chain assembly with blob-existence memoization; media proxy per-URL flight
-  coalescing, lazy DNS validation on cache hits, digest-deduplicated disk LRU
-  index, and atomic metadata updates; optimized identity candidate matching and
-  deterministic blocking.
+- **Performance: store, search, dossier/report, media, and watchlists:** per-case
+  reused SQLite connection + lock and incrementally maintained research-map
+  projection cache; engine step query/revision optimizations; bounded
+  process-local search corpus/prefix/query caches validated by case revisions
+  with TTL/invalidation; revision-keyed dossier and non-recording report caches;
+  bounded `read_prefix` evidence previews/dossier loads and single-scan
+  report/event chain assembly with blob-existence memoization; media proxy
+  per-URL flight coalescing, lazy DNS validation on cache hits,
+  digest-deduplicated disk LRU index, and atomic metadata updates; optimized
+  identity candidate matching and deterministic blocking; watchlist store id
+  indexes/batched single-write fsync persistence with snapshot/diff computation
+  and notifications outside the watchlist lock.
 - **Performance: SSE streaming and API async handling:** per-case event
   version/subscriber notifications and asyncio wake-ups replace hot SSE polling
   (with fallback poll for cross-process writes), bounded event batches and cached
@@ -143,10 +152,14 @@ include breaking changes).
   run-list projection via `include_checkpoint=false`.
 - **CI/build/deploy hardening:** digest-pinned multi-arch container base/uv
   images, `uv lock --check`, frozen syncs, full-SHA-pinned GitHub Actions with
-  Node.js 24 required for JS checks, hardened non-root read-only Compose
-  container with limits/tmpfs/no-new-privileges/log rotation, hardened systemd
-  unit (UMask `0077`, Protect*/capability restrictions), cron `umask 077`, Windows
-  ACL guidance, and deployment docs covering env-file `0600`/directory `0700`.
+  Node.js 24 set up before the single pytest run (including static/
+  forbidden-substring tests) and JS checks, Dockerfile without a hardcoded
+  `--allow-remote-ui` (Compose and CI opt in explicitly with
+  `SCOUT_ALLOW_REMOTE_UI=1` while publishing loopback only), hardened non-root
+  read-only Compose container with limits/tmpfs/no-new-privileges/log rotation,
+  hardened systemd unit (UMask `0077`, Protect*/capability restrictions), cron
+  `umask 077`, Windows ACL guidance, and deployment docs covering env-file
+  `0600`/directory `0700`, lock semantics, and container opt-in.
 - Docker build copies `LICENSE`; package metadata declares MIT; README rewritten
   around current features, quickstart, docs, OSINT tools, and security posture.
 - Tests/typing fully green: `mypy src tests` zero errors, ruff/format and JS
@@ -156,17 +169,29 @@ include breaking changes).
 
 - **Runtime lifecycle and reliability hardening:** single-writer advisory data
   lock shared by the service and CLI maintenance flows; idempotent bounded
-  shutdown (`SCOUT_SHUTDOWN_TIMEOUT_SECONDS`) with cancel/join and late-write
+  shutdown (`SCOUT_SHUTDOWN_TIMEOUT_SECONDS`) with cancel/join, in-flight
+  mutation/restore quiescence, deferred resource/lock release, and late-write
   suppression; gateway reload ref-counting/deferred close and MCP child/container
   cleanup; restore gates (`begin_restore`/`finish_restore`/`abort_restore`) that
-  quiesce schedulers/active runs, block mutations, close cached stores, swap
-  files, reload state, and roll back references on failure; conditional
-  terminal/approval/cancellation writes removing concurrent race overwrite
-  paths; stale WAL/SHM/journal cleanup on restore; data integrity fixes for
+  quiesce schedulers/auto-prune/active runs, block all mutating service paths,
+  close cached stores, snapshot and swap files, reload state, roll back both
+  references and disk snapshot on failure, and restart schedulers only if they
+  were running; conditional terminal/approval/cancellation writes removing
+  concurrent race overwrite paths; stale WAL/SHM/journal cleanup and staged-DB
+  integrity validation on restore; data integrity fixes for
   attachments/evidence blobs/pruning checkpoints; atomic benchmark result/state
   writes; resilient watchlist/team/provider config writes and corrupt-store
   handling; SDK `SCOUT_DATA_DIR` default token path and explicit token-path
   precedence.
+- **Restore, lock, MCP reload, and readiness hardening:** stable hashed per-user
+  lock file independent of data-directory existence (no data-tree lock/sidecar;
+  blocks first-time restore/startup races); live backups use
+  SQLite backup-API snapshots and exclude sidecars while restore rejects sidecar
+  entries; `scout verify` runs read-only under the lock without migrations and
+  closes stores; legacy raw-key migration requires the lock and invalidates
+  cached stores; MCP gateway save/delete/reload atomically roll back both gateway
+  and config on post-swap failure; `/api/health` returns 503 while degraded,
+  stopping, closed, or restoring.
 - **Frontend correctness fixes:** re-audit corrections for stale async state,
   render signature invalidation, modal request tokens, evidence/review actions,
   watchlists, search/diagram/map refresh behavior, provider testing/loading
@@ -217,31 +242,47 @@ include breaking changes).
 - **MCP server gating and sandbox defaults:** `scout mcp-server` read-only by
   default via `--allow-write`/`SCOUT_MCP_ALLOW_WRITE`, separate
   `--allow-unrestricted`/`SCOUT_MCP_ALLOW_UNRESTRICTED` gate, per-call approval
-  credential via `SCOUT_MCP_APPROVAL_TOKEN`, and `SCOUT_MCP_OPERATOR` attribution;
-  new MCP configs default to bubblewrap without network, Docker execution is
-  non-root/read-only with resource/PID limits and network `none` unless opted in,
-  templates declare modes explicitly, and child/container exit cleanup is hardened.
+  credential via `SCOUT_MCP_APPROVAL_TOKEN`, and `SCOUT_MCP_OPERATOR` attribution
+  (default `mcp-operator`); new MCP configs default to bubblewrap without
+  network, Docker execution is non-root/read-only with resource/PID limits and
+  network `none` unless opted in, templates declare modes explicitly, and
+  child/container exit cleanup is hardened. MCP stdio reader uses a bounded
+  64-line/4 MB queue with overflow termination, dotted/ambiguous server IDs and
+  duplicate tool/manifest collisions are rejected, and config validation/API
+  masking rejects literal secrets and non-empty secret placeholder defaults.
 - **XML/SSRF and outbound HTTP hardening:** safe XML parsing rejects
   DTD/entity declarations and encoding mismatches with size/element bounds;
   URL/SSRF validation and connect-time DNS pinning cover redirects,
   provider/profile endpoints, on-chain/intel helpers, RSS, media, and fetches;
-  provider/embedding clients disable redirects/proxy env trust, bound response
-  bodies, and redact API keys from errors.
+  public outbound HTTP tools share a default `{80,443}` port policy at URL and
+  connect-time validation (configurable web-fetch allowlist); provider,
+  embedding, and model-listing URLs are validated and use DNS-pinned transports
+  rejecting private/non-public DNS while allowing explicit loopback local
+  providers; trusted RPC/ScamSniffer URLs validate scheme/credentials while
+  allowing localhost/private gateways; provider/embedding clients disable
+  redirects/proxy env trust, bound response bodies, and redact API keys from
+  errors.
 - **Tool argument redaction and diagnostics:** persisted tool-call arguments,
   approvals, evidence metadata, checkpoints, model-turn excerpts, and failed-tool
   error evidence are redacted/bounded; pending raw approval args stay in a
-  bounded in-memory cache; completed-call cache keys use HMAC-SHA256
-  (`SCOUT_TOOL_CALL_HMAC_KEY` optional); local diagnostics JSONL redacts sensitive
-  fields/strings and truncates oversized fields before writing.
+  per-CaseStore/per-run bounded LRU/TTL in-memory cache cleared on cancel, deny,
+  completion, close, or restore (never reused across restored stores);
+  completed-call cache keys use HMAC-SHA256 (`SCOUT_TOOL_CALL_HMAC_KEY` optional);
+  local diagnostics JSONL redacts sensitive fields/strings and truncates
+  oversized fields before writing.
 - **Retention, redacted export, backup/restore, and SMTP hardening:** redacted
-  exports are metadata-only with omitted blobs, sensitive-key redaction,
-  recomputed self-consistent event chain, and detailed `REDACTION_NOTICE.txt`;
-  retention pruning preserves immutable event history/findings/notes, deletes
-  only unreferenced blobs (attachments retained), scrubs checkpoint excerpts and
-  completed-call entries, and clears old media cache entries; backup restore
-  validates full archive/configs before mutation, stages/commits per-file with
-  rollback and stale sidecar removal; watchlist SMTP requires STARTTLS except
-  implicit TLS on port 465 and aborts safely on failure.
+  exports are metadata-only with omitted blobs, redacted metadata keys/values and
+  free-form operator fields, shape-validated protected structural fields with
+  collision-safe key suffixes, recomputed self-consistent event chain, and
+  detailed `REDACTION_NOTICE.txt`; retention pruning preserves immutable event
+  history/findings/notes, deletes only unreferenced blobs (attachments retained),
+  scrubs checkpoint excerpts/completed-call entries and watchlist
+  snapshots/change diffs, clears dossier/report/search/map/fingerprint/verified-
+  evidence caches, and purges only owned/referenced media cache entries (legacy
+  unassociated entries fall back to cutoff eviction); backup restore validates
+  full archive/configs/staged SQLite databases, rejects sidecars, stages/commits
+  per-file with rollback and stale sidecar removal; watchlist SMTP requires
+  STARTTLS except implicit TLS on port 465 and aborts safely on failure.
 
 ## [0.1.0] - 2026-12-20
 
