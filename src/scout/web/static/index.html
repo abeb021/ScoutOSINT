@@ -67,7 +67,7 @@
         <input id="case-search" type="search" placeholder="Search" autocomplete="off" aria-label="Search sessions">
       </div>
       <div class="sidebar-section-head">
-        <span class="eyebrow">Recent</span>
+        <span class="sidebar-section-label">Recent</span>
         <span class="sidebar-count" id="case-count">0</span>
       </div>
       <div id="case-list" class="case-list"></div>
@@ -76,7 +76,7 @@
         <button class="btn btn-sidebar btn-block" id="new-case-btn"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> New chat</button>
       </div>
     </aside>
-    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="190" aria-valuemax="400" aria-valuenow="240" tabindex="0" title="Drag to resize · double-click to reset"></div>
+    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="sidebar" aria-valuemin="190" aria-valuemax="400" aria-valuenow="240" tabindex="0" title="Drag to resize; double-click to reset"></div>
     <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
     <div class="workspace">
@@ -122,22 +122,17 @@
         <section id="watchlists-view" class="watchlists-view hidden" aria-labelledby="watchlists-title">
           <header class="watchlists-header">
             <div>
-              <div class="eyebrow accent">LOCAL MONITORING</div>
               <h1 id="watchlists-title">Watchlists</h1>
-              <p class="hint">Track selectors on your own machine, run checks on demand or on an interval, and review evidence, finding and identity changes over time.</p>
             </div>
             <div class="watchlists-header-actions">
               <button class="btn btn-ghost btn-sm" id="refresh-watchlists-btn" type="button">Refresh</button>
-              <button class="btn btn-primary btn-sm" id="new-watchlist-btn" type="button">+ New watchlist</button>
+              <button class="btn btn-primary btn-sm" id="new-watchlist-btn" type="button">New watchlist</button>
             </div>
           </header>
           <div id="watchlists-status" class="watchlists-status muted small" role="status" aria-live="polite"></div>
           <div class="watchlists-layout">
             <section class="watchlist-list-pane card" aria-label="Watchlist definitions">
-              <div class="watchlist-list-head">
-                <div class="eyebrow">WATCHLISTS</div>
-                <span class="count" id="watchlist-count">0</span>
-              </div>
+              <span class="sr-only" id="watchlist-count">0</span>
               <div id="watchlist-list" class="watchlist-list" role="list" aria-live="polite">
                 <div class="empty-note" role="status">Loading watchlists…</div>
               </div>
@@ -157,7 +152,7 @@
                 id="chat-new-input"
                 rows="2"
                 title="Drag the bottom-right corner to resize"
-                placeholder="Ask anything…"
+                placeholder="Ask anything"
                 aria-label="Ask Scout anything"
               ></textarea>
               <div class="chat-new-composer-foot">
@@ -225,7 +220,7 @@
                 <button id="start-run-btn" type="button"></button>
               </div>
             </section>
-            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="72" aria-valuenow="56" tabindex="0" title="Drag to resize · double-click to reset"></div>
+            <div id="workspace-resizer" class="workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat and artifacts" aria-controls="chat-pane artifacts-pane" aria-valuemin="30" aria-valuemax="72" aria-valuenow="56" tabindex="0" title="Drag to resize; double-click to reset"></div>
 
             <section id="artifacts-pane" class="artifacts-pane hidden" aria-label="Artifacts">
               <div class="artifacts-head">
@@ -253,9 +248,7 @@
                 <section id="tab-dossier" class="tab-panel card dossier-panel" role="tabpanel" aria-labelledby="tab-btn-dossier" tabindex="0">
                   <div class="panel-head dossier-panel-head">
                     <div>
-                      <div class="eyebrow accent">SUBJECT DOSSIER</div>
                       <h2>Dossier</h2>
-                      <p class="hint">A human-readable view of the subject, public accounts, linked findings, sources and open questions — every claim points back to retained evidence.</p>
                     </div>
                     <div class="row wrap gap-sm">
                       <button class="btn btn-ghost btn-sm" id="dossier-copy-ai-btn" type="button" title="Copy AI-friendly Markdown dossier">Copy AI brief</button>
@@ -268,13 +261,11 @@
                 <section id="tab-diagram" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-diagram" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow accent">IDENTITY LINK CHART</div>
-                      <h2>Identity graph</h2>
-                      <p class="hint">Map identities (name, username, email, phone, photo, profile, organization, location) and their evidence-linked relationships. Shape encodes identity family, the outer ring encodes status, and the inspector shows linked evidence. Filter, drag, scroll to zoom, fit, and export SVG / Mermaid / JSON / Markdown.</p>
+                      <h2>Link chart</h2>
                     </div>
                     <div class="row wrap gap-sm diagram-toolbar">
-                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">+ Identity</button>
-                      <button class="btn btn-primary btn-sm" id="diagram-add-relationship-btn" type="button">+ Relationship</button>
+                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">Add identity</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-add-relationship-btn" type="button">Add relationship</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-copy-ai-btn" type="button">Copy AI brief</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-download-svg-btn" type="button">SVG</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-download-mermaid-btn" type="button">Mermaid</button>
@@ -285,13 +276,13 @@
                   <div class="identity-toolbar" id="diagram-controls" role="search" aria-label="Filter and navigate the identity graph">
                     <label class="identity-search-wrap" for="diagram-search-input">
                       <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-                      <input id="diagram-search-input" type="search" placeholder="Search identities, handles, emails, domains…" autocomplete="off">
+                      <input id="diagram-search-input" type="search" placeholder="Search identities" aria-label="Search identities" autocomplete="off">
                     </label>
                     <select id="diagram-type-filter" aria-label="Filter by identity type"></select>
                     <select id="diagram-status-filter" aria-label="Filter by identity status"></select>
                     <div class="identity-toolbar-spacer"></div>
                     <div class="identity-zoom-group" role="group" aria-label="Zoom controls">
-                      <button class="icon-btn identity-tool-btn" id="diagram-zoom-out-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+                      <button class="icon-btn identity-tool-btn" id="diagram-zoom-out-btn" type="button" title="Zoom out" aria-label="Zoom out">-</button>
                       <span id="diagram-zoom-label" class="mono small">100%</span>
                       <button class="icon-btn identity-tool-btn" id="diagram-zoom-in-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
                     </div>
@@ -309,7 +300,6 @@
                 <section id="tab-map" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-map" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">TYPED INVESTIGATION GRAPH</div>
                       <h2>Research map</h2>
                     </div>
                     <div class="row wrap gap-sm">
@@ -320,10 +310,9 @@
                         <button class="view-btn" type="button" data-map-view="questions" aria-pressed="false">Open questions</button>
                         <button class="view-btn" type="button" data-map-view="evidence" aria-pressed="false">Evidence table</button>
                       </div>
-                      <div class="muted small" id="map-stats">—</div>
+                      <div class="muted small" id="map-stats"></div>
                     </div>
                   </div>
-                  <div id="map-hint" class="map-hint muted small"></div>
                   <div id="map-board" class="map-board"></div>
                   <div class="split-grid">
                     <div>
@@ -340,15 +329,13 @@
                 <section id="tab-evidence" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-evidence" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">PROVENANCE STORE</div>
-                      <h2>Evidence drawer</h2>
+                      <h2>Evidence</h2>
                     </div>
-                    <div class="muted small">content-addressed · local blobs</div>
                   </div>
                   <div class="evidence-compare-bar" id="evidence-compare-bar">
-                    <span class="muted small" id="evidence-compare-status">Select two or more evidence items to compare side by side.</span>
+                    <span class="muted small" id="evidence-compare-status">Select two or more items to compare.</span>
                     <button class="btn btn-ghost btn-sm" id="evidence-compare-open-btn" type="button" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-compare"></use></svg> Compare selected</button>
-                    <button class="btn btn-ghost btn-sm" id="evidence-compare-clear-btn" type="button" disabled>Clear</button>
+                    <button class="btn btn-ghost btn-sm" id="evidence-compare-clear-btn" type="button" disabled>Clear selection</button>
                   </div>
                   <div class="evidence-layout">
                     <div id="evidence-list" class="evidence-list"></div>
@@ -362,10 +349,8 @@
                 <section id="tab-review" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-review" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">HUMAN-IN-THE-LOOP</div>
-                      <h2>Approvals &amp; review queue</h2>
+                      <h2>Approvals and review</h2>
                     </div>
-                    <div class="muted small">Policy-gated actions and analyst decisions</div>
                   </div>
                   <div class="bulk-review-bar" id="bulk-review-bar">
                     <span class="muted small bulk-review-status" id="bulk-review-status">Select pending approvals or findings for bulk review.</span>
@@ -399,21 +384,18 @@
                 <section id="tab-runs" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-runs" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">REPLAYABLE EXECUTION</div>
-                      <h2>Runs &amp; event replay</h2>
+                      <h2>Runs</h2>
                     </div>
-                    <div class="muted small">append-only · hash-chained events</div>
                   </div>
                   <div class="steer-row">
-                    <input id="steer-note" placeholder="Steer an active run with an analyst note…" aria-label="Steer an active run with an analyst note">
-                    <button class="btn btn-ghost btn-sm" id="steer-btn" type="button">Send steer</button>
+                    <input id="steer-note" placeholder="Add a steering note" aria-label="Steering note for the active run">
+                    <button class="btn btn-ghost btn-sm" id="steer-btn" type="button">Send steering note</button>
                   </div>
                   <div id="run-list" class="run-list"></div>
                   <div id="branch-merge-panel" class="branch-panel hidden" role="region" aria-label="Branch diff and merge"></div>
                   <div id="replay-panel" class="replay-panel hidden">
                     <div class="panel-head">
                       <div>
-                        <div class="eyebrow">STEP-BY-STEP INSPECTION</div>
                         <h3 id="replay-title">Replay</h3>
                       </div>
                       <button class="btn btn-ghost btn-sm" id="close-replay-btn">Close</button>
@@ -426,13 +408,12 @@
                 <section id="tab-report" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-report" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">SOURCE-LINKED OUTPUT</div>
                       <h2>Investigation report</h2>
                     </div>
                     <div class="row gap-sm wrap">
                       <button class="btn btn-ghost btn-sm" id="refresh-report-btn">Refresh</button>
-                      <button class="btn btn-ghost btn-sm" id="report-copy-ai-btn" type="button">Copy for AI</button>
-                      <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report event</button>
+                      <button class="btn btn-ghost btn-sm" id="report-copy-ai-btn" type="button">Copy AI brief</button>
+                      <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report</button>
                       <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
                       <button class="btn btn-ghost btn-sm" data-download-report="markdown">Markdown</button>
                       <button class="btn btn-ghost btn-sm" data-download-report="html">HTML</button>
@@ -445,12 +426,11 @@
                 <section id="tab-benchmark" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-benchmark" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">MEASURED QUALITY</div>
                       <h2>Benchmark</h2>
                     </div>
                     <div class="row gap-sm wrap">
-                      <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run hermetic benchmark</button>
-                      <button class="btn btn-ghost btn-sm" id="run-live-benchmark-btn">Run live-web suite</button>
+                      <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
+                      <button class="btn btn-ghost btn-sm" id="run-live-benchmark-btn">Run live benchmark</button>
                     </div>
                   </div>
                   <div id="benchmark-body" aria-live="polite"><div class="empty-note" role="status">Loading benchmark…</div></div>
@@ -459,10 +439,8 @@
                 <section id="tab-team" class="tab-panel card hidden" role="tabpanel" aria-labelledby="tab-btn-team" tabindex="0">
                   <div class="panel-head">
                     <div>
-                      <div class="eyebrow">LOCAL TEAM · ROLES · TOKENS</div>
-                      <h2>Team &amp; access control</h2>
+                      <h2>Team</h2>
                     </div>
-                    <div class="muted small">hashed local tokens · no hosted accounts</div>
                   </div>
                   <div id="team-body" aria-live="polite"><div class="empty-note" role="status">Loading team…</div></div>
                 </section>
@@ -475,13 +453,11 @@
   </div>
 
   <div id="delivery-menu" class="delivery-menu hidden" role="menu" aria-label="Message delivery mode">
-    <button type="button" class="delivery-menu-item" data-delivery-mode="steer" role="menuitemradio" aria-checked="true" tabindex="-1">
+    <button type="button" class="delivery-menu-item" data-delivery-mode="steer" role="menuitemradio" aria-checked="true" tabindex="-1" title="Guide the active run now">
       <span class="delivery-menu-title">Steer</span>
-      <span class="delivery-menu-hint">Guide the active run now</span>
     </button>
-    <button type="button" class="delivery-menu-item" data-delivery-mode="queue" role="menuitemradio" aria-checked="false" tabindex="-1">
+    <button type="button" class="delivery-menu-item" data-delivery-mode="queue" role="menuitemradio" aria-checked="false" tabindex="-1" title="Send after the current run">
       <span class="delivery-menu-title">Queue</span>
-      <span class="delivery-menu-hint">Send after current run</span>
     </button>
   </div>
 
@@ -489,8 +465,7 @@
     <div class="search-panel card" id="search-panel">
       <div class="search-panel-head">
         <div>
-          <div class="eyebrow accent">GLOBAL SEARCH</div>
-          <h2 id="search-title">Search cases &amp; artifacts</h2>
+          <h2 id="search-title">Search</h2>
         </div>
         <button class="btn btn-ghost btn-sm" id="search-close-btn" type="button">Close</button>
       </div>
@@ -498,7 +473,7 @@
         <label class="sr-only" for="global-search-input">Search all cases</label>
         <div class="search-input-wrap">
           <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-          <input id="global-search-input" type="search" placeholder="Search cases, nodes, evidence, events, reports…" autocomplete="off" spellcheck="false">
+          <input id="global-search-input" type="search" placeholder="Search cases, nodes, evidence, events, reports" autocomplete="off" spellcheck="false">
         </div>
         <label class="sr-only" for="global-search-scope">Search scope</label>
         <select id="global-search-scope" aria-label="Search scope">
@@ -508,7 +483,6 @@
       </div>
       <div id="global-search-status" class="muted small search-status" role="status" aria-live="polite"></div>
       <div id="global-search-results" class="search-results" role="region" aria-label="Search results"></div>
-      <div class="search-foot muted small">Press <kbd>/</kbd> to search · <kbd>Esc</kbd> to close</div>
     </div>
   </div>
 
@@ -516,7 +490,6 @@
     <div class="modal card" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
       <div class="modal-head">
         <div>
-          <div class="eyebrow accent" id="modal-eyebrow">NEW SESSION</div>
           <h2 id="modal-title">Create investigation session</h2>
         </div>
         <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button" title="Close dialog">Close</button>

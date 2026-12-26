@@ -1,10 +1,27 @@
 import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
 
+const TEAM_ROLES = ["viewer", "analyst", "admin"];
+const TEAM_ROLE_INFO = {
+  viewer: { label: "Viewer", description: "read-only" },
+  analyst: { label: "Analyst", description: "create, run, approve, decide" },
+  admin: { label: "Admin", description: "manage team, import" },
+};
+
+function teamRoleLabel(role) {
+  const info = TEAM_ROLE_INFO[role];
+  return info ? info.label : String(role || "Unknown");
+}
+
+function teamRoleOptionLabel(role) {
+  const info = TEAM_ROLE_INFO[role];
+  return info ? `${info.label}: ${info.description}` : teamRoleLabel(role);
+}
+
 async function loadMe() {
   try {
     state.actor = await api("/api/me");
     const badge = document.getElementById("actor-badge");
-    badge.textContent = `actor: ${state.actor.name} · ${state.actor.role}`;
+    badge.textContent = `actor: ${state.actor.name}, ${teamRoleLabel(state.actor.role)}`;
     renderTeam();
   } catch (_) {
     // ignore; auth errors handled elsewhere
@@ -46,10 +63,14 @@ function renderTeam() {
   const membersHtml = state.team.map((member) => {
     const isOwner = member.owner;
     const isSelf = actor && actor.id === member.id;
+    const memberTags = [];
+    if (isOwner) memberTags.push(`<span class="muted small">Owner</span>`);
+    if (isSelf) memberTags.push(`<span class="muted small">You</span>`);
+    const tagsMarkup = memberTags.length ? ` ${memberTags.join(" ")}` : "";
     const controls = canManage && !isOwner ? `
       <div class="row wrap gap-sm">
         <select data-team-role="${esc(member.id)}" aria-label="Role for ${esc(member.name)}">
-          ${["viewer", "analyst", "admin"].map((role) => `<option value="${role}" ${member.role === role ? "selected" : ""}>${role}</option>`).join("")}
+          ${TEAM_ROLES.map((role) => `<option value="${role}" ${member.role === role ? "selected" : ""}>${esc(teamRoleOptionLabel(role))}</option>`).join("")}
         </select>
         <button type="button" class="btn btn-danger btn-sm" data-team-remove="${esc(member.id)}" aria-label="Remove ${esc(member.name)}">Remove</button>
       </div>
@@ -57,16 +78,16 @@ function renderTeam() {
     return `
       <div class="item-card team-member">
         <div>
-          <div class="item-card-title">${esc(member.name)} ${isOwner ? `<span class="pill">owner</span>` : ""} ${isSelf ? `<span class="pill">you</span>` : ""}</div>
-          <div class="item-card-meta">${esc(member.id)} · ${esc(member.role)} · created ${esc(fmtTime(member.created_at))}</div>
+          <div class="item-card-title">${esc(member.name)}${tagsMarkup}</div>
+          <div class="item-card-meta">${esc(member.id)}, ${esc(teamRoleLabel(member.role))}, created ${esc(fmtTime(member.created_at))}</div>
         </div>
-        ${controls || `<span class="pill">${esc(member.role)}</span>`}
+        ${controls || `<span class="muted small">${esc(teamRoleLabel(member.role))}</span>`}
       </div>
     `;
   }).join("");
   const tokenBox = state.newMemberToken
     ? `<div class="token-box">
-        <div><strong>Token for ${esc(state.newMemberToken.memberName)}</strong> — shown once; store it safely:</div>
+        <div><strong>Token for ${esc(state.newMemberToken.memberName)}</strong>: shown once; store it safely.</div>
         <div style="margin-top:6px">${esc(state.newMemberToken.token)}</div>
         <div class="item-card-actions">
           <button type="button" class="btn btn-ghost btn-sm" id="copy-team-token-btn">Copy token</button>
@@ -85,22 +106,19 @@ function renderTeam() {
           <div class="field">
             <label for="team-new-role">Role</label>
             <select id="team-new-role">
-              <option value="viewer">viewer · read-only</option>
-              <option value="analyst" selected>analyst · create/run/decide</option>
-              <option value="admin">admin · manage team/import</option>
+              ${TEAM_ROLES.map((role) => `<option value="${role}" ${role === "analyst" ? "selected" : ""}>${esc(teamRoleOptionLabel(role))}</option>`).join("")}
             </select>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
+          <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member and token</button>
         </div>
-        <p class="hint">Tokens are generated locally and stored only as SHA-256 hashes in team.json.</p>
       </div>`
     : `<div class="empty-note">Admin role required to manage team members.</div>`;
   box.innerHTML = `
     <div class="kv-table-wrapper" style="margin-bottom:14px">
       <table class="kv-table">
-        <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "—")}</td></tr>
-        <tr><td>Role</td><td class="mono">${esc(actor ? actor.role : "—")}</td></tr>
-        <tr><td>Access model</td><td>viewer read-only · analyst create/run/approve/decide · admin manage team/import</td></tr>
+        <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "None")}</td></tr>
+        <tr><td>Role</td><td class="mono">${esc(actor ? teamRoleLabel(actor.role) : "None")}</td></tr>
+        <tr><td>Access model</td><td>${TEAM_ROLES.map((role) => esc(teamRoleOptionLabel(role))).join("; ")}</td></tr>
       </table>
     </div>
     ${tokenBox}
@@ -156,7 +174,7 @@ async function addTeamMember() {
       body: { name, role },
     });
     state.newMemberToken = { token: result.token, memberName: name };
-    toast(`Member created: ${name} (${role})`);
+    toast(`Member created: ${name} (${teamRoleLabel(role)})`);
     await loadTeam();
   } catch (error) {
     toast(error.message, true);
@@ -169,7 +187,7 @@ async function updateTeamMember(memberId, role) {
       method: "PATCH",
       body: { role },
     });
-    toast(`Role updated to ${role}`);
+    toast(`Role updated to ${teamRoleLabel(role)}`);
     await loadTeam();
   } catch (error) {
     toast(error.message, true);

@@ -43,7 +43,7 @@ Local data dir: /home/you/.local/share/scout
 Local API token file: /home/you/.local/share/scout/api_token
 ```
 
-Open <http://127.0.0.1:8765>. The local token is injected into the served page; direct API/SDK/CLI calls read it from `<data_dir>/api_token` (default data dir `~/.local/share/scout`, override with `SCOUT_DATA_DIR`).
+Open <http://127.0.0.1:8765>. The local token is injected into the served page; direct API/SDK/CLI calls read it from `<data_dir>/api_token` (default data dir `~/.local/share/scout`, override with `SCOUT_DATA_DIR`; the SDK honors `SCOUT_DATA_DIR` for its default token path too).
 
 On a fresh real server start, Scout **auto-seeds** the keyless `web` MCP server template into `<data_dir>/mcp_servers.json` and uses the deterministic `web-local` planner when no LLM is configured. You can also run `uv run scout init` explicitly to initialize a data directory.
 
@@ -316,7 +316,7 @@ Most settings can be configured in the web UI or per run; environment variables 
 | `SCOUT_AUTO_PRUNE_EXPIRED` / `SCOUT_AUTO_PRUNE_INTERVAL_SECONDS` | Opt-in periodic automatic retention pruning (`1` enables; default off; interval default 3600s). Skips cases with active runs and records `evidence_pruned` tombstones with operator `auto`. |
 | `SCOUT_WATCHLIST_INTERVAL_SECONDS` | Opt-in background watchlist scheduler interval in seconds; unset/0 disables scheduling (watchlists can still be run manually via UI/API/CLI). |
 | `SCOUT_NOTIFY_TELEGRAM_BOT_TOKEN` / `SCOUT_NOTIFY_TELEGRAM_CHAT_ID` | Opt-in Telegram notifier for watchlist changes (contentless: target name + "changed" only). |
-| `SCOUT_NOTIFY_SMTP_HOST` / `SCOUT_NOTIFY_SMTP_FROM` / `SCOUT_NOTIFY_SMTP_TO` (+ optional `SCOUT_NOTIFY_SMTP_USER`, `SCOUT_NOTIFY_SMTP_PASSWORD`, `SCOUT_NOTIFY_SMTP_PORT`) | Opt-in SMTP notifier for watchlist changes (contentless); Telegram takes precedence when both are configured. |
+| `SCOUT_NOTIFY_SMTP_HOST` / `SCOUT_NOTIFY_SMTP_FROM` / `SCOUT_NOTIFY_SMTP_TO` (+ optional `SCOUT_NOTIFY_SMTP_USER`, `SCOUT_NOTIFY_SMTP_PASSWORD`, `SCOUT_NOTIFY_SMTP_PORT`) | Opt-in SMTP notifier for watchlist changes (contentless); Telegram takes precedence when both are configured. Port `465` uses implicit TLS (`SMTP_SSL`); other ports (`25`, `587`, default `25`) require STARTTLS before login/sending, and STARTTLS failures abort without sending credentials or content. |
 
 ---
 

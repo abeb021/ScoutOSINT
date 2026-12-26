@@ -12,7 +12,7 @@ from scout.mcp_config import (
     validate_config_for_api,
 )
 from scout.mcp_config import test_server_config as check_server_config
-from scout.tools.gateway import MCPServerConfig
+from scout.tools.gateway import MCPServerConfig, SandboxMode
 
 
 def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
@@ -24,8 +24,10 @@ def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
         id="custom",
         command="${SCOUT_MCP_PYTHON:-python3}",
         args=["-m", "custom_server"],
-        env={"API_TOKEN": "${CUSTOM_TOKEN}"},
+        env={"API_TOKEN": "${CUSTOM_TOKEN:-}"},
     )
+    assert new_config.sandbox.value == "bubblewrap"
+    assert new_config.allow_network is False
     store.upsert(new_config)
     loaded = store.load()
     assert {config.id for config in loaded} == {"fixture", "custom"}
@@ -33,7 +35,7 @@ def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
     assert store.path.stat().st_mode & 0o777 == 0o600
 
     masked = mask_server_config(new_config)
-    assert masked["env"]["API_TOKEN"] == "${CUSTOM_TOKEN}"
+    assert masked["env"]["API_TOKEN"] == "${CUSTOM_TOKEN:-}"
 
     literal = MCPServerConfig(
         id="literal",
@@ -44,6 +46,31 @@ def test_mcp_config_store_upsert_delete_and_mask(tmp_path: Path) -> None:
     assert masked_literal["env"]["API_TOKEN"] == "***"
     with pytest.raises(ValueError, match="environment reference"):
         validate_config_for_api(literal)
+
+    unresolved = MCPServerConfig(
+        id="unresolved",
+        command="python3",
+        env={"API_TOKEN": "${SCOUT_UNSET_TOKEN_FOR_TEST}"},
+    )
+    with pytest.raises(ValueError, match="unresolved environment reference"):
+        validate_config_for_api(unresolved)
+
+    secret_arg = MCPServerConfig(
+        id="secret-arg",
+        command="python3",
+        args=["--token=sk-live-1234567890abcdef"],
+    )
+    with pytest.raises(ValueError, match="literal secret"):
+        validate_config_for_api(secret_arg)
+    masked_secret = mask_server_config(secret_arg)
+    assert masked_secret["args"] == ["***"]
+
+    dup = [
+        MCPServerConfig(id="same", command="python3", args=["-m", "x"]),
+        MCPServerConfig(id="same", command="python3", args=["-m", "y"]),
+    ]
+    with pytest.raises(ValueError, match="duplicate MCP server id"):
+        store.save(dup)
 
     store.delete("custom")
     assert [config.id for config in store.load()] == ["fixture"]
@@ -69,6 +96,7 @@ def test_mcp_templates_and_server_test() -> None:
         id="fixture",
         command=sys.executable,
         args=["-m", "scout.mcp_fixture.server"],
+        sandbox=SandboxMode.DIRECT,
     )
     result = check_server_config(fixture)
     assert result["ok"] is True

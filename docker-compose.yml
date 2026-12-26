@@ -14,3 +14,18 @@ services:
       # SCOUT_LLM_API_KEY: ${SCOUT_LLM_API_KEY}
       # SCOUT_RETENTION_POLICY: local-case
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

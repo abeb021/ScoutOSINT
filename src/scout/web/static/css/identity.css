@@ -105,10 +105,9 @@
 }
 .identity-legend-title {
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9px;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .identity-legend-item {
   display: inline-flex;
@@ -301,10 +300,9 @@
 .identity-fact:last-child { border-bottom: 0; }
 .identity-fact .lbl {
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9px;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
   padding-top: 2px;
 }
 .identity-fact .val { color: var(--text); min-width: 0; }
@@ -315,10 +313,9 @@
   gap: 6px;
   margin-bottom: 6px;
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9.5px;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .identity-section-title .count {
   padding: 1px 5px;
@@ -382,10 +379,9 @@
 .identity-endpoint-btn .lbl {
   display: block;
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 8.5px;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .identity-endpoint-btn .val {
   display: block;
@@ -412,16 +408,15 @@
 }
 .identity-overview-value {
   color: var(--text);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 15px;
   font-weight: 650;
 }
 .identity-overview-stats .lbl {
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9px;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .identity-mini-list { display: flex; flex-direction: column; gap: 5px; }
 .identity-mini-item {
@@ -531,10 +526,9 @@
 .entity-node-field .lbl {
   margin-right: 3px;
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 8.5px;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .entity-node-badges { margin-top: 1px; }
 .graph-svg .g-node-entity { cursor: pointer; }
@@ -560,10 +554,9 @@
   pointer-events: none;
 }
 .graph-svg .g-entity-kind {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 8.5px;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
   pointer-events: none;
 }
 .graph-svg .g-entity-photo { pointer-events: none; }
@@ -593,10 +586,9 @@
 .entity-identity-field:last-child { border-bottom: 0; }
 .entity-identity-field .lbl {
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9px;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
   padding-top: 2px;
 }
 .entity-identity-field .val { color: var(--text); min-width: 0; }
@@ -672,14 +664,7 @@
 .lc-status-excluded .lc-card { fill: var(--diagram-card-excluded, #141518); }
 
 .lc-pulse-ring {
-  pointer-events: none;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: lcNodePulse 0.72s cubic-bezier(0.2, 0, 0, 1) forwards;
-}
-@keyframes lcNodePulse {
-  0% { opacity: 0.95; transform: scale(0.94); }
-  100% { opacity: 0; transform: scale(1.14); }
+  display: none;
 }
 
 .lc-focus-overlay { pointer-events: none; }
@@ -715,10 +700,12 @@
 .link-chart-svg .lc-node.is-filter-hidden { pointer-events: none; }
 .link-chart-svg .lc-edge.is-filter-hidden { pointer-events: none; }
 
-.identity-inspector-eyebrow {
+.identity-inspector-family {
   display: flex;
   align-items: center;
   gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
 }
 .identity-inspector-hero {
   margin: 8px 0 10px;
@@ -740,6 +727,3 @@
 .identity-evidence-link { overflow-wrap: anywhere; }
 .identity-evidence-meta { overflow-wrap: anywhere; }
 .entity-node-badge { display: inline-flex; align-items: center; gap: 4px; }
-@media (prefers-reduced-motion: reduce) {
-  .lc-pulse-ring { animation: none !important; opacity: 0.45; }
-}

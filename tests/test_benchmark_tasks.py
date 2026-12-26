@@ -11,7 +11,7 @@ from scout.benchmarks.live import run_live_benchmark
 from scout.benchmarks.runner import run_benchmark
 from scout.cli import build_parser
 from scout.providers.demo import DemoProvider
-from scout.tools.gateway import MCPServerConfig
+from scout.tools.gateway import MCPServerConfig, SandboxMode
 
 
 def _write_task_file(path: Path, payload: dict[str, Any]) -> Path:
@@ -201,6 +201,7 @@ def test_live_benchmark_accepts_external_task_file(tmp_path: Path) -> None:
                 id="fixture",
                 command=sys.executable,
                 args=["-m", "scout.mcp_fixture.server"],
+                sandbox=SandboxMode.DIRECT,
             )
         ],
         tasks_file=tasks_path,

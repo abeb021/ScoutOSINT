@@ -150,7 +150,7 @@
 }
 .brand-mark::after { content: "S"; font-size: 11px; color: var(--accent); }
 .brand-name { font-size: 14px; font-weight: 650; letter-spacing: 0; text-transform: none; color: var(--sidebar-text); }
-.sidebar .eyebrow { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 500; color: var(--sidebar-muted); }
+.sidebar-section-label { font-size: 11px; font-weight: 500; color: var(--sidebar-muted); }
 .sidebar-section-head { padding: 2px 8px 2px; }
 .case-search-wrap input {
   background: transparent;
@@ -191,11 +191,6 @@
   font-weight: 500;
 }
 #new-case-btn:hover { background: var(--surface-2); color: var(--sidebar-text); }
-.btn-sidebar.is-active {
-  background: var(--surface-2);
-  border-color: transparent;
-  box-shadow: inset 2px 0 0 var(--accent);
-}
 #new-case-btn .icon { width: 16px; height: 16px; }
 
 .app-shell.sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
@@ -389,7 +384,7 @@
   flex-shrink: 0;
   background: var(--faint);
 }
-.activity-tool.status-running .activity-dot { background: var(--blue); animation: scout-pulse 1.2s infinite; }
+.activity-tool.status-running .activity-dot { background: var(--blue); }
 .activity-tool.status-ok .activity-dot { background: var(--green); }
 .activity-tool.status-error .activity-dot,
 .activity-tool.status-denied .activity-dot,
@@ -404,9 +399,8 @@
 .activity-tool.status-denied .activity-result { color: var(--red); }
 .activity-duration { color: var(--faint); font-family: var(--mono); font-size: 10.5px; }
 .activity-kind {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--faint);
   flex-shrink: 0;
@@ -469,10 +463,9 @@
   border: 1px solid var(--border);
   border-radius: 5px;
   color: var(--muted);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 9.5px;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
   vertical-align: middle;
 }
 .chat-bubble.queued-bubble {
@@ -520,13 +513,9 @@
 }
 .delivery-menu-item:hover,
 .delivery-menu-item:focus-visible { background: var(--surface-2); outline: none; }
-.delivery-menu-item.is-active { background: var(--surface-2); }
-.delivery-menu-item.is-active .delivery-menu-title::after {
-  content: " ✓";
-  color: var(--accent);
-}
+.delivery-menu-item.is-active { background: var(--surface-3); }
+.delivery-menu-item.is-active .delivery-menu-title { color: var(--accent); }
 .delivery-menu-title { font-size: 12px; font-weight: 600; }
-.delivery-menu-hint { font-size: 10.5px; color: var(--muted); }
 .chat-composer-hint,
 .chat-empty-thread { display: none !important; }
 .chat-msg-meta {
@@ -548,11 +537,7 @@
   height: 4px;
   border-radius: 50%;
   background: currentColor;
-  animation: scout-pulse 1.2s infinite ease-in-out;
 }
-.working-dots i:nth-child(2) { animation-delay: 0.15s; }
-.working-dots i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes scout-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 
 .chat-approval-wrap { margin: 0; max-width: min(80%, 640px); align-self: flex-start; }
 .chat-approval {
@@ -590,7 +575,6 @@
 
 /* Compact cards/lists inside hidden outputs. */
 .artifacts-body .panel-head .hint,
-.artifacts-body .panel-head .eyebrow,
 .artifacts-body .panel-head .muted.small { display: none; }
 .artifacts-body .panel-head h2 { margin-top: 0; }
 
@@ -730,7 +714,7 @@
   background: var(--surface-2);
 }
 .provider-current-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.provider-current-main .eyebrow { font-size: 10px; letter-spacing: 0.07em; color: var(--faint); }
+
 .provider-current-value { font-size: 13.5px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
 .provider-current-status { flex-shrink: 0; }
 .provider-block { display: flex; flex-direction: column; gap: 8px; }
@@ -757,7 +741,7 @@
 .provider-advanced > summary { padding: 4px 0; font-size: 11.5px; color: var(--muted); cursor: pointer; list-style: none; }
 .provider-advanced > summary::-webkit-details-marker { display: none; }
 .provider-advanced > summary::before { content: "+ "; font-family: var(--mono); color: var(--faint); }
-.provider-advanced[open] > summary::before { content: "− "; }
+.provider-advanced[open] > summary::before { content: "- "; }
 .provider-simple-list { display: flex; flex-direction: column; gap: 6px; }
 .provider-row {
   display: flex;
