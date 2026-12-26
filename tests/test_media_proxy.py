@@ -306,9 +306,7 @@ def test_media_proxy_slow_fetch_does_not_block_cache_hit_or_unrelated_url(
         cached_url = "https://cdn.example.org/cached.png"
         assert proxy.fetch(cached_url).from_cache is False
 
-        slow_thread, slow_outcome = _spawn(
-            lambda: proxy.fetch("https://cdn.example.org/slow.png")
-        )
+        slow_thread, slow_outcome = _spawn(lambda: proxy.fetch("https://cdn.example.org/slow.png"))
         try:
             assert slow_started.wait(2.0), "slow fetch never started"
 

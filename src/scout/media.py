@@ -633,10 +633,7 @@ class MediaProxy:
                 except OSError:
                     self._drop_entry_locked(key, unlink_object=True)
                     return None
-                if (
-                    stat.st_mtime_ns != entry.meta_mtime_ns
-                    or stat.st_size != entry.meta_size
-                ):
+                if stat.st_mtime_ns != entry.meta_mtime_ns or stat.st_size != entry.meta_size:
                     entry = self._reload_entry_locked(key, meta_path)
             elif meta_path.exists():
                 entry = self._reload_entry_locked(key, meta_path)
@@ -686,11 +683,7 @@ class MediaProxy:
         now = datetime.now(UTC).isoformat()
         with self._lock:
             current = self._lru.get(key)
-            if (
-                current is not None
-                and current.meta_path == meta_path
-                and current.digest == digest
-            ):
+            if current is not None and current.meta_path == meta_path and current.digest == digest:
                 current.last_accessed = now
                 current.raw["last_accessed"] = now
                 current.dirty = True
