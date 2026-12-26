@@ -10,7 +10,9 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from scout.api.app import create_app
 from scout.domain.base import Actor
 from scout.domain.events import EventType
 from scout.domain.evidence import EvidenceRecord
@@ -445,6 +447,37 @@ def test_redacted_export_applies_metadata_redaction_and_round_trips(
         assert "[REDACTED:email]" in imported_attachment.filename
     finally:
         service.close()
+
+
+def _seed_media_evidence(
+    service: ScoutService,
+    case_id: str,
+    *,
+    label: str,
+    expires_at: datetime,
+) -> EvidenceRecord:
+    store = service.manager.get_store(case_id)
+    digest, size, ref = store.blobs.put(f"raw media evidence {label}".encode())
+    record = EvidenceRecord(
+        id=f"evi_{label}_{uuid4().hex}",
+        case_id=case_id,
+        source_url=f"https://source.example.test/{label}",
+        retrieved_at=datetime.now(UTC) - timedelta(hours=2),
+        content_type="text/plain",
+        sha256=digest,
+        size_bytes=size,
+        blob_ref=ref,
+        tool_call_id=f"call_{label}",
+        tool_inputs={"query": label},
+        parser_version="test@0.1.0",
+        expires_at=expires_at,
+    )
+    store.append_event(
+        EventType.EVIDENCE_STORED,
+        Actor.SYSTEM,
+        {"record": record.model_dump(mode="json")},
+    )
+    return record
 
 
 def test_prune_scrubs_checkpoints_and_media_cache_without_mutating_events(
@@ -1034,3 +1067,237 @@ def test_redacted_export_redacts_keys_and_operator_fields_and_round_trips(
             target.close()
     finally:
         service.close()
+
+
+def test_prune_preserves_active_entity_media_and_purges_expired_case_media(
+    tmp_path: Path,
+) -> None:
+    expired_png = b"\x89PNG\r\n\x1a\n" + b"\x11" * 48
+    active_png = b"\x89PNG\r\n\x1a\n" + b"\x22" * 48
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = expired_png if "expired" in str(request.url) else active_png
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    data_dir = tmp_path / "prune-owner-media"
+    proxy = MediaProxy(
+        data_dir,
+        client=http_client,
+        resolver=lambda host, port: ["93.184.216.34"],
+    )
+    service = ScoutService(
+        data_dir=data_dir,
+        provider=DemoProvider(),
+        token="test-token",
+        media_proxy=proxy,
+    )
+    client = TestClient(create_app(service))
+    try:
+        expired_case = service.create_case(
+            title="Expired owned media",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+            retention_ttl_days=1,
+        )
+        active_case = service.create_case(
+            title="Active entity media",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+            retention_ttl_days=30,
+        )
+        expired_evidence = _seed_media_evidence(
+            service,
+            expired_case.id,
+            label="expired",
+            expires_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        active_evidence = _seed_media_evidence(
+            service,
+            active_case.id,
+            label="active",
+            expires_at=datetime.now(UTC) + timedelta(days=30),
+        )
+
+        expired_entity_url = "https://cdn.example.org/expired-entity.png"
+        expired_owned_url = "https://cdn.example.org/expired-owned.png"
+        expired_case_only_url = "https://cdn.example.org/expired-case-only.png"
+        active_photo_url = "https://cdn.example.org/active-photo.png"
+        active_profile_url = "https://cdn.example.org/active-profile.png"
+        active_avatar_url = "https://cdn.example.org/active-avatar.png"
+        active_identifier_url = "https://cdn.example.org/active-identifier.png"
+        active_owned_url = "https://cdn.example.org/active-owned.png"
+
+        service.add_entity(
+            expired_case.id,
+            name="Expired Entity",
+            entity_type="profile",
+            photo_url=expired_entity_url,
+        )
+        service.add_entity(
+            active_case.id,
+            name="Active Entity",
+            entity_type="profile",
+            photo_url=active_photo_url,
+            profile_url=active_profile_url,
+            identifiers=[active_identifier_url],
+            attributes={"avatar_url": active_avatar_url, "nested": {"photo": active_avatar_url}},
+        )
+
+        assert service.fetch_media(expired_evidence.source_url).content == expired_png
+        assert service.fetch_media(expired_entity_url).content == expired_png
+        for api_url, params in (
+            (
+                expired_owned_url,
+                {"case_id": expired_case.id, "evidence_id": expired_evidence.id},
+            ),
+            (expired_case_only_url, {"case_id": expired_case.id}),
+            (active_owned_url, {"case_id": active_case.id}),
+        ):
+            response = client.get(
+                "/api/media",
+                params={"url": api_url, **params},
+                headers={"X-Scout-Token": "test-token"},
+            )
+            assert response.status_code == 200, response.text
+
+        for unassociated_active_url in (
+            active_photo_url,
+            active_profile_url,
+            active_avatar_url,
+            active_identifier_url,
+            active_evidence.source_url,
+        ):
+            assert service.fetch_media(unassociated_active_url).content == active_png
+
+        prune_now = datetime.now(UTC) + timedelta(minutes=1)
+        result = service.prune_expired(now=prune_now, dry_run=False, operator="tester")
+        assert result["pruned"] == 1
+
+        cache_dir = data_dir / "media_cache"
+        meta_keys = {
+            path.name.removesuffix(".json") for path in (cache_dir / "meta").glob("*.json")
+        }
+
+        def has_meta(url: str) -> bool:
+            return proxy._meta_key(url) in meta_keys
+
+        for pruned_url in (
+            expired_evidence.source_url,
+            expired_entity_url,
+            expired_owned_url,
+            expired_case_only_url,
+        ):
+            assert not has_meta(pruned_url), pruned_url
+        for kept_url in (
+            active_photo_url,
+            active_profile_url,
+            active_avatar_url,
+            active_identifier_url,
+            active_evidence.source_url,
+            active_owned_url,
+        ):
+            assert has_meta(kept_url), kept_url
+        object_names = {path.name for path in (cache_dir / "objects").iterdir()}
+        assert hashlib.sha256(expired_png).hexdigest() not in object_names
+        assert hashlib.sha256(active_png).hexdigest() in object_names
+        assert service.manager.get_store(expired_case.id).list_evidence() == []
+        assert [
+            record.id for record in service.manager.get_store(active_case.id).list_evidence()
+        ] == [active_evidence.id]
+    finally:
+        client.close()
+        service.close()
+        http_client.close()
+
+
+def test_prune_purges_evidence_owned_media_while_active_case_media_survives(
+    tmp_path: Path,
+) -> None:
+    expired_png = b"\x89PNG\r\n\x1a\n" + b"\x33" * 48
+    active_png = b"\x89PNG\r\n\x1a\n" + b"\x44" * 48
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = expired_png if "expired" in str(request.url) else active_png
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    data_dir = tmp_path / "prune-evidence-owner-media"
+    proxy = MediaProxy(
+        data_dir,
+        client=http_client,
+        resolver=lambda host, port: ["93.184.216.34"],
+    )
+    service = ScoutService(
+        data_dir=data_dir,
+        provider=DemoProvider(),
+        token="test-token",
+        media_proxy=proxy,
+    )
+    client = TestClient(create_app(service))
+    try:
+        case = service.create_case(
+            title="Partial evidence media ownership",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        expired_evidence = _seed_media_evidence(
+            service,
+            case.id,
+            label="expired",
+            expires_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        active_evidence = _seed_media_evidence(
+            service,
+            case.id,
+            label="active",
+            expires_at=datetime.now(UTC) + timedelta(days=30),
+        )
+        entity_photo_url = "https://cdn.example.org/active-entity.png"
+        owned_expired_url = "https://cdn.example.org/expired-evidence-owned.png"
+        owned_active_url = "https://cdn.example.org/active-evidence-owned.png"
+        service.add_entity(
+            case.id,
+            name="Active Entity",
+            entity_type="profile",
+            photo_url=entity_photo_url,
+        )
+        for api_url, evidence_id in (
+            (owned_expired_url, expired_evidence.id),
+            (owned_active_url, active_evidence.id),
+        ):
+            response = client.get(
+                "/api/media",
+                params={"url": api_url, "case_id": case.id, "evidence_id": evidence_id},
+                headers={"X-Scout-Token": "test-token"},
+            )
+            assert response.status_code == 200, response.text
+        assert service.fetch_media(entity_photo_url).content == active_png
+
+        prune_now = datetime.now(UTC) + timedelta(minutes=1)
+        result = service.prune_expired(now=prune_now, dry_run=False, operator="tester")
+        assert result["pruned"] == 1
+        assert [record.id for record in service.manager.get_store(case.id).list_evidence()] == [
+            active_evidence.id
+        ]
+
+        cache_dir = data_dir / "media_cache"
+        meta_keys = {
+            path.name.removesuffix(".json") for path in (cache_dir / "meta").glob("*.json")
+        }
+        assert proxy._meta_key(owned_expired_url) not in meta_keys
+        assert proxy._meta_key(owned_active_url) in meta_keys
+        assert proxy._meta_key(entity_photo_url) in meta_keys
+        object_names = {path.name for path in (cache_dir / "objects").iterdir()}
+        assert hashlib.sha256(expired_png).hexdigest() not in object_names
+        assert hashlib.sha256(active_png).hexdigest() in object_names
+    finally:
+        client.close()
+        service.close()
+        http_client.close()

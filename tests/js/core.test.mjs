@@ -16,6 +16,9 @@ import {
   state,
   isRenderUnchanged,
   resetRenderCache,
+  mediaProxyUrl,
+  loadProxiedMediaUrl,
+  PROXIED_MEDIA_CACHE,
 } from "../../src/scout/web/static/js/core.js";
 
 test("esc escapes markup and attribute characters", () => {
@@ -178,5 +181,79 @@ test("isRenderUnchanged caches by case and signature", () => {
   } finally {
     state.activeCaseId = previousCase;
     resetRenderCache();
+  }
+});
+
+test("mediaProxyUrl includes encoded active case context and rejects unsafe URLs", () => {
+  const previousCase = state.activeCaseId;
+  try {
+    state.activeCaseId = null;
+    assert.equal(
+      mediaProxyUrl("https://cdn.example.org/a.png"),
+      "/api/media?url=https%3A%2F%2Fcdn.example.org%2Fa.png",
+    );
+    assert.equal(mediaProxyUrl("javascript:alert(1)"), "");
+    state.activeCaseId = "case_1";
+    assert.equal(
+      mediaProxyUrl("https://cdn.example.org/a.png"),
+      "/api/media?url=https%3A%2F%2Fcdn.example.org%2Fa.png&case_id=case_1",
+    );
+    const injected = mediaProxyUrl("https://cdn.example.org/a.png", "case&x=1");
+    assert.match(injected, /&case_id=case%26x%3D1$/);
+    assert.ok(!injected.includes("token"));
+  } finally {
+    state.activeCaseId = previousCase;
+  }
+});
+
+test("loadProxiedMediaUrl scopes cache and request by active case", async () => {
+  const previousCase = state.activeCaseId;
+  const previousFetch = globalThis.fetch;
+  const previousCreate = URL.createObjectURL;
+  const previousRevoke = URL.revokeObjectURL;
+  const previousEntries = [...PROXIED_MEDIA_CACHE.entries()];
+  PROXIED_MEDIA_CACHE.clear();
+  const calls = [];
+  let sequence = 0;
+  URL.createObjectURL = () => `blob:media-${++sequence}`;
+  URL.revokeObjectURL = () => {};
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    return {
+      ok: true,
+      status: 200,
+      async blob() {
+        return { type: "image/png" };
+      },
+    };
+  };
+  try {
+    const href = "https://cdn.example.org/shared.png";
+    state.activeCaseId = "case_a";
+    assert.equal(await loadProxiedMediaUrl(href), "blob:media-1");
+    assert.equal(await loadProxiedMediaUrl(href), "blob:media-1");
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\?url=.*&case_id=case_a$/);
+    assert.equal(calls[0].options.headers["X-Scout-Token"], "");
+    assert.ok(!calls[0].url.includes("token"));
+
+    state.activeCaseId = "case_b";
+    assert.equal(await loadProxiedMediaUrl(href), "blob:media-2");
+    assert.equal(calls.length, 2);
+    assert.match(calls[1].url, /\?url=.*&case_id=case_b$/);
+
+    state.activeCaseId = null;
+    assert.equal(await loadProxiedMediaUrl(href), "blob:media-3");
+    assert.equal(calls.length, 3);
+    assert.ok(!calls[2].url.includes("case_id="));
+  } finally {
+    globalThis.fetch = previousFetch;
+    state.activeCaseId = previousCase;
+    if (previousCreate === undefined) delete URL.createObjectURL;
+    else URL.createObjectURL = previousCreate;
+    if (previousRevoke === undefined) delete URL.revokeObjectURL;
+    else URL.revokeObjectURL = previousRevoke;
+    PROXIED_MEDIA_CACHE.clear();
+    previousEntries.forEach(([key, value]) => PROXIED_MEDIA_CACHE.set(key, value));
   }
 });

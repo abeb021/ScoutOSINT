@@ -477,8 +477,17 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         return current_service(request).classify_target(value, override=override)
 
     @app.get("/api/media", dependencies=[Depends(require_token)])
-    def get_media(request: Request, url: str) -> Response:
-        result = current_service(request).fetch_media(url)
+    def get_media(
+        request: Request,
+        url: str,
+        case_id: str | None = None,
+        evidence_id: str | None = None,
+    ) -> Response:
+        result = current_service(request).fetch_media(
+            url,
+            case_id=case_id,
+            evidence_id=evidence_id,
+        )
         return Response(
             content=result.content,
             media_type=result.content_type,
