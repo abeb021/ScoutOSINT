@@ -341,6 +341,7 @@ def test_restore_validation_failure_does_not_create_missing_target(tmp_path: Pat
     with pytest.raises(ValueError, match=r"mcp_servers\.json"):
         restore_backup(archive, target)
     assert not target.exists()
+    assert not list(tmp_path.glob(".scout-lock-pre-*"))
 
 
 def test_restore_accepts_valid_settings_benchmark_and_config_formats(tmp_path: Path) -> None:

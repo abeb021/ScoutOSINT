@@ -314,6 +314,9 @@ class ScoutService:
         self.data_lock.acquire()
         try:
             ensure_private_dir(self.data_dir)
+            # Anchor the lock inside the created data directory while the
+            # pre-creation ancestor lock is still held (no ownership gap).
+            self.data_lock.handoff()
             self.provider_store = ProviderConfigStore(self.data_dir)
             self.manager = StoreManager(self.data_dir, data_lock=self.data_lock)
             self.media_proxy = media_proxy or MediaProxy(self.data_dir)

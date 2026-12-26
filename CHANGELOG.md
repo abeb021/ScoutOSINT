@@ -120,6 +120,19 @@ include breaking changes).
 
 ### Changed
 
+- **Final audit integrations:** streamed/spooled request bodies (1 MB spill
+  threshold with replay reuse and hard size caps) plus streamed/file-backed case
+  imports, exports, backups, and raw evidence/attachment blob responses without
+  buffering full payloads; bounded LRU/count/character/TTL caches across stores,
+  map projections, evidence fingerprints/verified text, search corpora/queries,
+  dossiers/reports, embedding/media, and diagnostics; centralized
+  `scout.__version__` version sources for API/health, MCP servers/gateway, and
+  engine parser fallback; shared per-case loop-agnostic SSE `CaseEventHub`
+  (single store subscription, per-loop waiters, threadpool-offloaded callbacks,
+  bounded shared terminal-run cache); role-aware UI with compact
+  `include_checkpoint=false` runs and hidden-slice gating; and explicit container
+  remote-UI opt-in (`SCOUT_ALLOW_REMOTE_UI=1`/`--allow-remote-ui`) with
+  loopback-only Compose publishing.
 - **UI smoothness, mobile, and frontend foundation:** keyed chat-message
   reconciliation and per-panel render-signature caching reduce polling/SSE DOM
   churn; requestAnimationFrame-throttled drag/scroll/timeline updates; passive
@@ -183,9 +196,11 @@ include breaking changes).
   writes; resilient watchlist/team/provider config writes and corrupt-store
   handling; SDK `SCOUT_DATA_DIR` default token path and explicit token-path
   precedence.
-- **Restore, lock, MCP reload, and readiness hardening:** stable hashed per-user
-  lock file independent of data-directory existence (no data-tree lock/sidecar;
-  blocks first-time restore/startup races); live backups use
+- **Restore, lock, MCP reload, and readiness hardening:** data-directory-anchored
+  lock file `<data_dir>/.scout-lock` (`0600`, no-follow directory descriptor)
+  with gap-free ancestor pre-creation handoff (independent of `TMPDIR`/systemd
+  `PrivateTmp`/bind mounts/path aliases; blocks first-time restore/startup races
+  without creating absent targets on validation failure); live backups use
   SQLite backup-API snapshots and exclude sidecars while restore rejects sidecar
   entries; `scout verify` runs read-only under the lock without migrations and
   closes stores; legacy raw-key migration requires the lock and invalidates

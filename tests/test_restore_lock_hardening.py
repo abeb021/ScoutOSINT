@@ -220,11 +220,12 @@ def test_data_lock_path_is_stable_and_blocks_restore_to_nonexistent(
     target = tmp_path / "not-created-yet"
     first = DataDirLock(target)
     before = first.lock_path
+    assert before == target / ".scout-lock"
     assert not target.exists()
-    assert before.parent != target
     first.acquire()
     try:
         assert DataDirLock(target).lock_path == before
+        assert not target.exists()
         target.mkdir()
         assert DataDirLock(target).lock_path == before
         with pytest.raises(DataDirectoryLockedError):
@@ -237,10 +238,14 @@ def test_data_lock_path_is_stable_and_blocks_restore_to_nonexistent(
         with pytest.raises(DataDirectoryLockedError):
             with data_dir_lock(target):
                 pass
+        first.handoff()
+        assert first.anchored_in_data_dir is True
+        assert before.exists()
+        assert not list(tmp_path.glob(".scout-lock-pre-*"))
     finally:
         first.release()
 
-    # After release a service can start; the same lock path remains in use.
+    # After release a service can start; the same in-dir lock path remains in use.
     service = ScoutService(
         data_dir=target,
         provider=DemoProvider(),
@@ -249,8 +254,167 @@ def test_data_lock_path_is_stable_and_blocks_restore_to_nonexistent(
     )
     try:
         assert service.data_lock.lock_path == before
+        assert service.data_lock.anchored_in_data_dir is True
     finally:
         service.close()
+
+
+def test_data_lock_anchored_to_data_dir_across_tempdir_and_path_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import tempfile
+
+    import scout.security.data_lock as data_lock_module
+
+    data_dir = tmp_path / "real-data"
+    data_dir.mkdir()
+    alias = tmp_path / "alias-data"
+    alias.symlink_to(data_dir, target_is_directory=True)
+    relative_alias = data_dir.parent / "relative-parent"
+    relative_alias.mkdir()
+    relative_link = relative_alias / "linked-data"
+    relative_link.symlink_to(data_dir, target_is_directory=True)
+    temp_a = tmp_path / "tmp-a"
+    temp_b = tmp_path / "tmp-b"
+    temp_a.mkdir()
+    temp_b.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_a))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_a))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_a))
+
+    holder = DataDirLock(data_dir)
+    holder.acquire()
+    try:
+        assert holder.lock_path == data_dir / ".scout-lock"
+        assert holder.anchored_in_data_dir is True
+        lock_file = data_dir / ".scout-lock"
+        assert lock_file.is_file()
+        assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+        assert not list(temp_a.glob("*scout-lock*"))
+        assert not list(data_dir.parent.glob(".scout-lock-pre-*"))
+
+        # Changing TMPDIR / tempdir must not move or bypass the lock.
+        monkeypatch.setenv("TMPDIR", str(temp_b))
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_b))
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_b))
+        monkeypatch.chdir(relative_alias)
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(alias).acquire()
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(Path("linked-data")).acquire()
+        # Drop the in-process registry entry to prove the OS flock itself is
+        # shared by symlink/relative aliases on the same directory inode.
+        data_lock_module._ACTIVE_LOCKS.pop(data_dir, None)
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(alias).acquire()
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(relative_link).acquire()
+        assert not list(temp_b.glob("*scout-lock*"))
+    finally:
+        holder.release()
+
+
+def test_precreation_lock_hands_off_in_dir_without_gap(tmp_path: Path) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    target = tmp_path / "fresh-data"
+    first = DataDirLock(target)
+    first.acquire()
+    try:
+        prelocks = list(tmp_path.glob(".scout-lock-pre-*"))
+        assert len(prelocks) == 1
+        assert first.lock_path == target / ".scout-lock"
+        assert first.anchored_in_data_dir is False
+        assert not target.exists()
+
+        # Target created without a handoff (simulating an external creator):
+        # the ancestor pre-creation lock still blocks a new existing-dir owner.
+        target.mkdir()
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(target).acquire()
+
+        first.handoff()
+        assert first.anchored_in_data_dir is True
+        assert (target / ".scout-lock").is_file()
+        assert not list(tmp_path.glob(".scout-lock-pre-*"))
+
+        # After handoff the in-directory flock blocks new owners with no gap.
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(target).acquire()
+    finally:
+        first.release()
+    assert not first.held
+    assert not first.anchored_in_data_dir
+
+    reopened = DataDirLock(target)
+    reopened.acquire()
+    try:
+        assert reopened.anchored_in_data_dir is True
+    finally:
+        reopened.release()
+
+
+def test_precreation_lock_cleans_up_when_target_never_created(tmp_path: Path) -> None:
+    target = tmp_path / "never-created"
+    lock = DataDirLock(target)
+    lock.acquire()
+    assert not target.exists()
+    assert list(tmp_path.glob(".scout-lock-pre-*"))
+    lock.release()
+    assert not target.exists()
+    assert not list(tmp_path.glob(".scout-lock-pre-*"))
+
+
+def test_data_lock_rejects_unsafe_lock_file_and_tightens_permissions(
+    tmp_path: Path,
+) -> None:
+    import stat
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("not-a-lock", encoding="utf-8")
+    lock_path = data_dir / ".scout-lock"
+    lock_path.symlink_to(outside)
+    with pytest.raises(DataDirectoryLockedError):
+        DataDirLock(data_dir).acquire()
+    assert outside.read_text(encoding="utf-8") == "not-a-lock"
+
+    lock_path.unlink()
+    lock_path.write_text("", encoding="utf-8")
+    lock_path.chmod(0o644)
+    lock = DataDirLock(data_dir)
+    lock.acquire()
+    try:
+        assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+    finally:
+        lock.release()
+
+
+def test_data_lock_reentrant_maintenance_reuses_held_lock_via_alias(tmp_path: Path) -> None:
+    data_dir = tmp_path / "maintenance-data"
+    data_dir.mkdir()
+    alias = tmp_path / "maintenance-alias"
+    alias.symlink_to(data_dir, target_is_directory=True)
+    lock = DataDirLock(data_dir)
+    lock.acquire()
+    lock.acquire()
+    try:
+        with lock.maintenance():
+            with data_dir_lock(alias) as first_reused:
+                assert first_reused is lock
+                with data_dir_lock(data_dir) as second_reused:
+                    assert second_reused is lock
+        with pytest.raises(DataDirectoryLockedError):
+            with data_dir_lock(alias):
+                pass
+    finally:
+        lock.release()
+        lock.release()
+    assert not lock.held
 
 
 def test_simultaneous_first_time_startups_have_single_owner(tmp_path: Path) -> None:

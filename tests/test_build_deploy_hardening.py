@@ -86,7 +86,7 @@ def test_compose_runs_hardened() -> None:
     assert re.search(r"^\s*restart:\s*unless-stopped$", compose, flags=re.MULTILINE)
     assert re.search(r"^\s*read_only:\s*true$", compose, flags=re.MULTILINE)
     assert re.search(
-        r"^\s*tmpfs:\s*\n\s*-\s*/tmp:[^\n]*noexec[^\n]*nosuid[^\n]*nodev",
+        r"^\s*tmpfs:\s*\n\s*-\s*/tmp:size=512m,[^\n]*noexec[^\n]*nosuid[^\n]*nodev",
         compose,
         flags=re.MULTILINE,
     )
