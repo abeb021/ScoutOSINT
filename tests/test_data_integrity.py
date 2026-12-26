@@ -2,23 +2,27 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scout.domain.attachment import AttachmentRecord
 from scout.domain.base import Actor
+from scout.domain.case import CaseRecord
 from scout.domain.events import EventType
 from scout.domain.policy import AutonomyMode
 from scout.providers.demo import DemoProvider
 from scout.runtime.service import ScoutService
-from scout.store.case_store import StoreManager
+from scout.store.case_store import CaseStore, StoreManager
 
 
-def _create_case(manager: StoreManager, *, retention_ttl_days: int | None = None):
+def _create_case(manager: StoreManager, *, retention_ttl_days: int | None = None) -> CaseRecord:
     return manager.create_case(
         title="Integrity case",
         question="Which profiles belong to @demo?",
@@ -56,7 +60,9 @@ def _rewrite_zip(
     return output.getvalue()
 
 
-def _attachment_fixture(tmp_path: Path):
+def _attachment_fixture(
+    tmp_path: Path,
+) -> tuple[StoreManager, CaseRecord, CaseStore, AttachmentRecord, bytes]:
     source = StoreManager(tmp_path / "source")
     case = _create_case(source)
     store = source.get_store(case.id)
@@ -140,7 +146,11 @@ def test_tampered_attachment_metadata_is_rejected_on_import(tmp_path: Path) -> N
     with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
         original = json.loads(archive.read("attachments.json").decode("utf-8"))
 
-    def tampered(name: str, mutate, match: str) -> None:
+    def tampered(
+        name: str,
+        mutate: Callable[[dict[str, Any]], None],
+        match: str,
+    ) -> None:
         items = json.loads(json.dumps(original))
         mutate(items[0])
         payload = _rewrite_zip(
@@ -288,7 +298,6 @@ def test_benchmark_result_writes_are_atomic_on_failure(
 ) -> None:
     import scout.benchmarks.live as live_benchmark_module
     import scout.benchmarks.runner as benchmark_module
-    import scout.security.files as files_module
 
     service = _service(tmp_path)
     try:
@@ -308,7 +317,7 @@ def test_benchmark_result_writes_are_atomic_on_failure(
         def failing_replace(_src: object, _dst: object) -> None:
             raise OSError("simulated atomic replace failure")
 
-        monkeypatch.setattr(files_module.os, "replace", failing_replace)
+        monkeypatch.setattr(os, "replace", failing_replace)
         with pytest.raises(OSError, match="simulated atomic replace failure"):
             service.run_benchmark()
         assert service.benchmark_results_path.read_text(encoding="utf-8") == old_payload
