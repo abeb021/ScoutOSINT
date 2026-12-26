@@ -553,9 +553,7 @@ def _permission_error(name: str, arguments: dict[str, Any]) -> dict[str, Any] | 
                 },
                 is_error=True,
             )
-        if not hmac.compare_digest(
-            provided.encode("utf-8"), configured.encode("utf-8")
-        ):
+        if not hmac.compare_digest(provided.encode("utf-8"), configured.encode("utf-8")):
             how_to_enable = (
                 f"Pass approval_token matching the server's {APPROVAL_TOKEN_ENV} value "
                 "to resolve approvals through MCP."
@@ -572,10 +570,7 @@ def _permission_error(name: str, arguments: dict[str, Any]) -> dict[str, Any] | 
             )
     if name == "scout_start_run":
         raw_mode = arguments.get("mode", AutonomyMode.RESTRICTED.value)
-        if (
-            str(raw_mode) == AutonomyMode.UNRESTRICTED.value
-            and not _unrestricted_enabled()
-        ):
+        if str(raw_mode) == AutonomyMode.UNRESTRICTED.value and not _unrestricted_enabled():
             how_to_enable = (
                 "Use mode=restricted (default), or opt in with --allow-unrestricted "
                 f"in the MCP server args or {ALLOW_UNRESTRICTED_ENV}=1 in the MCP "
@@ -584,8 +579,7 @@ def _permission_error(name: str, arguments: dict[str, Any]) -> dict[str, Any] | 
             return _tool_result(
                 {
                     "error": (
-                        "scout_start_run mode=unrestricted is disabled by default; "
-                        f"{how_to_enable}"
+                        f"scout_start_run mode=unrestricted is disabled by default; {how_to_enable}"
                     ),
                     "status": "permission_denied",
                     "reason": "unrestricted_mode_disabled",

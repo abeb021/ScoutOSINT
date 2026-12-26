@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -65,10 +66,11 @@ VALID_WRITE_ARGS = {
 }
 
 
-def _json_payload(response: dict | None) -> dict:
+def _json_payload(response: dict[str, Any] | None) -> dict[str, Any]:
     assert response is not None
     result = response["result"]
-    return json.loads(result["content"][0]["text"])
+    payload: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return payload
 
 
 def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
@@ -457,7 +459,8 @@ def test_scout_mcp_server_write_opt_in_and_unrestricted_gate(
     )
     assert restricted is not None
     assert restricted["result"]["isError"] is False
-    assert fake.start_calls[-1]["mode"] is AutonomyMode.RESTRICTED
+    restricted_mode = fake.start_calls[-1]["mode"]
+    assert restricted_mode == AutonomyMode.RESTRICTED
 
     monkeypatch.setenv(mcp_server.ALLOW_UNRESTRICTED_ENV, "1")
     unrestricted_ok = mcp_server.handle_message(
@@ -473,7 +476,8 @@ def test_scout_mcp_server_write_opt_in_and_unrestricted_gate(
     )
     assert unrestricted_ok is not None
     assert unrestricted_ok["result"]["isError"] is False
-    assert fake.start_calls[-1]["mode"] is AutonomyMode.UNRESTRICTED
+    unrestricted_mode = fake.start_calls[-1]["mode"]
+    assert unrestricted_mode == AutonomyMode.UNRESTRICTED
 
 
 def test_scout_mcp_server_approval_requires_credential_and_records_operator(
@@ -603,9 +607,7 @@ def test_scout_mcp_server_cli_and_main_opt_in_flags(
     from scout.cli import build_parser
     from scout.mcp_server import server as mcp_server
 
-    args = build_parser().parse_args(
-        ["mcp-server", "--allow-write", "--allow-unrestricted"]
-    )
+    args = build_parser().parse_args(["mcp-server", "--allow-write", "--allow-unrestricted"])
     captured: dict[str, object] = {}
     original_main = mcp_server.main
     monkeypatch.setattr(
@@ -618,9 +620,7 @@ def test_scout_mcp_server_cli_and_main_opt_in_flags(
     monkeypatch.setattr(mcp_server, "main", original_main)
 
     _clear_mcp_env(monkeypatch)
-    stdin = io.StringIO(
-        json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}) + "\n"
-    )
+    stdin = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}) + "\n")
     stdout = io.StringIO()
     monkeypatch.setattr("sys.stdin", stdin)
     monkeypatch.setattr("sys.stdout", stdout)
