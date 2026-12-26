@@ -10,12 +10,14 @@ from typing import Any
 
 import httpx
 
+from ..security.pinned_http import PinnedHTTPTransport
 from .errors import IntelToolError
 from .validation import (
     DEFAULT_TIMEOUT,
     USER_AGENT,
     bounded_text,
     normalize_username,
+    resolve_public_addresses,
     validate_public_url,
 )
 
@@ -134,10 +136,15 @@ def _probe_client(client: httpx.Client | None, timeout: float) -> Iterator[httpx
     if client is not None:
         yield client
         return
+
+    def validate(host: str, _port: int) -> list[Any]:
+        return resolve_public_addresses(host, timeout=min(timeout, DEFAULT_TIMEOUT))
+
     owned = httpx.Client(
         timeout=timeout,
         follow_redirects=False,
         trust_env=False,
+        transport=PinnedHTTPTransport(validate),
         headers={"User-Agent": USER_AGENT},
     )
     try:
@@ -260,6 +267,7 @@ def handle_presence(
 
     def check_one(platform: dict[str, Any]) -> dict[str, Any]:
         url = platform["url"].replace("{username}", normalized_username)
+        validate_public_url(url, field="platform URL")
         if checker is not None:
             try:
                 raw_result = _call_checker(checker, url, per_host_timeout)
@@ -293,6 +301,7 @@ def handle_presence(
             # Bind the shared client into the worker closure so all probes reuse it.
             def check_bound(platform: dict[str, Any]) -> dict[str, Any]:
                 url = platform["url"].replace("{username}", normalized_username)
+                validate_public_url(url, field="platform URL")
                 status, body = _probe_with_client(http, url, per_host_timeout)
                 outcome, reason = _classify_probe(status, body)
                 entry: dict[str, Any] = {

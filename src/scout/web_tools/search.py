@@ -50,7 +50,7 @@ def _client_scope(client: httpx.Client | None, timeout: float) -> Iterator[httpx
     with bounded_client_scope(
         client,
         timeout=timeout,
-        follow_redirects=True,
+        follow_redirects=False,
         error_factory=ValueError,
     ) as bounded:
         yield bounded
