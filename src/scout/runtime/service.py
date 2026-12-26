@@ -3062,6 +3062,9 @@ class ScoutService:
                 else self.retention_ttl_days
             )
             blob_refs_in_use = Counter(record.blob_ref for record in records)
+            blob_refs_in_use.update(
+                attachment.blob_ref for attachment in store.list_attachments()
+            )
             expired: list[Any] = []
             for record in records:
                 expires_at = record.expires_at
@@ -3127,8 +3130,10 @@ class ScoutService:
         from ..benchmarks.runner import run_benchmark
 
         result = run_benchmark()
-        self.benchmark_results_path.write_text(
-            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        secure_write_text(
+            self.benchmark_results_path,
+            json.dumps(result, indent=2, sort_keys=True),
+            mode=0o600,
         )
         self.diagnostics.log(
             "info",
@@ -3155,8 +3160,10 @@ class ScoutService:
             cache_dir=self.data_dir / "benchmarks" / "live_cache",
             use_cache=True,
         )
-        self.live_benchmark_results_path.write_text(
-            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
+        secure_write_text(
+            self.live_benchmark_results_path,
+            json.dumps(result, indent=2, sort_keys=True),
+            mode=0o600,
         )
         self.diagnostics.log(
             "info",
@@ -3982,7 +3989,7 @@ class ScoutService:
                 "local_first": True,
                 "telemetry": False,
             },
-            "cases": len(self.list_cases()),
+            "cases": self.manager.case_count(),
         }
 
     def get_case_diagnostics(self, case_id: str) -> dict[str, Any]:
