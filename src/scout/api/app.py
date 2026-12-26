@@ -38,6 +38,7 @@ from ..runtime.diagram import (
 )
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
+from ..security.data_lock import DataDirectoryLockedError
 from ..store.case_store import SCHEMA_VERSION
 from ..store.models import ApprovalStatus, RunStatus
 from ..streaming import (
@@ -210,6 +211,16 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.exception_handler(FileNotFoundError)
     async def _file_error(_: Request, exc: FileNotFoundError) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(DataDirectoryLockedError)
+    async def _data_directory_locked(_: Request, exc: DataDirectoryLockedError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(RuntimeError)
+    async def _runtime_error(_: Request, exc: RuntimeError) -> JSONResponse:
+        detail = str(exc) or "Scout service is unavailable"
+        status_code = 409 if "already in progress" in detail.lower() else 503
+        return JSONResponse(status_code=status_code, content={"detail": detail})
 
     def current_service(request: Request) -> ScoutService:
         return _service_from_request(request)

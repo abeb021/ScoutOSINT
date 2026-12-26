@@ -974,6 +974,49 @@ def test_index_template_cached_and_per_request_token_nonce(
         assert f"'nonce-{second_nonce.group(1)}'" in second.headers["content-security-policy"]
 
 
+def test_api_restore_maps_lock_and_runtime_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.backup as backup_module
+    from scout.security.data_lock import DataDirectoryLockedError
+
+    service = ScoutService(
+        data_dir=tmp_path / f"api-restore-errors-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    client = TestClient(app)
+    try:
+
+        def locked_restore(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise DataDirectoryLockedError(tmp_path / "locked-data")
+
+        monkeypatch.setattr(backup_module, "restore_backup", locked_restore)
+        locked = client.post("/api/restore", headers=HEADERS, content=b"PK-restore")
+        assert locked.status_code == 409
+        assert "already in use" in locked.json()["detail"]
+
+        def conflicting_restore(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("a restore is already in progress")
+
+        monkeypatch.setattr(backup_module, "restore_backup", conflicting_restore)
+        conflict = client.post("/api/restore", headers=HEADERS, content=b"PK-restore")
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"] == "a restore is already in progress"
+
+        def shutting_down() -> None:
+            raise RuntimeError("Scout service is shutting down")
+
+        monkeypatch.setattr(service, "begin_restore", shutting_down)
+        unavailable = client.post("/api/restore", headers=HEADERS, content=b"PK-restore")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["detail"] == "Scout service is shutting down"
+    finally:
+        client.close()
+        service.close()
+
+
 def test_blocking_report_and_export_run_in_threadpool_without_blocking_health(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

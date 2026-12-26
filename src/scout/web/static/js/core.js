@@ -118,6 +118,69 @@ const state = {
   _replayRequestSeq: 0,
 };
 
+/**
+ * Resolve the authenticated actor role from shared state.
+ * @returns {string}
+ */
+function actorRole() {
+  const actor = state.actor && typeof state.actor === "object" ? state.actor : null;
+  return String(actor && actor.role ? actor.role : "").trim().toLowerCase();
+}
+
+/**
+ * Whether the current actor has admin permissions.
+ * @returns {boolean}
+ */
+function isAdmin() {
+  return actorRole() === "admin";
+}
+
+/**
+ * Whether the current actor has analyst-level mutation permissions.
+ * @returns {boolean}
+ */
+function isAnalyst() {
+  const role = actorRole();
+  return role === "analyst" || role === "admin";
+}
+
+/**
+ * Whether the current actor is a read-only viewer.
+ * @returns {boolean}
+ */
+function isViewer() {
+  return actorRole() === "viewer";
+}
+
+/**
+ * Whether the current actor can perform mutation actions.
+ * @returns {boolean}
+ */
+function canWrite() {
+  return isAnalyst();
+}
+
+/**
+ * Plain-language explanation for disabled write controls.
+ * @returns {string}
+ */
+function readOnlyMessage() {
+  const role = actorRole();
+  if (role === "viewer") return "Viewer role is read-only.";
+  if (!role) return "Role is unavailable; editing is disabled.";
+  return `${role.charAt(0).toUpperCase()}${role.slice(1)} role cannot make changes.`;
+}
+
+/**
+ * Guard a write action and announce why it was blocked when needed.
+ * @returns {boolean}
+ */
+function requireWrite() {
+  if (canWrite()) return true;
+  toast(readOnlyMessage(), true);
+  return false;
+}
+
 const NODE_KINDS = [
   "question",
   "hypothesis",
@@ -714,6 +777,33 @@ function toast(message, isError = false) {
 }
 
 /**
+ * Extract a JSON error detail from a raw fetch Response, matching api().
+ * @param {Response} response
+ * @returns {Promise<string>}
+ */
+async function readApiError(response) {
+  let detail = `HTTP ${response.status}`;
+  try {
+    const text = await response.text();
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && parsed.detail !== undefined && parsed.detail !== null) {
+          detail = typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail);
+        } else {
+          detail = text;
+        }
+      } catch (_) {
+        detail = text;
+      }
+    }
+  } catch (_) {
+    // Keep the HTTP status fallback when the error body cannot be read.
+  }
+  return detail;
+}
+
+/**
  * Call a local Scout API route with token auth and JSON handling.
  * @param {string} path
  * @param {RequestInit & { headers?: Record<string, string> }} [options]
@@ -950,4 +1040,4 @@ function syncRoute(options = {}) {
 
 // ------------------------------------------------------------------ render core
 
-export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, humanizeStatusLabel, statusExceptionClass, statusMarkup, isRenderUnchanged, resetRenderCache, SINGLE_FLIGHT_NO_MERGE, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };
+export { TOKEN, state, actorRole, isAdmin, isAnalyst, isViewer, canWrite, readOnlyMessage, requireWrite, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, humanizeStatusLabel, statusExceptionClass, statusMarkup, isRenderUnchanged, resetRenderCache, SINGLE_FLIGHT_NO_MERGE, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, readApiError, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };

@@ -109,13 +109,7 @@
         <input type="file" id="import-file" accept=".zip,application/zip" hidden>
       </header>
 
-      <div id="ai-fallback-banner" class="hidden" hidden aria-hidden="true">
-        <button id="open-providers-banner-btn" class="hidden" hidden>Connect AI</button>
-      </div>
-      <div class="sr-only" aria-hidden="true">
-        <span class="badge" id="provider-badge"></span>
-        <span class="badge" id="actor-badge"></span>
-      </div>
+      <div id="role-readonly-notice" class="readonly-notice hidden" role="status" aria-live="polite"></div>
 
       <main class="main" id="main-content" tabindex="-1">
         <section id="watchlists-view" class="watchlists-view hidden" aria-labelledby="watchlists-title">
@@ -170,11 +164,11 @@
         <section id="case-view" class="hidden">
           <div class="session-workspace">
             <section class="chat-pane" id="chat-pane" aria-label="Chat">
-              <div class="sr-only" aria-hidden="true">
+              <div class="sr-only">
                 <div id="case-id"></div>
                 <h1 id="case-title"></h1>
                 <div id="case-meta"></div>
-                <span id="active-run-status" class="run-status-pill hidden"></span>
+                <span id="active-run-status" class="run-status-pill hidden" role="status"></span>
               </div>
               <div id="artifact-discovery" class="hidden" hidden aria-hidden="true"></div>
               <div id="chat-thread" class="chat-thread" role="log" aria-live="off" aria-label="Conversation"></div>

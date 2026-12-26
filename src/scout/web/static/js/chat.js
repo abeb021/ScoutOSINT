@@ -1,5 +1,5 @@
 import { loadReport, resolveApproval } from "./actions.js";
-import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, signatureHash, state, syncRoute, toast } from "./core.js";
+import { api, canWrite, esc, externalAnchor, prefersReducedMotion, readOnlyMessage, requireWrite, resetRenderCache, signatureHash, state, syncRoute, toast } from "./core.js";
 import { renderEvidenceDetail } from "./evidence.js";
 import { renderMarkdown } from "./markdown.js";
 import { composerModelOptions, providerLabelForRun, selectedComposerModel } from "./providers.js";
@@ -440,7 +440,7 @@ function initComposerDeliveryMenu() {
 }
 
 function queueChatMessage() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !requireWrite()) return;
   const input = document.getElementById("chat-message-input");
   const text = (input?.value || "").trim();
   if (!text) {
@@ -478,7 +478,7 @@ function removeQueuedMessage(id) {
 }
 
 async function steerActiveRunFromComposer() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !requireWrite()) return;
   const activeRun = (state.runs || []).find((run) => (
     run && ["running", "awaiting_approval"].includes(run.status)
   ));
@@ -512,7 +512,7 @@ async function steerActiveRunFromComposer() {
 
 async function processQueuedMessages() {
   const caseId = state.activeCaseId;
-  if (!caseId || hasActiveRun()) return;
+  if (!caseId || !canWrite() || hasActiveRun()) return;
   if (state._processingQueueCase === caseId) return;
   const list = queuedMessagesFor(caseId);
   if (!list.length) return;
@@ -547,7 +547,7 @@ async function processQueuedMessages() {
 }
 
 async function handleComposerSend() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !canWrite()) return;
   const input = document.getElementById("chat-message-input");
   const text = (input?.value || "").trim();
   if (!hasActiveRun()) {
@@ -955,20 +955,23 @@ function renderChat(options = {}) {
 
   for (const item of pendingApprovals) {
     const toolName = item.tool_name || item.tool_id || "tool";
-    parts.push(`
-      <div class="chat-approval-wrap" data-chat-key="approval:${esc(item.id)}">
-        <div class="chat-approval">
-          <div class="chat-approval-head">
-            <span class="chat-approval-title">Approve ${esc(toolName)}?</span>
-          </div>
-          <div class="chat-approval-note">
+    const decisionControls = canWrite()
+      ? `<div class="chat-approval-note">
             <label class="sr-only" for="chat-approval-note-${esc(item.id)}">Decision note for ${esc(toolName)}</label>
             <input id="chat-approval-note-${esc(item.id)}" type="text" placeholder="Optional decision note…" autocomplete="off">
           </div>
           <div class="chat-approval-actions">
             <button class="btn btn-green btn-sm" type="button" data-chat-approve="${esc(item.id)}">Approve</button>
             <button class="btn btn-danger btn-sm" type="button" data-chat-deny="${esc(item.id)}">Deny</button>
+          </div>`
+      : `<div class="chat-approval-note muted small">Read-only role: approval decisions require an Analyst role.</div>`;
+    parts.push(`
+      <div class="chat-approval-wrap" data-chat-key="approval:${esc(item.id)}">
+        <div class="chat-approval">
+          <div class="chat-approval-head">
+            <span class="chat-approval-title">Approve ${esc(toolName)}?</span>
           </div>
+          ${decisionControls}
         </div>
       </div>
     `);
@@ -1086,6 +1089,8 @@ function bindChatEvents(thread) {
 }
 
 function updateComposerState() {
+  const writable = canWrite();
+  const readOnlyReason = readOnlyMessage();
   const active = hasActiveRun();
   const input = document.getElementById("chat-message-input");
   const send = document.getElementById("chat-message-send-btn");
@@ -1095,44 +1100,53 @@ function updateComposerState() {
   const deliveryMode = composerDeliveryMode();
   const hasText = Boolean((input?.value || "").trim());
   const stopping = Boolean(state._stopping);
-  const showStop = active && !hasText;
+  const showStop = active && !hasText && writable;
   if (input) {
-    input.disabled = false;
-    input.placeholder = active
-      ? (deliveryMode === "steer" ? "Steer the active agent…" : "Queue after current run…")
-      : "Message";
+    input.disabled = !writable;
+    input.placeholder = !writable
+      ? "Read-only role"
+      : active
+        ? (deliveryMode === "steer" ? "Steer the active agent…" : "Queue after current run…")
+        : "Message";
+    input.title = !writable ? readOnlyReason : "";
   }
   if (send) {
-    send.disabled = stopping;
+    send.disabled = stopping || !writable;
     send.classList.toggle("is-idle", !active && !hasText);
     send.classList.toggle("is-stop", showStop);
-    send.title = stopping
-      ? "Stopping…"
-      : showStop
-        ? "Stop agent"
-        : active
-          ? (deliveryMode === "steer"
-            ? "Steer agent. Right-click to choose Queue."
-            : "Queue message. Right-click to choose Steer.")
-          : (hasText ? "Send message" : "Type a message to send");
-    send.setAttribute("aria-label", stopping
-      ? "Stopping agent"
-      : showStop
-        ? "Stop agent"
-        : active
-          ? (deliveryMode === "steer" ? "Steer agent" : "Queue message")
-          : "Send");
+    send.title = !writable
+      ? readOnlyReason
+      : stopping
+        ? "Stopping…"
+        : showStop
+          ? "Stop agent"
+          : active
+            ? (deliveryMode === "steer"
+              ? "Steer agent. Right-click to choose Queue."
+              : "Queue message. Right-click to choose Steer.")
+            : (hasText ? "Send message" : "Type a message to send");
+    send.setAttribute("aria-label", !writable
+      ? readOnlyReason
+      : stopping
+        ? "Stopping agent"
+        : showStop
+          ? "Stop agent"
+          : active
+            ? (deliveryMode === "steer" ? "Steer agent" : "Queue message")
+            : "Send");
     const use = send.querySelector("use");
     if (use) use.setAttribute("href", showStop ? "#i-stop" : "#i-arrow-up");
   }
   if (deliveryBtn) {
-    deliveryBtn.classList.toggle("hidden", !(active && hasText && !stopping));
+    deliveryBtn.classList.toggle("hidden", !(writable && active && hasText && !stopping));
     updateDeliveryMenuSelection();
   }
   if (modelSelect) {
     const hasOptions = typeof composerModelOptions === "function" ? composerModelOptions().length > 0 : true;
-    modelSelect.disabled = active || !hasOptions;
-    if (active) {
+    modelSelect.disabled = !writable || active || !hasOptions;
+    if (!writable) {
+      modelSelect.title = readOnlyReason;
+    } else if (active) {
       modelSelect.title = "Model is fixed while the agent is running";
     } else if (!hasOptions) {
       modelSelect.title = "No provider models available";
@@ -1143,7 +1157,25 @@ function updateComposerState() {
         : "LLM provider and model";
     }
   }
-  if (start) start.disabled = active;
+  const newInput = document.getElementById("chat-new-input");
+  const newSend = document.getElementById("chat-new-send-btn");
+  const newMode = document.getElementById("new-run-mode");
+  const newModel = document.getElementById("new-run-model-select");
+  if (newInput) {
+    newInput.disabled = !writable;
+    newInput.placeholder = writable ? "Ask a question" : "Read-only role";
+    newInput.title = writable ? "Drag the bottom-right corner to resize" : readOnlyReason;
+  }
+  if (newSend) {
+    newSend.disabled = !writable;
+    newSend.title = writable ? "Send message" : readOnlyReason;
+  }
+  if (newMode) newMode.disabled = !writable;
+  if (newModel) {
+    newModel.disabled = !writable || (typeof composerModelOptions === "function" && composerModelOptions().length === 0);
+    if (!writable) newModel.title = readOnlyReason;
+  }
+  if (start) start.disabled = !writable || active;
 }
 
 function autoResizeTextarea(textarea) {
@@ -1257,6 +1289,7 @@ function resetToNewChat(options = {}) {
 }
 
 async function sendNewChat() {
+  if (!requireWrite()) return;
   const input = document.getElementById("chat-new-input");
   const button = document.getElementById("chat-new-send-btn");
   const text = (input?.value || "").trim();
@@ -1296,7 +1329,7 @@ async function sendNewChat() {
 }
 
 async function stopActiveRun() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !requireWrite()) return;
   const activeRun = (state.runs || []).find((run) => (
     run && ["running", "awaiting_approval"].includes(run.status)
   ));
@@ -1328,7 +1361,7 @@ async function stopActiveRun() {
 }
 
 async function sendChatMessage() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !requireWrite()) return;
   if (hasActiveRun()) {
     return;
   }

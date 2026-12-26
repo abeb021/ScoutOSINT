@@ -1,8 +1,12 @@
-import { TOKEN, api, esc, state, toast } from "./core.js";
+import { TOKEN, api, canWrite, esc, humanizeStatusLabel, isAdmin, readApiError, readOnlyMessage, state, toast } from "./core.js";
 import { renderReport } from "./report.js";
 import { loadCases, refreshCaseData, schedulePoll, selectCase } from "./shell.js";
 
 async function resolveApproval(approvalId, approved, explicitNote) {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   let note = typeof explicitNote === "string" ? explicitNote.trim() : "";
   if (typeof explicitNote !== "string") {
     const noteInput = document.getElementById(`approval-note-${approvalId}`);
@@ -22,12 +26,16 @@ async function resolveApproval(approvalId, approved, explicitNote) {
 }
 
 async function decideFinding(findingId, decision, note) {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   try {
     await api(`/api/cases/${state.activeCaseId}/decisions`, {
       method: "POST",
       body: { finding_id: findingId, decision, note: note || null },
     });
-    toast(`Finding decision recorded: ${decision}`);
+    toast(`Finding decision recorded: ${humanizeStatusLabel(decision)}`);
     await refreshCaseData(false);
     if (state.activeTab === "report") await loadReport(true);
   } catch (error) {
@@ -67,6 +75,10 @@ async function loadReport(silent = false) {
 async function generateReport() {
   const caseId = state.activeCaseId;
   if (!caseId) return;
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const requestSeq = (Number(state._reportRequestSeq) || 0) + 1;
   state._reportRequestSeq = requestSeq;
   const isCurrent = () => state.activeCaseId === caseId && state._reportRequestSeq === requestSeq;
@@ -88,7 +100,7 @@ async function downloadReport(format) {
     const response = await fetch(`/api/cases/${state.activeCaseId}/report?format=${format}`, {
       headers: { "X-Scout-Token": TOKEN },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(await readApiError(response));
     const blob = await response.blob();
     const ext = format === "markdown" ? "md" : format;
     const url = URL.createObjectURL(blob);
@@ -106,11 +118,15 @@ async function downloadReport(format) {
 
 async function exportCase() {
   if (!state.activeCaseId) return;
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   try {
     const response = await fetch(`/api/cases/${state.activeCaseId}/export`, {
       headers: { "X-Scout-Token": TOKEN },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(await readApiError(response));
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -127,6 +143,10 @@ async function exportCase() {
 }
 
 async function steerActiveRun() {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const input = document.getElementById("steer-note");
   const note = input ? input.value.trim() : "";
   if (!note) {
@@ -155,6 +175,10 @@ async function steerActiveRun() {
 }
 
 async function importCaseBundle(file) {
+  if (!isAdmin()) {
+    toast("Admin role required to import case bundles.", true);
+    return;
+  }
   try {
     const buffer = await file.arrayBuffer();
     const response = await fetch("/api/cases/import", {
@@ -162,16 +186,7 @@ async function importCaseBundle(file) {
       headers: { "X-Scout-Token": TOKEN },
       body: buffer,
     });
-    if (!response.ok) {
-      let detail = `HTTP ${response.status}`;
-      try {
-        const parsed = await response.json();
-        detail = parsed.detail ? String(parsed.detail) : detail;
-      } catch (_) {
-        // ignore
-      }
-      throw new Error(detail);
-    }
+    if (!response.ok) throw new Error(await readApiError(response));
     const imported = await response.json();
     toast(`Case imported: ${imported.id}`);
     await loadCases();

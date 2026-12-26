@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, humanizeStatusLabel, state, statusMarkup, syncRoute, toast } from "./core.js";
+import { api, canWrite, esc, fmtTime, humanizeStatusLabel, readOnlyMessage, requireWrite, state, statusMarkup, syncRoute, toast } from "./core.js";
 import { inspectRun } from "./runs.js";
 import { closeModal, openModal, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
 import { stopLiveUpdates } from "./stream.js";
@@ -16,6 +16,14 @@ const WATCHLIST_STATUS_LABELS = {
   failed: "Failed",
   cancelled: "Cancelled",
 };
+
+const WATCHLIST_SKIP_REASONS = {
+  active_run: "A check is already active for this watchlist.",
+};
+
+function watchlistSkipMessage(reason) {
+  return WATCHLIST_SKIP_REASONS[String(reason || "")] || "Watchlist check skipped.";
+}
 
 function updateWatchlistsNavState(active) {
   const isActive = Boolean(active);
@@ -214,9 +222,11 @@ function renderWatchlistList() {
     state.watchlistsError,
     state.watchlistId,
     state.watchlistBusy,
+    Boolean(canWrite()),
   ]);
   if (listSignature === watchlistListRenderSignature && container.firstElementChild) return;
   watchlistListRenderSignature = listSignature;
+  const writable = canWrite();
   if (state.watchlistsLoading && !state.watchlists.length) {
     container.innerHTML = `<div class="empty-note" role="status">Loading watchlists…</div>`;
     return;
@@ -236,7 +246,7 @@ function renderWatchlistList() {
     container.innerHTML = `
       <div class="empty-note">
         No watchlists yet.
-        <br><button type="button" class="btn btn-ghost btn-sm" id="empty-new-watchlist-btn">New watchlist</button>
+        ${writable ? `<br><button type="button" class="btn btn-ghost btn-sm" id="empty-new-watchlist-btn">New watchlist</button>` : `<br><span class="muted small">${esc(readOnlyMessage())}</span>`}
       </div>
     `;
     const createBtn = document.getElementById("empty-new-watchlist-btn");
@@ -273,8 +283,8 @@ function renderWatchlistList() {
           ${error}
         </button>
         <div class="watchlist-card-foot">
-          <label class="watchlist-toggle">
-            <input type="checkbox" data-watchlist-toggle="${esc(id)}" ${enabled ? "checked" : ""} ${toggleBusy ? "disabled" : ""} aria-label="${enabled ? "Disable" : "Enable"} watchlist ${esc(watchlist.name || id)}">
+          <label class="watchlist-toggle" title="${writable ? "" : esc(readOnlyMessage())}">
+            <input type="checkbox" data-watchlist-toggle="${esc(id)}" ${enabled ? "checked" : ""} ${(toggleBusy || !writable) ? "disabled" : ""} aria-label="${enabled ? "Disable" : "Enable"} watchlist ${esc(watchlist.name || id)}">
             <span>${enabled ? "Enabled" : "Disabled"}</span>
           </label>
           ${watchlist.last_case_id ? `<span class="watchlist-card-case mono">case ${esc(watchlist.last_case_id)}</span>` : ""}
@@ -306,6 +316,13 @@ function watchlistFact(label, value, mono = false) {
   `;
 }
 
+function watchlistChangeValue(key, value) {
+  if (String(key || "").toLowerCase() === "status" && value !== null && value !== undefined && value !== "") {
+    return humanizeStatusLabel(value);
+  }
+  return watchlistShortValue(value);
+}
+
 function watchlistChangeEntryMarkup(kind, item, mode) {
   const entry = item && typeof item === "object" ? item : {};
   const id = entry.id ? String(entry.id) : "—";
@@ -316,7 +333,10 @@ function watchlistChangeEntryMarkup(kind, item, mode) {
     const changes = [];
     keys.forEach((key) => {
       if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
-        changes.push(`${key} changed from ${watchlistShortValue(before[key])} to ${watchlistShortValue(after[key])}`);
+        const label = humanizeStatusLabel(key);
+        const beforeValue = watchlistChangeValue(key, before[key]);
+        const afterValue = watchlistChangeValue(key, after[key]);
+        changes.push(`${label} changed from ${beforeValue} to ${afterValue}`);
       }
     });
     return `
@@ -334,12 +354,12 @@ function watchlistChangeEntryMarkup(kind, item, mode) {
     if (entry.size_bytes !== undefined && entry.size_bytes !== null) bits.push(`${entry.size_bytes} B`);
   } else if (kind === "finding") {
     if (entry.claim) bits.push(String(entry.claim));
-    if (entry.status) bits.push(`status ${entry.status}`);
+    if (entry.status) bits.push(`status ${humanizeStatusLabel(entry.status)}`);
     if (entry.confidence !== undefined && entry.confidence !== null) bits.push(`confidence ${entry.confidence}`);
   } else if (kind === "entity") {
     if (entry.name) bits.push(String(entry.name));
-    if (entry.entity_type) bits.push(String(entry.entity_type));
-    if (entry.status) bits.push(`status ${entry.status}`);
+    if (entry.entity_type) bits.push(humanizeStatusLabel(entry.entity_type));
+    if (entry.status) bits.push(`status ${humanizeStatusLabel(entry.status)}`);
   }
   return `
     <li class="watchlist-change-entry">
@@ -440,6 +460,7 @@ function renderWatchlistDetail() {
     state.watchlistDetailLoading,
     state.watchlistDetailError,
     state.watchlistBusy,
+    Boolean(canWrite()),
   ]);
   if (detailSignature === watchlistDetailRenderSignature && container.firstElementChild) return;
   watchlistDetailRenderSignature = detailSignature;
@@ -470,6 +491,7 @@ function renderWatchlistDetail() {
   }
   const lastStatus = String(watchlist.last_run_status || "");
   const activeStatus = ["running", "awaiting_approval", "paused"].includes(lastStatus);
+  const writable = canWrite();
   const runBusy = isWatchlistBusy(id, "run");
   const toggleBusy = isWatchlistBusy(id, "toggle");
   const deleteBusy = isWatchlistBusy(id, "delete");
@@ -511,10 +533,12 @@ function renderWatchlistDetail() {
         </div>
       </div>
       <div class="watchlist-detail-actions row wrap gap-sm">
+        ${writable ? `
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-run="${esc(id)}" ${activeStatus || runBusy ? "disabled" : ""}>${runBusy ? "Starting…" : "Run now"}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-edit="${esc(id)}" ${editDisabled ? "disabled" : ""}>Edit</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-toggle-btn="${esc(id)}" ${editDisabled ? "disabled" : ""}>${toggleBusy ? "Saving…" : (watchlist.enabled ? "Disable" : "Enable")}</button>
         <button type="button" class="btn btn-danger btn-sm" data-watchlist-delete="${esc(id)}" ${editDisabled ? "disabled" : ""}>${deleteBusy ? "Deleting…" : "Delete"}</button>
+        ` : `<span class="muted small">${esc(readOnlyMessage())}</span>`}
       </div>
     </div>
     <div class="watchlist-question">
@@ -800,6 +824,7 @@ function scheduleWatchlistPoll(watchlistId) {
 
 async function runWatchlistNow(watchlistId) {
   if (!watchlistId || isWatchlistBusy(watchlistId, "run")) return;
+  if (!requireWrite()) return;
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   clearWatchlistPoll();
   setWatchlistBusy(watchlistId, "run", true);
@@ -820,9 +845,7 @@ async function runWatchlistNow(watchlistId) {
     let message = "Watchlist check requested.";
     let isError = false;
     if (skipped) {
-      message = payload.skip_reason === "active_run"
-        ? "A check is already active for this watchlist."
-        : `Watchlist check skipped${payload.skip_reason ? ` (${payload.skip_reason})` : ""}.`;
+      message = watchlistSkipMessage(payload.skip_reason);
     } else if (runStatus === "awaiting_approval") {
       message = "Watchlist check is awaiting approval. Open the associated case to review pending approvals.";
     } else if (runStatus === "running") {
@@ -869,6 +892,7 @@ async function runWatchlistNow(watchlistId) {
 async function toggleWatchlist(watchlistId, enabled) {
   const watchlist = state.watchlists.find((item) => String(item.id) === String(watchlistId));
   if (!watchlist || isWatchlistBusy(watchlistId, "toggle") || isWatchlistBusy(watchlistId, "delete")) return;
+  if (!requireWrite()) return;
   setWatchlistBusy(watchlistId, "toggle", true);
   renderWatchlistList();
   renderWatchlistDetail();
@@ -894,6 +918,7 @@ async function toggleWatchlist(watchlistId, enabled) {
 async function deleteWatchlist(watchlistId) {
   const watchlist = state.watchlists.find((item) => String(item.id) === String(watchlistId));
   if (!watchlist || isWatchlistBusy(watchlistId, "delete")) return;
+  if (!requireWrite()) return;
   const label = watchlist.name || watchlist.selector || watchlistId;
   const confirmed = window.confirm(`Delete watchlist "${label}"? Its check runs and change history will be removed from this local machine.`);
   if (!confirmed) return;
@@ -942,6 +967,7 @@ async function openWatchlistCase(caseId, options = {}) {
 }
 
 function openWatchlistForm(existing = null) {
+  if (!requireWrite()) return;
   const editing = Boolean(existing && existing.id);
   const watchlist = existing || {
     name: "",
@@ -1162,4 +1188,4 @@ function initWatchlists() {
   });
 }
 
-export { WATCHLIST_STATUS_LABELS, updateWatchlistsNavState, updateWatchlistsTopbarTitle, WATCHLIST_CHANGE_GROUPS, watchlistStatusLabel, watchlistStatusPill, watchlistModeLabel, watchlistFormatInterval, watchlistShortValue, watchlistPlaybookOptions, watchlistProviderOptions, isWatchlistBusy, setWatchlistBusy, clearWatchlistPoll, setWatchlistNotice, updateWatchlistsStatus, clearWatchlistHistory, renderWatchlistList, watchlistFact, watchlistChangeEntryMarkup, watchlistChangeMarkup, watchlistRunMarkup, renderWatchlistDetail, loadWatchlists, loadWatchlistDetail, selectWatchlist, refreshWatchlistsView, openWatchlistsView, leaveWatchlistsView, scheduleWatchlistPoll, runWatchlistNow, toggleWatchlist, deleteWatchlist, openWatchlistCase, openWatchlistForm, initWatchlists };
+export { WATCHLIST_STATUS_LABELS, WATCHLIST_SKIP_REASONS, watchlistSkipMessage, watchlistChangeValue, updateWatchlistsNavState, updateWatchlistsTopbarTitle, WATCHLIST_CHANGE_GROUPS, watchlistStatusLabel, watchlistStatusPill, watchlistModeLabel, watchlistFormatInterval, watchlistShortValue, watchlistPlaybookOptions, watchlistProviderOptions, isWatchlistBusy, setWatchlistBusy, clearWatchlistPoll, setWatchlistNotice, updateWatchlistsStatus, clearWatchlistHistory, renderWatchlistList, watchlistFact, watchlistChangeEntryMarkup, watchlistChangeMarkup, watchlistRunMarkup, renderWatchlistDetail, loadWatchlists, loadWatchlistDetail, selectWatchlist, refreshWatchlistsView, openWatchlistsView, leaveWatchlistsView, scheduleWatchlistPoll, runWatchlistNow, toggleWatchlist, deleteWatchlist, openWatchlistCase, openWatchlistForm, initWatchlists };

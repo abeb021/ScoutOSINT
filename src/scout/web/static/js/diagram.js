@@ -1,4 +1,4 @@
-import { api, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, resetRenderCache, safeUrl, state, statusMarkup, themeColor, toast } from "./core.js";
+import { api, canWrite, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, requireWrite, resetRenderCache, safeUrl, state, statusMarkup, themeColor, toast } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
 
@@ -276,6 +276,16 @@ function diagramStatus(node) {
 
 function diagramStatusLabel(node) {
   return DIAGRAM_STATUS_LABELS[diagramStatus(node)] || "Unrated";
+}
+
+function diagramIdentityStatusMarkup(node) {
+  const status = diagramStatus(node);
+  return statusMarkup(status, {
+    label: diagramStatusLabel(node),
+    exception: (key) => key === "excluded",
+    normalClass: (key) => `identity-status-pill status-${key}`,
+    pillClass: (key) => `identity-status-pill status-${key}`,
+  });
 }
 
 function diagramRelationshipStatusMarkup(status) {
@@ -1070,7 +1080,7 @@ function renderDiagramInspector() {
           <div class="identity-inspector-family">${shapeSvg}<span>${esc(family.label)}, ${esc(diagramEntityLabel(type))}</span></div>
           <h3>${esc(node.name || node.label || node.id)}</h3>
           <div class="row wrap gap-sm">
-            <span class="pill identity-status-pill status-${esc(status)}">${esc(diagramStatusLabel(node))}</span>
+            ${diagramIdentityStatusMarkup(node)}
             ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
             ${node.degree ? `<span class="muted small">${esc(node.degree)} link${Number(node.degree) === 1 ? "" : "s"}</span>` : ""}
           </div>
@@ -1079,9 +1089,11 @@ function renderDiagramInspector() {
       ${hero}
       ${profileUrl ? `<div class="identity-inspector-link">${externalAnchor(profileUrl, diagramUrlHost(profileUrl) || profileUrl, "identity-profile-link")}</div>` : ""}
       <div class="identity-inspector-actions">
+        ${canWrite() ? `
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-edit-entity="${esc(node.id)}">Edit</button>
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-merge-entity="${esc(node.id)}">Merge duplicate</button>
         <button type="button" class="btn btn-danger btn-sm" data-inspector-delete-entity="${esc(node.id)}">Delete</button>
+        ` : ""}
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-copy-brief>Copy AI brief</button>
         <button type="button" class="btn btn-ghost btn-sm" data-inspector-dossier>Open dossier</button>
       </div>
@@ -1816,6 +1828,7 @@ function openDiagramEdge(edgeId) {
 
 function openAddEntityModal() {
   if (!state.activeCaseId) return;
+  if (!requireWrite()) return;
   const evidenceOptions = (state.evidence || []).slice(0, 40).map((item) => `
     <label class="diagram-evidence-option">
       <input type="checkbox" name="diagram-entity-evidence-id" value="${esc(item.id)}">
@@ -2020,6 +2033,7 @@ function diagramEntityRelationships(nodeId) {
 
 function openEditEntityModal(nodeId) {
   if (!state.activeCaseId) return;
+  if (!requireWrite()) return;
   const node = diagramFindEntity(nodeId);
   if (!node) {
     toast("Identity not found", true);
@@ -2230,6 +2244,7 @@ function openEditEntityModal(nodeId) {
 
 function openDeleteEntityModal(nodeId) {
   if (!state.activeCaseId) return;
+  if (!requireWrite()) return;
   const node = diagramFindEntity(nodeId);
   if (!node) {
     toast("Identity not found", true);
@@ -2280,6 +2295,7 @@ function openDeleteEntityModal(nodeId) {
 
 function openMergeEntityModal(targetId = null) {
   if (!state.activeCaseId) return;
+  if (!requireWrite()) return;
   const diagramNodes = Array.isArray(state.diagram?.nodes) ? state.diagram.nodes : [];
   const mapNodes = (Array.isArray(state.map?.nodes) ? state.map.nodes : [])
     .filter((node) => node.kind === "entity");
@@ -2372,6 +2388,7 @@ function openMergeEntityModal(targetId = null) {
 
 function openAddRelationshipModal() {
   if (!state.activeCaseId) return;
+  if (!requireWrite()) return;
   const nodes = (state.diagram?.nodes || []).filter((node) => node && node.id);
   if (nodes.length < 2) {
     toast("Add at least two identities first", true);
@@ -2630,4 +2647,4 @@ function initDiagramControls() {
   bind("report-copy-ai-btn", copyReportAiBrief);
 }
 
-export { DIAGRAM_ENTITY_TYPES, DIAGRAM_ENTITY_LABELS, DIAGRAM_ENTITY_COLORS, DIAGRAM_RELATIONSHIP_KINDS, DIAGRAM_STATUSES, DIAGRAM_STATUS_LABELS, DIAGRAM_STATUS_COLORS, DIAGRAM_STATUS_DASH, DIAGRAM_MARK_FAMILIES, DIAGRAM_MARK_SHAPE_BY_TYPE, DIAGRAM_MARK_FAMILY_BY_TYPE, DIAGRAM_CARD_W, DIAGRAM_CARD_H, DIAGRAM_COL_GAP, DIAGRAM_ROW_GAP, DIAGRAM_MARGIN_X, DIAGRAM_MARGIN_TOP, DIAGRAM_MARGIN_BOTTOM, diagramUi, relationshipKindLabel, setDiagramFormError, clearDiagramFormInvalid, bindDiagramFormErrorReset, diagramEntityType, diagramEntityLabel, diagramEntityColor, diagramStatusColor, diagramMarkShape, diagramMarkFamily, diagramCardShapeMarkup, diagramShapeSvg, lcRoundedRectPath, lcStatusRingAttrs, diagramAvatarGeometry, diagramStatus, diagramStatusLabel, diagramInitials, diagramPhotoUrl, lcTruncate, lcEscape, diagramUrlHost, diagramIdentityPairs, diagramSearchText, diagramCardFieldLines, diagramPositionsKey, loadDiagramPositions, saveDiagramPositions, clearDiagramPositions, diagramDefaultLayout, diagramForceLayout, diagramAutoLayout, resolveDiagramPositions, lcEdgeGeometry, diagramEdgeLabel, diagramSvgMarkup, updateDiagramGeometry, updateDiagramFocusOverlay, diagramStatusSwatchSvg, diagramLegendMarkup, diagramRelationshipCards, diagramIdentityAvatarMarkup, bindIdentityPhotoFallbacks, diagramEvidenceItemMarkup, renderDiagramInspector, applyDiagramSelection, applyDiagramFilters, applyDiagramZoom, fitDiagramToView, fitDiagramToWidth, syncDiagramControls, populateDiagramFilterControls, setDiagramHover, bindDiagramInteractions, startDiagramPan, renderDiagram, openDiagramNode, openDiagramEdge, openAddEntityModal, diagramFindEntity, diagramEntityRelationships, openEditEntityModal, openDeleteEntityModal, openMergeEntityModal, openAddRelationshipModal, copyTextForAi, downloadTextFile, copyDiagramAiBrief, downloadDiagramFormat, copyDossierAiBrief, copyReportAiBrief, initDiagramControls };
+export { DIAGRAM_ENTITY_TYPES, DIAGRAM_ENTITY_LABELS, DIAGRAM_ENTITY_COLORS, DIAGRAM_RELATIONSHIP_KINDS, DIAGRAM_STATUSES, DIAGRAM_STATUS_LABELS, DIAGRAM_STATUS_COLORS, DIAGRAM_STATUS_DASH, DIAGRAM_MARK_FAMILIES, DIAGRAM_MARK_SHAPE_BY_TYPE, DIAGRAM_MARK_FAMILY_BY_TYPE, DIAGRAM_CARD_W, DIAGRAM_CARD_H, DIAGRAM_COL_GAP, DIAGRAM_ROW_GAP, DIAGRAM_MARGIN_X, DIAGRAM_MARGIN_TOP, DIAGRAM_MARGIN_BOTTOM, diagramUi, relationshipKindLabel, setDiagramFormError, clearDiagramFormInvalid, bindDiagramFormErrorReset, diagramEntityType, diagramEntityLabel, diagramEntityColor, diagramStatusColor, diagramMarkShape, diagramMarkFamily, diagramCardShapeMarkup, diagramShapeSvg, lcRoundedRectPath, lcStatusRingAttrs, diagramAvatarGeometry, diagramStatus, diagramStatusLabel, diagramIdentityStatusMarkup, diagramInitials, diagramPhotoUrl, lcTruncate, lcEscape, diagramUrlHost, diagramIdentityPairs, diagramSearchText, diagramCardFieldLines, diagramPositionsKey, loadDiagramPositions, saveDiagramPositions, clearDiagramPositions, diagramDefaultLayout, diagramForceLayout, diagramAutoLayout, resolveDiagramPositions, lcEdgeGeometry, diagramEdgeLabel, diagramSvgMarkup, updateDiagramGeometry, updateDiagramFocusOverlay, diagramStatusSwatchSvg, diagramLegendMarkup, diagramRelationshipCards, diagramIdentityAvatarMarkup, bindIdentityPhotoFallbacks, diagramEvidenceItemMarkup, renderDiagramInspector, applyDiagramSelection, applyDiagramFilters, applyDiagramZoom, fitDiagramToView, fitDiagramToWidth, syncDiagramControls, populateDiagramFilterControls, setDiagramHover, bindDiagramInteractions, startDiagramPan, renderDiagram, openDiagramNode, openDiagramEdge, openAddEntityModal, diagramFindEntity, diagramEntityRelationships, openEditEntityModal, openDeleteEntityModal, openMergeEntityModal, openAddRelationshipModal, copyTextForAi, downloadTextFile, copyDiagramAiBrief, downloadDiagramFormat, copyDossierAiBrief, copyReportAiBrief, initDiagramControls };

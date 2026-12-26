@@ -1,4 +1,55 @@
-import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+import { api, canWrite, esc, fmtTime, isRenderUnchanged, readOnlyMessage, state, toast } from "./core.js";
+
+const BENCHMARK_SUITE_STORAGE_KEY = "scout.benchmarkSuite";
+
+function benchmarkPreferredSuite() {
+  try {
+    const stored = window.localStorage.getItem(BENCHMARK_SUITE_STORAGE_KEY);
+    if (stored === "live" || stored === "hermetic") return stored;
+  } catch (_) {
+    // localStorage can be unavailable in browser privacy modes.
+  }
+  return state.benchmarkSuite === "live" || state.benchmarkSuite === "hermetic"
+    ? state.benchmarkSuite
+    : "";
+}
+
+function persistBenchmarkSuite(suite) {
+  if (suite !== "live" && suite !== "hermetic") return;
+  state.benchmarkSuite = suite;
+  try {
+    window.localStorage.setItem(BENCHMARK_SUITE_STORAGE_KEY, suite);
+  } catch (_) {
+    // preference remains in memory
+  }
+}
+
+function benchmarkResultTimestamp(result) {
+  const parsed = Date.parse(String(result?.generated_at || ""));
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+function selectBenchmarkResult(hermeticPayload, livePayload, preferredSuite = "") {
+  const candidates = [];
+  if (hermeticPayload && hermeticPayload.available) {
+    candidates.push({ suite: "hermetic", result: hermeticPayload });
+  }
+  if (livePayload && livePayload.available) {
+    candidates.push({ suite: "live", result: livePayload });
+  }
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const hermetic = candidates.find((candidate) => candidate.suite === "hermetic");
+  const live = candidates.find((candidate) => candidate.suite === "live");
+  if (!hermetic) return live;
+  if (!live) return hermetic;
+  const hermeticTime = benchmarkResultTimestamp(hermetic.result);
+  const liveTime = benchmarkResultTimestamp(live.result);
+  if (hermeticTime > liveTime) return hermetic;
+  if (liveTime > hermeticTime) return live;
+  if (preferredSuite === "hermetic") return hermetic;
+  return live;
+}
 
 function bindBenchmarkRetry(container) {
   const retry = container.querySelector("#retry-benchmark-btn");
@@ -109,27 +160,46 @@ function renderBenchmark() {
 }
 
 async function loadBenchmark() {
-  try {
-    const result = await api("/api/benchmarks/latest");
-    if (result.available) {
-      state.benchmarkAvailable = true;
-      state.benchmark = result;
-    } else {
-      state.benchmarkAvailable = false;
-      state.benchmark = null;
-    }
+  const preferred = benchmarkPreferredSuite();
+  const [hermeticSettled, liveSettled] = await Promise.allSettled([
+    api("/api/benchmarks/latest"),
+    api("/api/benchmarks/live/latest"),
+  ]);
+  const errors = [];
+  const hermetic = hermeticSettled.status === "fulfilled" ? hermeticSettled.value : null;
+  const live = liveSettled.status === "fulfilled" ? liveSettled.value : null;
+  if (hermeticSettled.status === "rejected") errors.push(hermeticSettled.reason);
+  if (liveSettled.status === "rejected") errors.push(liveSettled.reason);
+  const selected = selectBenchmarkResult(hermetic, live, preferred);
+  if (selected) {
+    state.benchmarkAvailable = true;
+    state.benchmark = selected.result;
+    persistBenchmarkSuite(selected.suite);
     state.benchmarkError = "";
     state.benchmarkErrorKind = "";
     renderBenchmark();
-  } catch (error) {
+    return;
+  }
+  if (errors.length) {
+    const error = errors[0];
     state.benchmarkError = (error && error.message) ? String(error.message) : "Could not load benchmark";
     state.benchmarkErrorKind = "load";
     renderBenchmark();
-    toast(error.message, true);
+    toast(error && error.message ? error.message : "Could not load benchmark", true);
+    return;
   }
+  state.benchmarkAvailable = false;
+  state.benchmark = null;
+  state.benchmarkError = "";
+  state.benchmarkErrorKind = "";
+  renderBenchmark();
 }
 
 async function runBenchmark() {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const button = document.getElementById("run-benchmark-btn");
   const body = document.getElementById("benchmark-body");
   if (button) {
@@ -142,6 +212,7 @@ async function runBenchmark() {
     state.benchmarkAvailable = true;
     state.benchmarkError = "";
     state.benchmarkErrorKind = "";
+    persistBenchmarkSuite("hermetic");
     renderBenchmark();
     toast("Benchmark completed");
   } catch (error) {
@@ -159,6 +230,10 @@ async function runBenchmark() {
 }
 
 async function runLiveBenchmark() {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const button = document.getElementById("run-live-benchmark-btn");
   const body = document.getElementById("benchmark-body");
   if (button) {
@@ -169,9 +244,9 @@ async function runLiveBenchmark() {
   try {
     state.benchmark = await api("/api/benchmarks/live/run", { method: "POST" });
     state.benchmarkAvailable = true;
-    state.benchmarkSuite = "live";
     state.benchmarkError = "";
     state.benchmarkErrorKind = "";
+    persistBenchmarkSuite("live");
     renderBenchmark();
     toast("Live-web benchmark completed");
   } catch (error) {
@@ -190,4 +265,4 @@ async function runLiveBenchmark() {
 
 // ------------------------------------------------------------------ UI plumbing
 
-export { renderBenchmark, loadBenchmark, runBenchmark, runLiveBenchmark };
+export { BENCHMARK_SUITE_STORAGE_KEY, benchmarkPreferredSuite, persistBenchmarkSuite, benchmarkResultTimestamp, selectBenchmarkResult, renderBenchmark, loadBenchmark, runBenchmark, runLiveBenchmark };

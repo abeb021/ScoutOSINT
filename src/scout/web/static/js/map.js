@@ -1,4 +1,4 @@
-import { NODE_COLORS, NODE_KINDS, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, statusMarkup, themeColor } from "./core.js";
+import { NODE_COLORS, NODE_KINDS, canWrite, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, statusMarkup, themeColor } from "./core.js";
 import { openDeleteEntityModal, openDiagramNode, openEditEntityModal, openMergeEntityModal, relationshipKindLabel } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, switchTab } from "./shell.js";
@@ -267,7 +267,10 @@ function bindMapPhotoFallbacks(root) {
 
 function nodeMeta(node) {
   const bits = [];
-  if (node.status) bits.push(node.status);
+  const status = String(node.status || "").trim();
+  const statusKey = status.toLowerCase();
+  const defaultOpen = statusKey === "open" && ["question", "hypothesis", "gap"].includes(String(node.kind || ""));
+  if (status && !defaultOpen) bits.push(humanizeStatusLabel(status));
   if (node.kind === "finding" && node.evidence_ids) bits.push(`${node.evidence_ids.length} evidence`);
   if (node.kind === "entity") {
     if (node.identifiers && node.identifiers.length) bits.push(node.identifiers.slice(0, 2).join(", "));
@@ -961,9 +964,11 @@ function openMapEntityModal(node) {
       ` : `<div class="empty-note">No relationships yet.</div>`}
     </div>
     <div class="identity-inspector-actions">
+      ${canWrite() ? `
       <button type="button" class="btn btn-ghost btn-sm" data-map-edit-entity="${esc(node.id)}">Edit</button>
       <button type="button" class="btn btn-ghost btn-sm" data-map-merge-entity="${esc(node.id)}">Merge duplicate</button>
       <button type="button" class="btn btn-danger btn-sm" data-map-delete-entity="${esc(node.id)}">Delete</button>
+      ` : ""}
       <button type="button" class="btn btn-ghost btn-sm" data-map-open-chart="${esc(node.id)}">Open in link chart</button>
       <button type="button" class="btn btn-ghost btn-sm" data-map-open-dossier>Open dossier</button>
     </div>

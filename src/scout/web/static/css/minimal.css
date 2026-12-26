@@ -124,15 +124,6 @@
 }
 .menu-count.hidden { display: none; }
 
-/* Hide old badges/banner/meta — information lives in menus/artifacts now. */
-.topbar-badges,
-.ai-banner,
-.chat-pane-head,
-.sidebar-foot,
-.chat-avatar,
-.chat-msg-meta,
-.chat-bubble-actions { display: none !important; }
-
 /* Sidebar — quiet, collapsible, resizable on desktop; drawer on narrow screens. */
 .sidebar { padding: 10px 8px; gap: 8px; background: var(--sidebar); }
 .sidebar .sidebar-brand { padding: 4px 6px 6px; gap: 9px; }
@@ -526,15 +517,6 @@
   .model-select { max-width: 190px; }
 }
 
-.working-line { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
-.working-dots { display: inline-flex; gap: 3px; }
-.working-dots i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
 .chat-approval-wrap { margin: 0; max-width: min(80%, 640px); align-self: flex-start; }
 .chat-approval {
   padding: 11px 12px;
@@ -724,7 +706,7 @@
 }
 .provider-pill:hover { border-color: var(--border-strong); color: var(--text); }
 .provider-pill.active,
-.provider-pill.is-active { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); font-weight: 600; }
+.provider-pill.is-active { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }
 .providers-simple .provider-form-card { margin: 0; padding: 11px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; }
 .provider-form-head-simple { margin-bottom: 8px; }
 .provider-form-head-simple h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text); }

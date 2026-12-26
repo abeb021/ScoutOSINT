@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+import { api, esc, fmtTime, isAdmin, isRenderUnchanged, state, toast } from "./core.js";
 
 const TEAM_ROLES = ["viewer", "analyst", "admin"];
 const TEAM_ROLE_INFO = {
@@ -21,8 +21,6 @@ async function loadMe() {
   try {
     state.actor = await api("/api/me");
     state.actorError = "";
-    const badge = document.getElementById("actor-badge");
-    if (badge) badge.textContent = `actor: ${state.actor.name}, ${teamRoleLabel(state.actor.role)}`;
     renderTeam();
   } catch (error) {
     state.actorError = (error && error.message) ? String(error.message) : "Could not load current actor";
@@ -31,6 +29,12 @@ async function loadMe() {
 }
 
 async function loadTeam() {
+  if (!isAdmin()) {
+    state.team = null;
+    state.teamError = "";
+    renderTeam();
+    return;
+  }
   try {
     const data = await api("/api/team");
     state.team = data.members || [];
@@ -55,6 +59,34 @@ function renderTeam() {
     state.teamError || "",
     state.actorError || "",
   ]))) return;
+  if (!isAdmin()) {
+    const actor = state.actor;
+    if (!actor) {
+      if (state.actorError) {
+        box.innerHTML = `
+          <div class="empty-note" role="alert">
+            Could not load current actor: ${esc(state.actorError)}
+            <br><button type="button" class="btn btn-ghost btn-sm" id="retry-actor-btn">Retry</button>
+          </div>
+        `;
+        box.querySelector("#retry-actor-btn")?.addEventListener("click", () => loadMe());
+        return;
+      }
+      box.innerHTML = `<div class="empty-note" role="status">Loading actor information…</div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div class="kv-table-wrapper" style="margin-bottom:14px">
+        <table class="kv-table">
+          <tr><td>Current actor</td><td>${esc(`${actor.name} (${actor.id})`)}</td></tr>
+          <tr><td>Role</td><td class="mono">${esc(teamRoleLabel(actor.role))}</td></tr>
+          <tr><td>Access model</td><td>${TEAM_ROLES.map((role) => esc(teamRoleOptionLabel(role))).join("; ")}</td></tr>
+        </table>
+      </div>
+      <div class="empty-note" role="status">Admin role required to manage team members.</div>
+    `;
+    return;
+  }
   if (!state.team) {
     if (state.teamError) {
       box.innerHTML = `

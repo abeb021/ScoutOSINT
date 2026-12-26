@@ -1,4 +1,4 @@
-import { api, esc, prefersReducedMotion, state, toast } from "./core.js";
+import { api, canWrite, esc, isAdmin, isAnalyst, prefersReducedMotion, readOnlyMessage, state, toast } from "./core.js";
 import { captureModalFocusToken, hasActiveRun, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
 import { isCurrentModalRequest, modalRequestToken } from "./modals.js";
 
@@ -667,6 +667,10 @@ function composerModelOptions() {
 }
 
 async function loadProviderModels(options = {}) {
+  if (!isAnalyst()) {
+    if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+    return;
+  }
   const force = Boolean(options.force);
   const profiles = composerVisibleProfiles().filter(
     (profile) => profile && profile.id && (profile.available !== false || profile.id === "default")
@@ -711,12 +715,21 @@ async function loadProviderModels(options = {}) {
         fingerprint,
       };
     } catch (error) {
-      state.providerModels[profile.id] = {
-        status: "error",
-        models: [],
-        error: error?.message || "Unable to load models",
-        fingerprint,
-      };
+      if (error && error.status === 403) {
+        state.providerModels[profile.id] = {
+          status: "unavailable",
+          models: [],
+          error: null,
+          fingerprint,
+        };
+      } else {
+        state.providerModels[profile.id] = {
+          status: "error",
+          models: [],
+          error: error?.message || "Unable to load models",
+          fingerprint,
+        };
+      }
     }
   }));
   if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
@@ -771,13 +784,16 @@ function renderComposerModelSelectors() {
     if (!select) continue;
     select.innerHTML = html;
     if (chosen) select.value = chosen.value;
+    const writable = canWrite();
     const active = id === "run-model-select"
       && typeof hasActiveRun === "function"
       && hasActiveRun();
-    select.disabled = !options.length || active;
-    select.title = chosen
-      ? `LLM provider: ${chosen.label}${chosen.profileId ? ` (${chosen.profileId})` : ""}`
-      : "LLM provider and model";
+    select.disabled = !options.length || active || !writable;
+    select.title = !writable
+      ? readOnlyMessage()
+      : chosen
+        ? `LLM provider: ${chosen.label}${chosen.profileId ? ` (${chosen.profileId})` : ""}`
+        : "LLM provider and model";
     select.setAttribute("aria-label", chosen ? `Model: ${chosen.label}` : "LLM provider and model");
   }
   return chosen;
@@ -1154,7 +1170,7 @@ function renderProviderStatusPills(profile) {
   return parts.join(" ");
 }
 
-function renderProviderCard(profile, { builtin = false } = {}) {
+function renderProviderCard(profile, { builtin = false, canManage = isAdmin() } = {}) {
   const isDefault = profile.id === state.providersDefault;
   const title = profile.id === "default" ? "Environment fallback" : (profile.label || profile.id);
   const subBits = [];
@@ -1163,10 +1179,10 @@ function renderProviderCard(profile, { builtin = false } = {}) {
   if (profile.id === "default") subBits.push("environment variables");
   else subBits.push(profile.available ? "ready" : "needs setup");
   const actions = [];
-  if (!isDefault) {
+  if (canManage && !isDefault) {
     actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Set as default provider" aria-label="Set ${esc(title)} as default provider">Set as default</button>`);
   }
-  if (!builtin) {
+  if (canManage && !builtin) {
     actions.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
     actions.push(`<button class="btn btn-danger btn-sm" data-provider-delete="${esc(profile.id)}">Delete</button>`);
   }
@@ -1240,6 +1256,7 @@ function renderProvidersModal(token = null) {
   if (state.modalMode !== "providers") return;
   if (token !== null && !isCurrentModalRequest(token, "providers")) return;
   const modalToken = token === null ? modalRequestToken() : token;
+  const canManage = isAdmin();
   const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
@@ -1247,8 +1264,8 @@ function renderProvidersModal(token = null) {
   const { defaultProfile, custom } = providerBuiltins();
   const profiles = [defaultProfile, ...custom];
   const activeSummary = renderProviderActiveSummary(profiles, state.providersDefault || "default");
-  const defaultCard = renderProviderCard(defaultProfile, { builtin: true });
-  const customCards = custom.map((profile) => renderProviderCard(profile)).join("");
+  const defaultCard = renderProviderCard(defaultProfile, { builtin: true, canManage });
+  const customCards = custom.map((profile) => renderProviderCard(profile, { canManage })).join("");
   const customEmpty = custom.length
     ? ""
     : `<div class="empty-note">No connected providers yet.</div>`;
@@ -1290,7 +1307,9 @@ function renderProvidersModal(token = null) {
   document.getElementById("modal-content").innerHTML = `
     <div class="providers-modal providers-simple">
       ${state.providersError ? `<div class="provider-notice">Provider API unavailable (${esc(state.providersError)}).</div>` : ""}
+      ${!canManage ? `<div class="provider-notice">Admin role required to change AI providers.</div>` : ""}
       ${activeSummary}
+      ${canManage ? `
       <section class="provider-block">
         <div class="provider-simple-head">
           <h3>${editing ? "Edit provider" : "Add provider"}</h3>
@@ -1350,7 +1369,7 @@ function renderProvidersModal(token = null) {
             <button type="button" class="btn btn-ghost btn-sm" id="provider-reset-btn">${editing ? "Cancel edit" : "Reset"}</button>
           </div>
         </div>
-      </section>
+      </section>` : ""}
       <div id="provider-test-result" class="provider-test-result hidden" role="status" aria-live="polite"></div>
       <section class="provider-block">
         <div class="provider-simple-head">
@@ -1364,14 +1383,16 @@ function renderProvidersModal(token = null) {
       </section>
     </div>
   `;
-  fillProviderForm(editing || selectedPreset.profile);
-  renderProviderTestResult();
-  if (selectedPreset.key === "opencode-go") {
-    void loadOpenCodeCatalog().then((models) => {
-      if (!isCurrentModalRequest(modalToken, "providers")) return;
-      if (providerSelectedPreset().key !== "opencode-go") return;
-      applyOpenCodeCatalogOptions(models);
-    });
+  if (canManage) {
+    fillProviderForm(editing || selectedPreset.profile);
+    renderProviderTestResult();
+    if (selectedPreset.key === "opencode-go") {
+      void loadOpenCodeCatalog().then((models) => {
+        if (!isCurrentModalRequest(modalToken, "providers")) return;
+        if (providerSelectedPreset().key !== "opencode-go") return;
+        applyOpenCodeCatalogOptions(models);
+      });
+    }
   }
   document.querySelectorAll("[data-provider-preset]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1457,6 +1478,10 @@ async function refreshProvidersAfterChange(isCurrent = null) {
 }
 
 async function setDefaultProviderProfile(profileId) {
+  if (!isAdmin()) {
+    toast("Admin role required to change AI providers.", true);
+    return;
+  }
   const isCurrent = providerRequestGuard();
   try {
     const next = await api(`/api/providers/${encodeURIComponent(profileId)}/default`, {
@@ -1476,6 +1501,10 @@ async function setDefaultProviderProfile(profileId) {
 }
 
 async function deleteProviderProfile(profileId) {
+  if (!isAdmin()) {
+    toast("Admin role required to change AI providers.", true);
+    return;
+  }
   if (!window.confirm(`Delete provider profile "${profileId}"?`)) return;
   const isCurrent = providerRequestGuard();
   try {
@@ -1498,6 +1527,10 @@ async function deleteProviderProfile(profileId) {
 }
 
 async function saveProviderProfile() {
+  if (!isAdmin()) {
+    toast("Admin role required to change AI providers.", true);
+    return;
+  }
   const isCurrent = providerRequestGuard();
   setProviderFormError("");
   let profile;
@@ -1541,6 +1574,10 @@ async function saveProviderProfile() {
 }
 
 async function testProviderForm() {
+  if (!isAdmin()) {
+    toast("Admin role required to test AI providers.", true);
+    return;
+  }
   setProviderFormError("");
   let profile;
   try {

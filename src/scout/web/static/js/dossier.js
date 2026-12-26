@@ -1,4 +1,4 @@
-import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state, statusMarkup } from "./core.js";
+import { canWrite, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state, statusMarkup } from "./core.js";
 import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { loadDossier, switchTab } from "./shell.js";
@@ -183,7 +183,7 @@ function dossierEmptyMarkup() {
       <h3>No dossier data yet</h3>
       <p>The dossier will show findings, sources, and identities as Scout works.</p>
       <div class="dossier-empty-actions">
-        <button class="btn" data-dossier-run>Write a question</button>
+        ${canWrite() ? `<button class="btn" data-dossier-run>Write a question</button>` : ""}
         <button class="btn btn-ghost" data-dossier-open-tab="evidence">View retained evidence</button>
       </div>
     </div>
@@ -453,7 +453,7 @@ function renderDossier() {
               </div>
             ` : ""}
             ${entity?.notes ? `<p class="muted small entity-notes">${esc(entity.notes)}</p>` : ""}
-            ${entity?.id ? `
+            ${entity?.id && canWrite() ? `
               <div class="entity-card-actions row wrap gap-sm">
                 <button type="button" class="btn btn-ghost btn-sm" data-dossier-edit-entity="${esc(entity.id)}">Edit</button>
                 <button type="button" class="btn btn-ghost btn-sm" data-dossier-merge-entity="${esc(entity.id)}">Merge duplicate</button>
@@ -686,21 +686,23 @@ function renderDossier() {
 
 function bindDossierEvents(container) {
   hydrateProxiedPhotos(container);
-  container.querySelectorAll("[data-dossier-edit-entity]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (typeof openEditEntityModal === "function") openEditEntityModal(btn.dataset.dossierEditEntity);
+  if (canWrite()) {
+    container.querySelectorAll("[data-dossier-edit-entity]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (typeof openEditEntityModal === "function") openEditEntityModal(btn.dataset.dossierEditEntity);
+      });
     });
-  });
-  container.querySelectorAll("[data-dossier-merge-entity]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (typeof openMergeEntityModal === "function") openMergeEntityModal(btn.dataset.dossierMergeEntity);
+    container.querySelectorAll("[data-dossier-merge-entity]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (typeof openMergeEntityModal === "function") openMergeEntityModal(btn.dataset.dossierMergeEntity);
+      });
     });
-  });
-  container.querySelectorAll("[data-dossier-delete-entity]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (typeof openDeleteEntityModal === "function") openDeleteEntityModal(btn.dataset.dossierDeleteEntity);
+    container.querySelectorAll("[data-dossier-delete-entity]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (typeof openDeleteEntityModal === "function") openDeleteEntityModal(btn.dataset.dossierDeleteEntity);
+      });
     });
-  });
+  }
   container.querySelectorAll("[data-open-evidence]").forEach((link) => {
     link.addEventListener("click", (event) => {
       event.preventDefault();

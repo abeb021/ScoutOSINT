@@ -107,7 +107,6 @@
 .artifacts-pane .tab.tab-secondary.active,
 .artifact-more-menu .tab.tab-secondary.active {
   color: color-mix(in srgb, var(--accent) 62%, var(--text));
-  font-weight: 550;
 }
 
 /* Compact overflow menu for Benchmark / Team */
