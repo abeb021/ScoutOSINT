@@ -63,7 +63,7 @@ Routes are deep-linkable and reload-safe: `/`, `/cases/{id}`, `/cases/{id}/artif
 docker compose up --build
 ```
 
-Open <http://127.0.0.1:8765>. The container runs as a non-root user, binds only to localhost, and persists state in `./scout-data`. Optional provider environment variables are shown in `docker-compose.yml`.
+Open <http://127.0.0.1:8765>. The container runs as a non-root user, opts in explicitly to non-loopback binding with `--allow-remote-ui` while Compose publishes only `127.0.0.1:8765`, and persists state in `./scout-data`. Optional provider environment variables are shown in `docker-compose.yml`.
 
 ---
 
