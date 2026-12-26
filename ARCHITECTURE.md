@@ -141,6 +141,19 @@ Under `<data_dir>/`:
   manifests, and case bundles.
 - Export/backup zips contain case data and an integrity manifest;
   `backup.py` restores only allowlisted paths and excludes tokens/logs.
+- `.scout.lock` — advisory exclusive `flock` held by the single write-enabled
+  `ScoutService` or maintenance process. A second service on the same data dir is
+  refused (`DataDirectoryLockedError`) instead of racing recovery/mutations;
+  CLI encrypt/decrypt/backup/restore acquire the same lock and fail cleanly while
+  a server holds it. The HTTP backup route reuses the running service's held lock.
+- Restore quiesces live work first (stop scheduler/auto-prune, cancel/join active
+  runs with a bounded timeout, close cached SQLite stores/media cache), blocks
+  mutations while files swap, then reloads stores/team/providers/MCP gateway/
+  redactor and restarts schedulers (rolling back service references on failure).
+- `ScoutService.close()` is idempotent: it signals engine stopping checks,
+  cancels/joins worker threads with a timeout, interrupts MCP child processes,
+  closes cached stores/media proxy/provider/gateway resources, and releases the
+  data-dir lock last.
 
 Branches are event-log projections filtered by `branch_id`. Forking copies the
 current map state into a new branch; merging applies new/updated nodes and edges

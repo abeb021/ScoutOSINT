@@ -274,7 +274,11 @@ def _cmd_export_case(args: argparse.Namespace) -> int:
 def _cmd_backup(args: argparse.Namespace) -> int:
     from .backup import create_backup
 
-    result = create_backup(_resolve_data_dir(args.data_dir), Path(args.output))
+    try:
+        result = create_backup(_resolve_data_dir(args.data_dir), Path(args.output))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     _print_json(result)
     return 0
 
@@ -282,11 +286,15 @@ def _cmd_backup(args: argparse.Namespace) -> int:
 def _cmd_restore(args: argparse.Namespace) -> int:
     from .backup import restore_backup
 
-    result = restore_backup(
-        Path(args.archive),
-        _resolve_data_dir(args.data_dir),
-        overwrite=args.overwrite,
-    )
+    try:
+        result = restore_backup(
+            Path(args.archive),
+            _resolve_data_dir(args.data_dir),
+            overwrite=args.overwrite,
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     _print_json(result)
     return 0
 

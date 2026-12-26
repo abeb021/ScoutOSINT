@@ -1122,18 +1122,19 @@ def test_active_service_lock_prevents_other_instance_recovering_live_run(tmp_pat
             authorization="Test only",
         )
         run = first.create_run_record(case.id, mode=AutonomyMode.RESTRICTED)
-        second = ScoutService(
-            data_dir=data_dir,
-            provider=ScriptedProvider([]),
-            token="test-token",
-        )
-        try:
-            current = second.manager.get_store(case.id).get_run(run.id)
-            assert current is not None
-            assert current.status is RunStatus.RUNNING
-            assert current.error is None
-        finally:
-            second.close()
+        from scout.security.data_lock import DataDirectoryLockedError
+
+        with pytest.raises(DataDirectoryLockedError):
+            ScoutService(
+                data_dir=data_dir,
+                provider=ScriptedProvider([]),
+                token="test-token",
+            )
+        # The locked-out instance never recovered/overwrote the live run.
+        current = first.manager.get_store(case.id).get_run(run.id)
+        assert current is not None
+        assert current.status is RunStatus.RUNNING
+        assert current.error is None
     finally:
         first.close()
 

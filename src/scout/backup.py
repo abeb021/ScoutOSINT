@@ -26,6 +26,7 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from .domain.base import NonEmptyStr, ScoutModel, UtcDatetime, utc_now
 from .mcp_config import validate_config_for_api, validate_unique_server_ids
+from .security.data_lock import data_dir_lock
 from .store.case_store import StoreManager
 from .store.models import WatchlistChangeRecord, WatchlistRecord, WatchlistRunRecord
 from .team import TeamMember
@@ -239,6 +240,13 @@ def _prepare_config_for_backup(name: str, data: bytes) -> bytes:
 
 
 def create_backup(data_dir: Path, output: Path) -> dict[str, Any]:
+    """Create a backup archive while holding the exclusive data-dir lock."""
+
+    with data_dir_lock(data_dir):
+        return _create_backup_locked(data_dir, output)
+
+
+def _create_backup_locked(data_dir: Path, output: Path) -> dict[str, Any]:
     """Create a portable zip backup of cases and safe config (excluding token/logs).
 
     ``team.json`` is included for local RBAC continuity but only contains hashed
@@ -557,9 +565,18 @@ def restore_backup(
     The archive is fully classified, staged, size-checked, and config-validated
     before any target file is touched. Commit uses per-file atomic replacement
     with rollback if any replacement fails, and removes stale SQLite WAL/SHM/journal
-    sidecars when a case database is restored over an existing database.
+    sidecars when a case database is restored over an existing database. The
+    exclusive data-dir lock is held for the whole operation so no live service or
+    other maintenance process can write concurrently.
     """
 
+    with data_dir_lock(data_dir):
+        return _restore_backup_locked(archive_path, data_dir, overwrite=overwrite)
+
+
+def _restore_backup_locked(
+    archive_path: Path, data_dir: Path, *, overwrite: bool = False
+) -> dict[str, Any]:
     root = Path(data_dir).expanduser().resolve()
     archive_file = Path(archive_path).expanduser().resolve()
     root_existed = root.exists()

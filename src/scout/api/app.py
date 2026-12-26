@@ -24,8 +24,6 @@ from starlette.concurrency import run_in_threadpool
 from ..attachment_sandbox import sanitize_filename
 from ..branch_ops import MergeConflictError
 from ..dossier import format_dossier_markdown
-from ..mcp_config import MCPConfigStore
-from ..providers.profiles import ProviderConfigStore
 from ..runtime.diagram import (
     LINK_CHART_SCHEMA,
     diagram_download_filename,
@@ -35,16 +33,15 @@ from ..runtime.diagram import (
 )
 from ..runtime.report import ReportBuilder
 from ..runtime.service import ScoutService
-from ..store.case_store import SCHEMA_VERSION, StoreManager
+from ..store.case_store import SCHEMA_VERSION
 from ..store.models import ApprovalStatus, RunStatus
-from ..store.watchlist_store import WatchlistStore
 from ..streaming import (
     DEFAULT_STREAM_TIMEOUT,
     TERMINAL_EVENT_TYPES,
     sse_event_stream,
     validate_stream_params,
 )
-from ..team import ActorContext, Role, TeamManager, role_allows
+from ..team import ActorContext, Role, role_allows
 from ..tools.gateway import MCPServerConfig
 from .models import (
     ApprovalResolveRequest,
@@ -153,33 +150,9 @@ def require_admin(
 
 
 def _reinitialize_service_after_restore(service_obj: ScoutService) -> None:
-    """Recreate file-backed stores and the MCP gateway after restoring files.
+    """Compatibility wrapper around the service restore lifecycle hooks."""
 
-    TeamManager caches members/token hashes in memory, WatchlistStore caches parsed
-    state, and the MCP gateway holds launched server processes/config. Replacing
-    them makes revoked tokens fail immediately and restored admins/config work
-    without a server restart. File validation happens in ``restore_backup`` before
-    any swap; gateway reload failure restores the previous MCP config store and
-    leaves the existing gateway intact so the error can be reported cleanly.
-    """
-
-    data_dir = service_obj.data_dir
-    old_mcp_store = service_obj.mcp_config_store
-    new_manager = StoreManager(data_dir)
-    new_watchlists = WatchlistStore(data_dir)
-    new_team = TeamManager(data_dir, service_obj.token)
-    new_provider_store = ProviderConfigStore(data_dir)
-    new_mcp_store = MCPConfigStore(data_dir, env_config_path=old_mcp_store.env_config_path)
-    service_obj.mcp_config_store = new_mcp_store
-    try:
-        service_obj.reload_gateway()
-    except Exception:
-        service_obj.mcp_config_store = old_mcp_store
-        raise
-    service_obj.manager = new_manager
-    service_obj.watchlist_store = new_watchlists
-    service_obj.team = new_team
-    service_obj.provider_store = new_provider_store
+    service_obj.finish_restore()
 
 
 def create_app(service: ScoutService | None = None) -> FastAPI:
@@ -1282,10 +1255,11 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         service_obj = current_service(request)
 
         def _build_backup() -> bytes:
-            with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
-                archive_path = Path(tmp) / "scout-backup.zip"
-                create_backup(service_obj.data_dir, archive_path)
-                return archive_path.read_bytes()
+            with service_obj.data_lock.maintenance():
+                with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
+                    archive_path = Path(tmp) / "scout-backup.zip"
+                    create_backup(service_obj.data_dir, archive_path)
+                    return archive_path.read_bytes()
 
         data = await run_in_threadpool(_build_backup)
         return Response(
@@ -1310,22 +1284,24 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         service_obj = current_service(request)
 
         def _restore_and_reload() -> dict[str, Any]:
-            previous_interval = service_obj.watchlist_scheduler_interval
-            service_obj.stop_watchlist_scheduler()
+            service_obj.begin_restore()
+            finished = False
             try:
-                with tempfile.TemporaryDirectory(prefix="scout-restore-") as tmp:
-                    archive_path = Path(tmp) / "scout-backup.zip"
-                    archive_path.write_bytes(body)
-                    result = restore_backup(
-                        archive_path,
-                        service_obj.data_dir,
-                        overwrite=overwrite,
-                    )
+                with service_obj.data_lock.maintenance():
+                    with tempfile.TemporaryDirectory(prefix="scout-restore-") as tmp:
+                        archive_path = Path(tmp) / "scout-backup.zip"
+                        archive_path.write_bytes(body)
+                        result = restore_backup(
+                            archive_path,
+                            service_obj.data_dir,
+                            overwrite=overwrite,
+                        )
                 _reinitialize_service_after_restore(service_obj)
+                finished = True
                 return result
             finally:
-                if previous_interval is not None:
-                    service_obj.start_watchlist_scheduler(previous_interval)
+                if not finished:
+                    service_obj.abort_restore()
 
         return await run_in_threadpool(_restore_and_reload)
 
