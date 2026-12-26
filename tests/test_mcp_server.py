@@ -1,11 +1,76 @@
 from __future__ import annotations
 
+import io
+import json
+import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scout.tools.gateway import MCPGateway, MCPServerConfig, ToolGatewayError
+
+READ_ONLY_TOOL_NAMES = {
+    "scout_list_cases",
+    "scout_get_case",
+    "scout_get_map",
+    "scout_list_evidence",
+    "scout_list_playbooks",
+    "scout_list_skills",
+    "scout_get_skill",
+    "scout_get_run",
+    "scout_list_runs",
+    "scout_list_approvals",
+    "scout_get_report",
+    "scout_get_dossier",
+    "scout_get_diagram",
+}
+WRITE_TOOL_NAMES = {
+    "scout_create_case",
+    "scout_start_run",
+    "scout_resolve_approval",
+    "scout_add_entity",
+    "scout_update_entity",
+    "scout_delete_entity",
+    "scout_merge_entities",
+    "scout_add_relationship",
+    "scout_run_benchmark",
+}
+VALID_WRITE_ARGS = {
+    "scout_create_case": {
+        "title": "title",
+        "question": "question",
+        "selector": "selector",
+        "scope": "scope",
+        "authorization": "authorization",
+    },
+    "scout_start_run": {"case_id": "case_x", "mode": "unrestricted"},
+    "scout_resolve_approval": {
+        "case_id": "case_x",
+        "approval_id": "appr_x",
+        "approved": True,
+        "approval_token": "token",
+    },
+    "scout_add_entity": {"case_id": "case_x", "name": "Demo"},
+    "scout_update_entity": {"case_id": "case_x", "entity_id": "ent_x"},
+    "scout_delete_entity": {"case_id": "case_x", "entity_id": "ent_x"},
+    "scout_merge_entities": {"case_id": "case_x", "target_id": "ent_x"},
+    "scout_add_relationship": {
+        "case_id": "case_x",
+        "source_id": "ent_a",
+        "target_id": "ent_b",
+        "kind": "uses",
+    },
+    "scout_run_benchmark": {},
+}
+
+
+def _json_payload(response: dict[str, Any] | None) -> dict[str, Any]:
+    assert response is not None
+    result = response["result"]
+    payload: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return payload
 
 
 def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
@@ -16,6 +81,7 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         env={
             "SCOUT_DATA_DIR": str(tmp_path / "data"),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "SCOUT_MCP_ALLOW_WRITE": "1",
         },
     )
     with MCPGateway([config], timeout=20) as gateway:
@@ -240,3 +306,330 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
 
         with pytest.raises(ToolGatewayError, match="case_missing"):
             gateway.call_tool("scout.scout_get_case", {"case_id": "case_missing"})
+
+
+def _clear_mcp_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scout.mcp_server import server as mcp_server
+
+    for name in (
+        mcp_server.ALLOW_WRITE_ENV,
+        mcp_server.ALLOW_UNRESTRICTED_ENV,
+        mcp_server.APPROVAL_TOKEN_ENV,
+        mcp_server.OPERATOR_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_scout_mcp_server_is_read_only_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scout.mcp_server import server as mcp_server
+
+    _clear_mcp_env(monkeypatch)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "data"))
+
+    def fail_service() -> object:
+        raise AssertionError("service must not be started for refused tools")
+
+    monkeypatch.setattr(mcp_server, "get_service", fail_service)
+    listed = mcp_server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert listed is not None
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+    assert names == READ_ONLY_TOOL_NAMES
+    assert names.isdisjoint(WRITE_TOOL_NAMES)
+
+    for name in sorted(WRITE_TOOL_NAMES):
+        response = mcp_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": VALID_WRITE_ARGS[name]},
+            }
+        )
+        assert response is not None
+        assert response["result"]["isError"] is True
+        payload = _json_payload(response)
+        assert payload["status"] == "permission_denied"
+        assert payload["reason"] == "write_disabled"
+        assert payload["tool"] == name
+        assert "--allow-write" in payload["how_to_enable"]
+        assert mcp_server.ALLOW_WRITE_ENV in payload["how_to_enable"]
+
+
+def test_scout_mcp_server_write_opt_in_and_unrestricted_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scout.domain.policy import AutonomyMode
+    from scout.mcp_server import server as mcp_server
+
+    _clear_mcp_env(monkeypatch)
+    monkeypatch.setenv(mcp_server.ALLOW_WRITE_ENV, "1")
+
+    class FakeRun:
+        def model_dump(self, mode: str = "json") -> dict[str, str]:
+            return {"id": "run_1", "status": "completed"}
+
+    class FakeService:
+        def __init__(self) -> None:
+            self.start_calls: list[dict[str, object]] = []
+            self.resolve_calls: list[dict[str, object]] = []
+
+        def start_run(
+            self,
+            case_id: str,
+            *,
+            mode: AutonomyMode,
+            playbook: str,
+            max_steps: int,
+            background: bool = False,
+        ) -> FakeRun:
+            self.start_calls.append(
+                {
+                    "case_id": case_id,
+                    "mode": mode,
+                    "playbook": playbook,
+                    "max_steps": max_steps,
+                    "background": background,
+                }
+            )
+            return FakeRun()
+
+        def resolve_approval(self, *args: object, **kwargs: object) -> dict[str, object]:
+            self.resolve_calls.append({"args": args, "kwargs": kwargs})
+            return {"approval": {"id": "appr_x"}}
+
+    fake = FakeService()
+    monkeypatch.setattr(mcp_server, "get_service", lambda: fake)
+
+    listed = mcp_server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+    assert listed is not None
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+    assert names == READ_ONLY_TOOL_NAMES | (WRITE_TOOL_NAMES - {"scout_resolve_approval"})
+
+    # Approval resolution stays hidden/refused until a server credential is configured.
+    resolve_response = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_resolve_approval",
+                "arguments": VALID_WRITE_ARGS["scout_resolve_approval"],
+            },
+        }
+    )
+    resolve_payload = _json_payload(resolve_response)
+    assert resolve_response is not None
+    assert resolve_response["result"]["isError"] is True
+    assert resolve_payload["status"] == "permission_denied"
+    assert resolve_payload["reason"] == "approval_token_not_configured"
+    assert fake.resolve_calls == []
+
+    unrestricted = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_start_run",
+                "arguments": {"case_id": "case_x", "mode": "unrestricted"},
+            },
+        }
+    )
+    assert unrestricted is not None
+    assert unrestricted["result"]["isError"] is True
+    payload = _json_payload(unrestricted)
+    assert payload["status"] == "permission_denied"
+    assert payload["reason"] == "unrestricted_mode_disabled"
+    assert "--allow-unrestricted" in payload["how_to_enable"]
+    assert mcp_server.ALLOW_UNRESTRICTED_ENV in payload["how_to_enable"]
+    assert fake.start_calls == []
+
+    restricted = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_start_run",
+                "arguments": {"case_id": "case_x", "mode": "restricted"},
+            },
+        }
+    )
+    assert restricted is not None
+    assert restricted["result"]["isError"] is False
+    restricted_mode = fake.start_calls[-1]["mode"]
+    assert restricted_mode == AutonomyMode.RESTRICTED
+
+    monkeypatch.setenv(mcp_server.ALLOW_UNRESTRICTED_ENV, "1")
+    unrestricted_ok = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_start_run",
+                "arguments": {"case_id": "case_x", "mode": "unrestricted"},
+            },
+        }
+    )
+    assert unrestricted_ok is not None
+    assert unrestricted_ok["result"]["isError"] is False
+    unrestricted_mode = fake.start_calls[-1]["mode"]
+    assert unrestricted_mode == AutonomyMode.UNRESTRICTED
+
+
+def test_scout_mcp_server_approval_requires_credential_and_records_operator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scout.mcp_server import server as mcp_server
+
+    _clear_mcp_env(monkeypatch)
+    monkeypatch.setenv(mcp_server.ALLOW_WRITE_ENV, "1")
+    monkeypatch.setenv(mcp_server.APPROVAL_TOKEN_ENV, "s3cret-token")
+    monkeypatch.setenv(mcp_server.OPERATOR_ENV, "alice")
+
+    class FakeService:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def resolve_approval(
+            self,
+            case_id: str,
+            approval_id: str,
+            *,
+            approved: bool,
+            note: str | None = None,
+            background: bool = False,
+            operator: str | None = None,
+        ) -> dict[str, object]:
+            self.calls.append(
+                {
+                    "case_id": case_id,
+                    "approval_id": approval_id,
+                    "approved": approved,
+                    "note": note,
+                    "background": background,
+                    "operator": operator,
+                }
+            )
+            return {"approval": {"id": approval_id, "status": "approved" if approved else "denied"}}
+
+    fake = FakeService()
+    monkeypatch.setattr(mcp_server, "get_service", lambda: fake)
+
+    listed = mcp_server.handle_message({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
+    assert listed is not None
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+    assert "scout_resolve_approval" in names
+
+    for extra, expected_reason in (
+        ({}, "approval_token_required"),
+        ({"approval_token": "wrong-token"}, "approval_token_invalid"),
+    ):
+        response = mcp_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "scout_resolve_approval",
+                    "arguments": {
+                        "case_id": "case_x",
+                        "approval_id": "appr_x",
+                        "approved": True,
+                        **extra,
+                    },
+                },
+            }
+        )
+        assert response is not None
+        assert response["result"]["isError"] is True
+        payload = _json_payload(response)
+        assert payload["status"] == "permission_denied"
+        assert payload["reason"] == expected_reason
+        assert fake.calls == []
+
+    approved = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_resolve_approval",
+                "arguments": {
+                    "case_id": "case_x",
+                    "approval_id": "appr_x",
+                    "approved": True,
+                    "note": "verified",
+                    "approval_token": "s3cret-token",
+                },
+            },
+        }
+    )
+    assert approved is not None
+    assert approved["result"]["isError"] is False
+    assert fake.calls[-1] == {
+        "case_id": "case_x",
+        "approval_id": "appr_x",
+        "approved": True,
+        "note": "verified",
+        "background": False,
+        "operator": "alice",
+    }
+
+    monkeypatch.delenv(mcp_server.OPERATOR_ENV, raising=False)
+    default_operator = mcp_server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "scout_resolve_approval",
+                "arguments": {
+                    "case_id": "case_x",
+                    "approval_id": "appr_y",
+                    "approved": False,
+                    "approval_token": "s3cret-token",
+                },
+            },
+        }
+    )
+    assert default_operator is not None
+    assert default_operator["result"]["isError"] is False
+    assert fake.calls[-1]["operator"] == "mcp-operator"
+
+
+def test_scout_mcp_server_cli_and_main_opt_in_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scout.cli import build_parser
+    from scout.mcp_server import server as mcp_server
+
+    args = build_parser().parse_args(["mcp-server", "--allow-write", "--allow-unrestricted"])
+    captured: dict[str, object] = {}
+    original_main = mcp_server.main
+    monkeypatch.setattr(
+        mcp_server,
+        "main",
+        lambda argv=None: captured.setdefault("argv", argv),
+    )
+    assert args.func(args) == 0
+    assert captured["argv"] == ["--allow-write", "--allow-unrestricted"]
+    monkeypatch.setattr(mcp_server, "main", original_main)
+
+    _clear_mcp_env(monkeypatch)
+    stdin = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}) + "\n")
+    stdout = io.StringIO()
+    monkeypatch.setattr("sys.stdin", stdin)
+    monkeypatch.setattr("sys.stdout", stdout)
+    try:
+        mcp_server.main(["--allow-write"])
+    finally:
+        os.environ.pop(mcp_server.ALLOW_WRITE_ENV, None)
+    response = json.loads(stdout.getvalue().strip())
+    names = {tool["name"] for tool in response["result"]["tools"]}
+    assert "scout_create_case" in names
+    assert "scout_start_run" in names
+    assert "scout_resolve_approval" not in names
