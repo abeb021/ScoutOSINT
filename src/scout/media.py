@@ -21,7 +21,7 @@ import socket
 import tempfile
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -198,17 +198,32 @@ class MediaProxy:
 
     # ------------------------------------------------------------------ public
 
-    def fetch(self, url: str) -> MediaResult:
+    def fetch(
+        self,
+        url: str,
+        *,
+        case_id: str | None = None,
+        evidence_id: str | None = None,
+    ) -> MediaResult:
         # Cheap syntactic/blocked-host validation only. Full DNS validation is
         # deferred to the network path so cache hits never resolve hostnames.
         cleaned, _, _ = self._parse_url(url)
         with self._url_flight(cleaned):
             cached = self._cache_read(cleaned)
             if cached is not None:
+                if case_id or evidence_id:
+                    self.associate(cleaned, case_id=case_id, evidence_id=evidence_id)
                 return cached
             content, content_type = self._download(cleaned)
             digest = hashlib.sha256(content).hexdigest()
-            self._cache_write(cleaned, content, content_type, digest)
+            self._cache_write(
+                cleaned,
+                content,
+                content_type,
+                digest,
+                case_id=case_id,
+                evidence_id=evidence_id,
+            )
             return MediaResult(
                 content=content,
                 content_type=content_type,
@@ -216,6 +231,46 @@ class MediaProxy:
                 from_cache=False,
                 url=cleaned,
             )
+
+    def associate(
+        self,
+        url: str,
+        *,
+        case_id: str | None = None,
+        evidence_id: str | None = None,
+    ) -> None:
+        """Attach retention ownership metadata to a cached URL without refetching."""
+
+        if not case_id and not evidence_id:
+            return
+        key = self._meta_key(url.strip())
+        with self._lock:
+            self._ensure_index_locked()
+            entry = self._lru.get(key)
+            if entry is None:
+                meta_path = self.meta_dir / f"{key}.json"
+                if not meta_path.exists():
+                    return
+                entry = self._reload_entry_locked(key, meta_path)
+                if entry is None:
+                    return
+            changed = False
+            if case_id:
+                owners = entry.raw.get("case_ids")
+                case_ids = [str(item) for item in owners] if isinstance(owners, list) else []
+                if str(case_id) not in case_ids:
+                    case_ids.append(str(case_id))
+                    entry.raw["case_ids"] = case_ids
+                    changed = True
+            if evidence_id:
+                owners = entry.raw.get("evidence_ids")
+                evidence_ids = [str(item) for item in owners] if isinstance(owners, list) else []
+                if str(evidence_id) not in evidence_ids:
+                    evidence_ids.append(str(evidence_id))
+                    entry.raw["evidence_ids"] = evidence_ids
+                    changed = True
+            if changed:
+                entry.dirty = True
 
     def close(self) -> None:
         """Flush lazy metadata updates and close the internally-owned HTTP client."""
@@ -226,64 +281,134 @@ class MediaProxy:
         if client is not None:
             client.close()
 
-    def purge_expired(self, cutoff: datetime) -> dict[str, int]:
-        """Remove cached media last accessed at or before ``cutoff``.
+    @staticmethod
+    def _entry_strings(raw: dict[str, object], field: str) -> set[str]:
+        value = raw.get(field)
+        if not isinstance(value, list):
+            return set()
+        return {str(item) for item in value if isinstance(item, str) and item}
 
-        Used by retention pruning to drop cached remote images that may be
-        derived from expired cases. Entries that are newer than ``cutoff`` are
-        kept; orphaned object files without metadata are also removed.
+    def _purge_matching_locked(
+        self,
+        predicate: Callable[[str, _CacheEntry], bool],
+    ) -> dict[str, int]:
+        self._ensure_index_locked()
+        entries_removed = 0
+        bytes_removed = 0
+        for key, entry in list(self._lru.items()):
+            if not predicate(key, entry):
+                continue
+            dropped = self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
+            if dropped is not None:
+                entries_removed += 1
+                bytes_removed += dropped.size
+        objects_removed = 0
+        if self.objects_dir.exists():
+            referenced = set(self._digest_refs)
+            for object_path in self.objects_dir.iterdir():
+                if not object_path.is_file() or object_path.name in referenced:
+                    continue
+                try:
+                    object_path.unlink()
+                    objects_removed += 1
+                except OSError:
+                    continue
+        if self._verified_objects:
+            self._verified_objects = {
+                digest: stat
+                for digest, stat in self._verified_objects.items()
+                if digest in self._digest_refs
+            }
+        return {
+            "entries_removed": entries_removed,
+            "objects_removed": objects_removed,
+            "bytes_removed": bytes_removed,
+        }
+
+    def purge_associated(
+        self,
+        *,
+        case_ids: Iterable[str] = (),
+        evidence_ids: Iterable[str] = (),
+        urls: Iterable[str] = (),
+    ) -> dict[str, int]:
+        """Remove cached media associated with pruned cases, evidence, or URLs.
+
+        Ownership is recorded explicitly (``case_ids`` / ``evidence_ids``) by
+        callers that know the originating case/evidence, and evidence
+        ``source_url`` values can be matched directly. Entries without an
+        association to the requested owners are left untouched, so purging an
+        expired case never deletes another active case's cached media.
+        """
+
+        wanted_cases = {str(item) for item in case_ids if item}
+        wanted_evidence = {str(item) for item in evidence_ids if item}
+        wanted_urls = {str(item).strip() for item in urls if isinstance(item, str) and item.strip()}
+        if not wanted_cases and not wanted_evidence and not wanted_urls:
+            return {"entries_removed": 0, "objects_removed": 0, "bytes_removed": 0}
+
+        def match(_key: str, entry: _CacheEntry) -> bool:
+            raw_url = entry.raw.get("url")
+            if isinstance(raw_url, str) and raw_url.strip() in wanted_urls:
+                return True
+            if wanted_cases and self._entry_strings(entry.raw, "case_ids") & wanted_cases:
+                return True
+            if wanted_evidence and (
+                self._entry_strings(entry.raw, "evidence_ids") & wanted_evidence
+            ):
+                return True
+            return False
+
+        with self._lock:
+            return self._purge_matching_locked(match)
+
+    def purge_expired(
+        self,
+        cutoff: datetime,
+        *,
+        exclude_urls: Iterable[str] = (),
+        exclude_case_ids: Iterable[str] = (),
+    ) -> dict[str, int]:
+        """Remove legacy cached media last accessed at or before ``cutoff``.
+
+        Used only as a fallback for unassociated cache entries when retention
+        cannot attribute them to a case/evidence. Entries referenced by an
+        active case URL or association are excluded; orphaned object files
+        without metadata are also removed.
         """
 
         if cutoff.tzinfo is None:
             cutoff = cutoff.replace(tzinfo=UTC)
+        excluded_urls = {
+            str(item).strip() for item in exclude_urls if isinstance(item, str) and item.strip()
+        }
+        excluded_cases = {str(item) for item in exclude_case_ids if item}
+
+        def match(_key: str, entry: _CacheEntry) -> bool:
+            raw_url = entry.raw.get("url")
+            if isinstance(raw_url, str) and raw_url.strip() in excluded_urls:
+                return False
+            if excluded_cases and self._entry_strings(entry.raw, "case_ids") & excluded_cases:
+                return False
+            # Entries with explicit retention ownership are handled only by
+            # purge_associated so active cases' owned media cannot age out here.
+            if self._entry_strings(entry.raw, "case_ids") or self._entry_strings(
+                entry.raw, "evidence_ids"
+            ):
+                return False
+            raw_ts = entry.raw.get("last_accessed") or entry.raw.get("stored_at")
+            if isinstance(raw_ts, str):
+                try:
+                    parsed = datetime.fromisoformat(raw_ts)
+                except ValueError:
+                    return True
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed <= cutoff
+            return True
+
         with self._lock:
-            self._ensure_index_locked()
-            entries_removed = 0
-            bytes_removed = 0
-            for key, entry in list(self._lru.items()):
-                raw_ts = entry.raw.get("last_accessed") or entry.raw.get("stored_at")
-                remove = False
-                if isinstance(raw_ts, str):
-                    try:
-                        parsed = datetime.fromisoformat(raw_ts)
-                    except ValueError:
-                        parsed = None
-                    if parsed is None:
-                        remove = True
-                    else:
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=UTC)
-                        remove = parsed <= cutoff
-                else:
-                    remove = True
-                if not remove:
-                    continue
-                dropped = self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
-                if dropped is not None:
-                    entries_removed += 1
-                    bytes_removed += dropped.size
-            objects_removed = 0
-            if self.objects_dir.exists():
-                referenced = set(self._digest_refs)
-                for object_path in self.objects_dir.iterdir():
-                    if not object_path.is_file() or object_path.name in referenced:
-                        continue
-                    try:
-                        object_path.unlink()
-                        objects_removed += 1
-                    except OSError:
-                        continue
-            if self._verified_objects:
-                self._verified_objects = {
-                    digest: stat
-                    for digest, stat in self._verified_objects.items()
-                    if digest in self._digest_refs
-                }
-            return {
-                "entries_removed": entries_removed,
-                "objects_removed": objects_removed,
-                "bytes_removed": bytes_removed,
-            }
+            return self._purge_matching_locked(match)
 
     # ------------------------------------------------------------ concurrency
 
@@ -760,7 +885,16 @@ class MediaProxy:
             url=url,
         )
 
-    def _cache_write(self, url: str, content: bytes, content_type: str, digest: str) -> None:
+    def _cache_write(
+        self,
+        url: str,
+        content: bytes,
+        content_type: str,
+        digest: str,
+        *,
+        case_id: str | None = None,
+        evidence_id: str | None = None,
+    ) -> None:
         if len(content) > self.max_cache_bytes:
             return
         self.objects_dir.mkdir(parents=True, exist_ok=True)
@@ -779,6 +913,10 @@ class MediaProxy:
             "stored_at": now,
             "last_accessed": now,
         }
+        if case_id:
+            meta["case_ids"] = [str(case_id)]
+        if evidence_id:
+            meta["evidence_ids"] = [str(evidence_id)]
         key = self._meta_key(url)
         meta_path = self.meta_dir / f"{key}.json"
         with self._lock:

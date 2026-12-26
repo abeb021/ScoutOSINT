@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -577,3 +578,189 @@ def diff_watchlist_snapshots(
         "suppressed_unknown_findings": _suppressed_ids(suppressed_findings),
         "suppressed_unknown_entities": _suppressed_ids(suppressed_entities),
     }
+
+
+_CHANGE_ENTRY_FIELDS = (
+    "added_evidence",
+    "changed_evidence",
+    "removed_evidence",
+    "added_findings",
+    "changed_findings",
+    "removed_findings",
+    "added_entities",
+    "changed_entities",
+    "removed_entities",
+)
+
+
+def _scrub_nested_values(value: Any) -> list[Any]:
+    if isinstance(value, dict):
+        nested = [value]
+        for key in ("before", "after", "from", "to"):
+            child = value.get(key)
+            if isinstance(child, dict):
+                nested.extend(_scrub_nested_values(child))
+        return nested
+    if isinstance(value, list):
+        nested_items: list[Any] = []
+        for item in value:
+            if isinstance(item, dict):
+                nested_items.extend(_scrub_nested_values(item))
+        return nested_items
+    return []
+
+
+def _scrub_entry_matches(
+    entry: Any,
+    *,
+    kind: str,
+    evidence_ids: set[str],
+    evidence_urls: set[str],
+    finding_ids: set[str],
+    entity_ids: set[str],
+) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    candidates = _scrub_nested_values(entry)
+    target_ids = (
+        evidence_ids if kind == "evidence" else finding_ids if kind == "finding" else entity_ids
+    )
+    for candidate in candidates:
+        entry_id = candidate.get("id")
+        if isinstance(entry_id, str) and (entry_id in target_ids or entry_id in evidence_ids):
+            return True
+        if kind == "evidence":
+            source_url = candidate.get("source_url")
+            if isinstance(source_url, str) and source_url in evidence_urls:
+                return True
+        cited = candidate.get("evidence_ids")
+        if isinstance(cited, list) and any(
+            isinstance(item, str) and item in evidence_ids for item in cited
+        ):
+            return True
+    return False
+
+
+def scrub_watchlist_snapshot(
+    snapshot: Mapping[str, Any] | dict[str, Any],
+    *,
+    evidence_ids: Iterable[str] = (),
+    evidence_urls: Iterable[str] = (),
+    finding_ids: Iterable[str] = (),
+    entity_ids: Iterable[str] = (),
+) -> tuple[dict[str, Any], bool]:
+    """Remove expired evidence and derived findings/entities from a snapshot."""
+
+    evidence_set = {str(item) for item in evidence_ids if item}
+    url_set = {str(item) for item in evidence_urls if item}
+    finding_set = {str(item) for item in finding_ids if item}
+    entity_set = {str(item) for item in entity_ids if item}
+    if not (evidence_set or url_set or finding_set or entity_set) or not snapshot:
+        return dict(snapshot), False
+    cleaned: dict[str, Any] = copy.deepcopy(dict(snapshot))
+    changed = False
+    for section, kind, target_set in (
+        ("evidence", "evidence", evidence_set),
+        ("findings", "finding", finding_set),
+        ("entities", "entity", entity_set),
+    ):
+        raw = cleaned.get(section)
+        if not isinstance(raw, list):
+            continue
+        kept = [
+            item
+            for item in raw
+            if not _scrub_entry_matches(
+                item,
+                kind=kind,
+                evidence_ids=evidence_set,
+                evidence_urls=url_set,
+                finding_ids=finding_set,
+                entity_ids=entity_set,
+            )
+            and not (
+                isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item.get("id") in target_set
+            )
+        ]
+        if len(kept) != len(raw):
+            cleaned[section] = kept
+            changed = True
+    if changed:
+        counts = cleaned.get("counts")
+        if isinstance(counts, dict):
+            updated_counts = dict(counts)
+            evidence_items = cleaned.get("evidence")
+            finding_items = cleaned.get("findings")
+            entity_items = cleaned.get("entities")
+            if isinstance(evidence_items, list):
+                updated_counts["evidence"] = len(evidence_items)
+            if isinstance(finding_items, list):
+                updated_counts["findings"] = len(finding_items)
+                updated_counts["finding_status"] = dict(
+                    sorted(
+                        Counter(
+                            str(item.get("status"))
+                            for item in finding_items
+                            if isinstance(item, dict) and item.get("status") is not None
+                        ).items()
+                    )
+                )
+            if isinstance(entity_items, list):
+                updated_counts["entities"] = len(entity_items)
+                updated_counts["entity_status"] = dict(
+                    sorted(
+                        Counter(
+                            (
+                                str(item.get("status"))
+                                if isinstance(item, dict) and item.get("status") is not None
+                                else "unset"
+                            )
+                            for item in entity_items
+                        ).items()
+                    )
+                )
+            cleaned["counts"] = updated_counts
+    return cleaned, changed
+
+
+def scrub_watchlist_change_record(
+    record: Any,
+    *,
+    evidence_ids: Iterable[str] = (),
+    evidence_urls: Iterable[str] = (),
+    finding_ids: Iterable[str] = (),
+    entity_ids: Iterable[str] = (),
+) -> tuple[Any, bool]:
+    """Remove expired evidence/derived entries from a stored watchlist change."""
+
+    evidence_set = {str(item) for item in evidence_ids if item}
+    url_set = {str(item) for item in evidence_urls if item}
+    finding_set = {str(item) for item in finding_ids if item}
+    entity_set = {str(item) for item in entity_ids if item}
+    if not (evidence_set or url_set or finding_set or entity_set):
+        return record, False
+    updates: dict[str, Any] = {}
+    for field in _CHANGE_ENTRY_FIELDS:
+        raw = getattr(record, field, None)
+        if not isinstance(raw, list):
+            continue
+        kind = "evidence" if "evidence" in field else "finding" if "finding" in field else "entity"
+        kept = [
+            item
+            for item in raw
+            if not _scrub_entry_matches(
+                item,
+                kind=kind,
+                evidence_ids=evidence_set,
+                evidence_urls=url_set,
+                finding_ids=finding_set,
+                entity_ids=entity_set,
+            )
+        ]
+        if len(kept) != len(raw):
+            updates[field] = kept
+    if not updates:
+        return record, False
+    return record.model_copy(update=updates), True

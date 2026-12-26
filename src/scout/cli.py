@@ -12,6 +12,7 @@ from typing import Any
 
 from .domain.export import write_json_schemas
 from .domain.policy import AutonomyMode
+from .security.files import secure_write_bytes, secure_write_text
 
 
 def _print_json(value: Any) -> None:
@@ -281,7 +282,11 @@ def _cmd_export_case(args: argparse.Namespace) -> int:
     with _client(args) as client:
         data = client.export_case(args.case_id, redact_evidence=args.redact)
         output = Path(args.output)
-        output.write_bytes(data)
+        try:
+            secure_write_bytes(output, data, mode=0o600)
+        except OSError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(f"Wrote case bundle to {output}")
     return 0
 
@@ -460,8 +465,10 @@ def _cmd_dossier(args: argparse.Namespace) -> int:
     with _client(args) as client:
         dossier = client.get_dossier(args.case_id, branch_id=args.branch_id)
         if args.output:
-            Path(args.output).write_text(
-                json.dumps(dossier, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            secure_write_text(
+                Path(args.output),
+                json.dumps(dossier, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
             )
             print(f"Wrote dossier to {args.output}")
         else:
@@ -513,7 +520,11 @@ def _cmd_case_report(args: argparse.Namespace) -> int:
     with _client(args) as client:
         data = client.export_report(args.case_id, args.format)
         if args.output:
-            Path(args.output).write_bytes(data)
+            try:
+                secure_write_bytes(Path(args.output), data, mode=0o600)
+            except OSError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
             print(f"Wrote report to {args.output}")
         else:
             if args.format == "pdf":
