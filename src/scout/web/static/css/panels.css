@@ -217,7 +217,7 @@ textarea::placeholder { color: var(--faint); }
   min-width: 0;
 }
 .stat-value {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 20px;
   font-weight: 650;
   color: var(--text);
@@ -462,14 +462,9 @@ input[type="radio"] { accent-color: var(--accent); }
   border-bottom: 1px solid var(--border);
 }
 .modal-head h2 {
-  margin-top: 3px;
+  margin-top: 0;
   font-size: 17px;
   color: var(--text);
-}
-.modal-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: color-mix(in srgb, var(--accent) 55%, var(--muted));
 }
 
 /* Toast */
@@ -560,10 +555,4 @@ input[type="radio"] { accent-color: var(--accent); }
   padding: 0;
   border: 0;
   background: transparent;
-}
-
-/* Map hint */
-.map-hint {
-  margin: -4px 0 10px;
-  line-height: 1.5;
 }

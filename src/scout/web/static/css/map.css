@@ -58,7 +58,7 @@
   color: var(--muted);
 }
 .lane-count {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   color: var(--faint);
   background: transparent;

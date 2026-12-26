@@ -91,7 +91,7 @@
 .kv-table td:first-child {
   width: 140px;
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   letter-spacing: 0.05em;
   padding-right: 12px;

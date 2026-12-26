@@ -75,20 +75,12 @@
   scrollbar-width: thin;
 }
 
-.watchlist-list-head,
 .watchlist-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.watchlist-list-head .eyebrow {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
-}
-.watchlist-list-head .count,
 .watchlist-section-head .count {
   font-family: var(--sans);
   font-size: 11px;

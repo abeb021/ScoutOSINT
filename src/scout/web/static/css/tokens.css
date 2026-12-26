@@ -248,14 +248,6 @@ textarea { resize: vertical; }
 .split-grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 18px; margin-top: 20px; }
 .accent { color: var(--accent) !important; }
 
-.eyebrow {
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  color: var(--faint);
-}
-
 /* Shared layout helpers */
 .kv-table-wrapper { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
 .mb-sm { margin-bottom: 10px; }

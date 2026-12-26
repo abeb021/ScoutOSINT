@@ -92,11 +92,6 @@
   flex-direction: column;
   gap: 4px;
 }
-.provider-summary-card .eyebrow {
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
-}
 .provider-summary-value {
   font-size: 12.5px;
   font-weight: 600;
@@ -111,11 +106,6 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 8px;
-}
-.provider-section-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
 }
 .provider-section-head h3 {
   margin: 2px 0 0;
@@ -162,7 +152,7 @@
   overflow-wrap: anywhere;
 }
 .provider-card-sub {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   color: var(--faint);
   overflow-wrap: anywhere;
@@ -175,7 +165,7 @@
   overflow-wrap: anywhere;
 }
 .provider-meta {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   color: var(--faint);
   line-height: 1.5;
@@ -251,11 +241,6 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 10px;
-}
-.provider-form-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
 }
 .provider-form-head h3 {
   margin: 2px 0 0;

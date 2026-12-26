@@ -58,7 +58,7 @@
       <div class="sidebar-brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <span class="brand-name">Scout</span>
-        <span class="sr-only">AI / OSINT HARNESS</span>
+        <span class="sr-only">AI OSINT harness</span>
         <button class="icon-btn sidebar-close-btn" id="sidebar-close-btn" type="button" title="Close sessions" aria-label="Close sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"></use></svg></button>
       </div>
       <div class="case-search-wrap">
@@ -132,9 +132,7 @@
           <div id="watchlists-status" class="watchlists-status muted small" role="status" aria-live="polite"></div>
           <div class="watchlists-layout">
             <section class="watchlist-list-pane card" aria-label="Watchlist definitions">
-              <div class="watchlist-list-head">
-                <span class="count" id="watchlist-count">0</span>
-              </div>
+              <span class="sr-only" id="watchlist-count">0</span>
               <div id="watchlist-list" class="watchlist-list" role="list" aria-live="polite">
                 <div class="empty-note" role="status">Loading watchlists…</div>
               </div>
@@ -278,7 +276,7 @@
                   <div class="identity-toolbar" id="diagram-controls" role="search" aria-label="Filter and navigate the identity graph">
                     <label class="identity-search-wrap" for="diagram-search-input">
                       <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-                      <input id="diagram-search-input" type="search" placeholder="Search identities" autocomplete="off">
+                      <input id="diagram-search-input" type="search" placeholder="Search identities" aria-label="Search identities" autocomplete="off">
                     </label>
                     <select id="diagram-type-filter" aria-label="Filter by identity type"></select>
                     <select id="diagram-status-filter" aria-label="Filter by identity status"></select>

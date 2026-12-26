@@ -26,8 +26,6 @@
   margin: 0 auto 12px;
 }
 .empty-hero-mark .icon { width: 20px; height: 20px; }
-.chat-hero .eyebrow { color: var(--muted); }
-.chat-hero .eyebrow.accent { color: var(--accent) !important; }
 .chat-hero h1 {
   font-size: clamp(24px, 3.2vw, 32px);
   line-height: 1.15;
@@ -225,9 +223,10 @@
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
-.chat-pane-title { min-width: 0; flex: 1 1 200px; }
-.chat-pane-title .eyebrow { font-size: 10.5px; color: var(--muted); }
-.chat-pane-title .eyebrow.accent { color: var(--muted) !important; }
+.chat-pane-title {
+  min-width: 0;
+  flex: 1 1 200px;
+}
 .chat-pane-title h1 {
   font-size: 16px;
   font-weight: 600;
@@ -245,7 +244,7 @@
 }
 .chat-pane-head .case-actions { align-items: center; flex-shrink: 0; }
 .run-status-pill {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   line-height: 1.4;
   padding: 3px 7px;
@@ -372,7 +371,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   color: var(--faint);
   padding: 0 2px;
@@ -437,9 +436,13 @@
 }
 .chat-steps > summary::-webkit-details-marker { display: none; }
 .chat-steps > summary::before {
-  content: "▸";
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentColor;
   color: var(--faint);
-  font-size: 11px;
   transition: transform 0.12s ease;
 }
 .chat-steps[open] > summary::before { transform: rotate(90deg); }
@@ -483,7 +486,7 @@
 .chat-step-line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .chat-step-label { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .chat-step-tag {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -527,7 +530,7 @@
   gap: 6px;
 }
 .chat-starters-label {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   letter-spacing: 0.06em;
   color: var(--faint);
@@ -689,7 +692,7 @@
 }
 .composer-details > summary::-webkit-details-marker { display: none; }
 .composer-details > summary::after { content: "+"; color: var(--faint); font-family: var(--mono); }
-.composer-details[open] > summary::after { content: "−"; }
+.composer-details[open] > summary::after { content: "-"; }
 .composer-details-body {
   margin-top: 6px;
   padding: 9px;

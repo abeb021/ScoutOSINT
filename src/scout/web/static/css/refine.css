@@ -37,15 +37,8 @@ button, [role="button"], summary, .tab, a, input, select, textarea { touch-actio
 .provider-meta,
 .provider-advanced > summary,
 .mcp-meta,
-.delivery-menu-hint,
 .menu-count { font-size: 11px; }
 .stat-label { font-size: 11.5px; }
-.provider-current-main .eyebrow,
-.provider-summary-card .eyebrow,
-.provider-form-head .eyebrow,
-.provider-section-head .eyebrow,
-.artifacts-head .eyebrow,
-.artifacts-body .panel-head .eyebrow,
 .dossier-fact .lbl,
 .entity-attr .lbl,
 .scope-row .lbl,

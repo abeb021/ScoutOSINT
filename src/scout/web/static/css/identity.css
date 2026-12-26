@@ -408,7 +408,7 @@
 }
 .identity-overview-value {
   color: var(--text);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 15px;
   font-weight: 650;
 }
@@ -727,6 +727,3 @@
 .identity-evidence-link { overflow-wrap: anywhere; }
 .identity-evidence-meta { overflow-wrap: anywhere; }
 .entity-node-badge { display: inline-flex; align-items: center; gap: 4px; }
-@media (prefers-reduced-motion: reduce) {
-  .lc-pulse-ring { animation: none !important; opacity: 0.45; }
-}

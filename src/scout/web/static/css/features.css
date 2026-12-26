@@ -176,7 +176,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.search-foot { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .search-empty { padding: 18px 10px; text-align: center; }
 
 /* ------------------------------------------------------------- Evidence compare */
@@ -212,7 +211,7 @@
   background: transparent;
   color: var(--faint);
   font-size: 9.5px;
-  font-family: var(--mono);
+  font-family: var(--sans);
   letter-spacing: 0.04em;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;

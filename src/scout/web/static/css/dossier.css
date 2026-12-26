@@ -121,7 +121,7 @@
   min-width: 0;
 }
 .dossier-stat-value {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 17px;
   font-weight: 650;
   letter-spacing: -0.02em;
@@ -149,11 +149,6 @@
   gap: 8px 12px;
   flex-wrap: wrap;
   margin-bottom: 10px;
-}
-.dossier-section-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
 }
 .dossier-section-title {
   display: flex;
@@ -298,11 +293,6 @@
   border: 1px solid var(--border);
   background: var(--surface);
   border-radius: 6px;
-}
-.analyst-note .eyebrow {
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
 }
 .analyst-note p {
   margin-top: 2px;
