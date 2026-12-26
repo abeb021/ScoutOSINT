@@ -3062,9 +3062,7 @@ class ScoutService:
                 else self.retention_ttl_days
             )
             blob_refs_in_use = Counter(record.blob_ref for record in records)
-            blob_refs_in_use.update(
-                attachment.blob_ref for attachment in store.list_attachments()
-            )
+            blob_refs_in_use.update(attachment.blob_ref for attachment in store.list_attachments())
             expired: list[Any] = []
             for record in records:
                 expires_at = record.expires_at

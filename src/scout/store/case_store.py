@@ -955,9 +955,7 @@ class StoreManager:
                     )
             if not cases and errors and self.passphrase is not None:
                 auth_errors = [
-                    item["error"]
-                    for item in errors
-                    if "wrong passphrase" in item["error"].lower()
+                    item["error"] for item in errors if "wrong passphrase" in item["error"].lower()
                 ]
                 if auth_errors:
                     raise RuntimeError(auth_errors[0])
@@ -1115,8 +1113,7 @@ class StoreManager:
                         )
                         if attachment.id in seen_attachment_ids:
                             raise ValueError(
-                                f"case bundle attachments.json has duplicate id: "
-                                f"{attachment.id}"
+                                f"case bundle attachments.json has duplicate id: {attachment.id}"
                             )
                         seen_attachment_ids.add(attachment.id)
                         previous = attachments.get(attachment.id)

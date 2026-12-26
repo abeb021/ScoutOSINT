@@ -270,9 +270,7 @@ def test_list_cases_does_not_run_migrations_but_get_store_does(tmp_path: Path) -
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall()
         }
-        version = conn.execute(
-            "SELECT value FROM meta WHERE key = 'schema_version'"
-        ).fetchone()[0]
+        version = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0]
     finally:
         conn.close()
     assert "schema_migrations" not in tables
