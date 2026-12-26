@@ -125,17 +125,41 @@ _BLOB_REF_RE = re.compile(r"^sha256/[0-9a-f]{64}$")
 class CaseStore:
     """One case database + content-addressed blob directory."""
 
-    def __init__(self, case_dir: Path, passphrase: str | None = None) -> None:
+    def __init__(
+        self,
+        case_dir: Path,
+        passphrase: str | None = None,
+        *,
+        migrate: bool = True,
+    ) -> None:
         self.case_dir = Path(case_dir)
-        ensure_private_dir(self.case_dir)
         self.db_path = self.case_dir / "case.sqlite"
         self.passphrase = resolve_passphrase(passphrase)
         self.encrypted = self.passphrase is not None
-        self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase)
         self._lock = threading.RLock()
-        self._ensure_db_file()
-        self._init_schema()
-        self._secure_db_files()
+        self._schema_initialized = False
+        if migrate:
+            ensure_private_dir(self.case_dir)
+            self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase)
+            self._ensure_db_file()
+            self._init_schema()
+            self._secure_db_files()
+        else:
+            # Read-only/listing construction avoids creating directories,
+            # opening a write transaction, or running schema migrations.
+            self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase, create=False)
+
+    def ensure_schema(self) -> None:
+        """Run pending schema migrations once for stores opened lazily."""
+
+        with self._lock:
+            if self._schema_initialized:
+                return
+            ensure_private_dir(self.case_dir)
+            self._ensure_db_file()
+            self._init_schema()
+            self._schema_initialized = True
+            self._secure_db_files()
 
     def _ensure_db_file(self) -> None:
         if self.db_path.exists():
@@ -233,6 +257,7 @@ class CaseStore:
                         (SCHEMA_VERSION,),
                     )
                 conn.commit()
+                self._schema_initialized = True
             finally:
                 conn.close()
 
@@ -764,6 +789,11 @@ class CaseStore:
                 "evidence.json",
                 json.dumps([item.model_dump(mode="json") for item in evidence], indent=2),
             )
+            attachments = self.list_attachments()
+            archive.writestr(
+                "attachments.json",
+                json.dumps([item.model_dump(mode="json") for item in attachments], indent=2),
+            )
             archive.writestr(
                 "runs.json",
                 json.dumps(
@@ -785,9 +815,9 @@ class CaseStore:
             if redact_evidence:
                 archive.writestr(
                     "REDACTION_NOTICE.txt",
-                    "Raw evidence blobs were omitted from this bundle by export "
-                    "redaction policy. Evidence metadata, hashes, event log, and audit "
-                    "trail remain present.\n",
+                    "Raw evidence and attachment blobs were omitted from this bundle by "
+                    "export redaction policy. Evidence and attachment metadata, hashes, "
+                    "event log, and audit trail remain present.\n",
                 )
             else:
                 for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
@@ -808,6 +838,7 @@ class StoreManager:
         self.cases_dir = ensure_private_dir(self.data_dir / "cases")
         self._stores: dict[str, CaseStore] = {}
         self._lock = threading.RLock()
+        self.last_list_errors: list[dict[str, str]] = []
 
     def _validate_case_id(self, case_id: str) -> None:
         if not _SAFE_ID.match(case_id):
@@ -870,27 +901,71 @@ class StoreManager:
         with self._lock:
             cached = self._stores.get(case_id)
             if cached is not None:
+                cached.ensure_schema()
                 return cached
             case_dir = self.case_dir(case_id)
             if not (case_dir / "case.sqlite").exists():
                 raise KeyError(f"case not found: {case_id}")
-            store = CaseStore(case_dir, passphrase=self.passphrase)
+            store = CaseStore(case_dir, passphrase=self.passphrase, migrate=False)
+            store.ensure_schema()
             self._stores[case_id] = store
             return store
 
-    def list_cases(self) -> list[CaseRecord]:
-        cases: list[CaseRecord] = []
+    def _case_db_entries(self) -> list[Path]:
+        if not self.cases_dir.exists():
+            return []
+        return [
+            path
+            for path in sorted(self.cases_dir.iterdir())
+            if path.is_dir() and (path / "case.sqlite").exists()
+        ]
+
+    def case_count(self) -> int:
+        """Cheap case directory count without opening SQLite databases."""
+
         with self._lock:
-            if not self.cases_dir.exists():
-                return cases
-            for path in sorted(self.cases_dir.iterdir()):
-                if path.is_dir() and (path / "case.sqlite").exists():
-                    store = CaseStore(path, passphrase=self.passphrase)
-                    try:
-                        cases.append(store.get_case())
-                    except LookupError:
-                        continue
-        return sorted(cases, key=lambda c: c.created_at, reverse=True)
+            return len(self._case_db_entries())
+
+    def list_cases_with_errors(self) -> tuple[list[CaseRecord], list[dict[str, str]]]:
+        """List readable cases, returning per-case errors for corrupt stores."""
+
+        cases: list[CaseRecord] = []
+        errors: list[dict[str, str]] = []
+        with self._lock:
+            for path in self._case_db_entries():
+                case_id = path.name
+                try:
+                    cached = self._stores.get(case_id)
+                    if cached is None:
+                        # Listing must stay read-only: open without running
+                        # migrations; get_store() migrates lazily when needed.
+                        store = CaseStore(path, passphrase=self.passphrase, migrate=False)
+                        case = store.get_case()
+                        self._stores[case_id] = store
+                    else:
+                        case = cached.get_case()
+                    cases.append(case)
+                except Exception as exc:
+                    errors.append(
+                        {
+                            "case_id": case_id,
+                            "path": str(path),
+                            "error": str(exc),
+                        }
+                    )
+            if not cases and errors and self.passphrase is not None:
+                auth_errors = [
+                    item["error"] for item in errors if "wrong passphrase" in item["error"].lower()
+                ]
+                if auth_errors:
+                    raise RuntimeError(auth_errors[0])
+        cases.sort(key=lambda c: c.created_at, reverse=True)
+        return cases, errors
+
+    def list_cases(self) -> list[CaseRecord]:
+        cases, errors = self.list_cases_with_errors()
+        self.last_list_errors = errors
+        return cases
 
     def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
         return self.get_store(case_id).export_bundle(redact_evidence=redact_evidence)
@@ -903,6 +978,26 @@ class StoreManager:
         if len(data) > max_bytes:
             raise ValueError(f"case bundle member exceeds size limit: {name}")
         return data
+
+    @staticmethod
+    def _validate_import_record_refs(
+        *,
+        kind: str,
+        case_id: str,
+        record_id: str,
+        record_case_id: str,
+        sha256: str,
+        size_bytes: int,
+        blob_ref: str,
+    ) -> None:
+        if record_case_id != case_id:
+            raise ValueError(f"case bundle {kind} record case mismatch")
+        if not _BLOB_REF_RE.fullmatch(blob_ref):
+            raise ValueError(f"case bundle {kind} record has invalid blob_ref")
+        if blob_ref != f"sha256/{sha256}":
+            raise ValueError(f"case bundle {kind} record blob_ref does not match sha256")
+        if size_bytes > MAX_IMPORT_MEMBER_BYTES:
+            raise ValueError(f"case bundle {kind} record exceeds size limit: {record_id}")
 
     def import_case(self, bundle: bytes) -> CaseRecord:
         if len(bundle) > MAX_IMPORT_BUNDLE_BYTES:
@@ -958,25 +1053,85 @@ class StoreManager:
                         raise ValueError("case bundle event hash is invalid")
                     expected_prev = event.event_hash
                     expected_seq += 1
+                evidence_records: list[EvidenceRecord] = []
+                attachments: dict[str, AttachmentRecord] = {}
+                for event in events:
+                    if event.type is EventType.EVIDENCE_STORED:
+                        raw_record = event.payload.get("record")
+                        if not isinstance(raw_record, dict):
+                            raise ValueError("case bundle evidence_stored event missing record")
+                        evidence_record = EvidenceRecord.model_validate(raw_record)
+                        self._validate_import_record_refs(
+                            kind="evidence",
+                            case_id=case.id,
+                            record_id=evidence_record.id,
+                            record_case_id=evidence_record.case_id,
+                            sha256=evidence_record.sha256,
+                            size_bytes=evidence_record.size_bytes,
+                            blob_ref=evidence_record.blob_ref,
+                        )
+                        evidence_records.append(evidence_record)
+                    elif event.type is EventType.ATTACHMENT_STORED:
+                        raw_attachment = event.payload.get("attachment")
+                        if raw_attachment is None:
+                            raw_attachment = event.payload.get("record")
+                        if not isinstance(raw_attachment, dict):
+                            raise ValueError(
+                                "case bundle attachment_stored event missing attachment"
+                            )
+                        attachment = AttachmentRecord.model_validate(raw_attachment)
+                        self._validate_import_record_refs(
+                            kind="attachment",
+                            case_id=case.id,
+                            record_id=attachment.id,
+                            record_case_id=attachment.case_id,
+                            sha256=attachment.sha256,
+                            size_bytes=attachment.size_bytes,
+                            blob_ref=attachment.blob_ref,
+                        )
+                        previous = attachments.get(attachment.id)
+                        if previous is not None and previous != attachment:
+                            raise ValueError("case bundle has conflicting attachment records")
+                        attachments[attachment.id] = attachment
+                if "attachments.json" in names:
+                    raw_attachments = json.loads(
+                        self._read_import_member(archive, "attachments.json").decode("utf-8")
+                    )
+                    if not isinstance(raw_attachments, list):
+                        raise ValueError("case bundle attachments.json must be a list")
+                    seen_attachment_ids: set[str] = set()
+                    for item in raw_attachments:
+                        attachment = AttachmentRecord.model_validate(item)
+                        self._validate_import_record_refs(
+                            kind="attachment",
+                            case_id=case.id,
+                            record_id=attachment.id,
+                            record_case_id=attachment.case_id,
+                            sha256=attachment.sha256,
+                            size_bytes=attachment.size_bytes,
+                            blob_ref=attachment.blob_ref,
+                        )
+                        if attachment.id in seen_attachment_ids:
+                            raise ValueError(
+                                f"case bundle attachments.json has duplicate id: {attachment.id}"
+                            )
+                        seen_attachment_ids.add(attachment.id)
+                        previous = attachments.get(attachment.id)
+                        if previous is not None and previous != attachment:
+                            raise ValueError(
+                                "case bundle attachment metadata does not match event log"
+                            )
+                        attachments[attachment.id] = attachment
                 conn = store._connect()
                 try:
                     conn.execute("BEGIN IMMEDIATE")
                     for event in events:
                         store._insert_event(conn, event)
-                        if event.type is EventType.EVIDENCE_STORED:
-                            raw = event.payload.get("record")
-                            if isinstance(raw, dict):
-                                record = EvidenceRecord.model_validate(raw)
-                                if record.case_id != case.id:
-                                    raise ValueError("case bundle evidence record case mismatch")
-                                if not _BLOB_REF_RE.fullmatch(record.blob_ref):
-                                    raise ValueError(
-                                        "case bundle evidence record has invalid blob_ref"
-                                    )
-                                conn.execute(
-                                    "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
-                                    (record.id, record.model_dump_json()),
-                                )
+                    for evidence_record in evidence_records:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
+                            (evidence_record.id, evidence_record.model_dump_json()),
+                        )
                     conn.commit()
                 finally:
                     conn.close()
@@ -1002,6 +1157,7 @@ class StoreManager:
                         if approval_record.case_id != case.id:
                             raise ValueError("case bundle approval belongs to a different case")
                         store.save_approval(approval_record)
+                imported_blob_sizes: dict[str, int] = {}
                 for name in sorted(names):
                     if not name.startswith("blobs/"):
                         continue
@@ -1015,6 +1171,26 @@ class StoreManager:
                     if hashlib.sha256(data).hexdigest() != digest:
                         raise ValueError(f"blob digest mismatch in case bundle: {name}")
                     store.blobs.put(data)
+                    imported_blob_sizes[digest] = len(data)
+                redacted = "REDACTION_NOTICE.txt" in names
+                for kind, records in (
+                    ("evidence", evidence_records),
+                    ("attachment", list(attachments.values())),
+                ):
+                    for record in records:
+                        imported_size = imported_blob_sizes.get(record.sha256)
+                        if imported_size is not None:
+                            if imported_size != record.size_bytes:
+                                raise ValueError(
+                                    f"case bundle {kind} record size mismatch: {record.id}"
+                                )
+                        elif not redacted:
+                            raise ValueError(
+                                f"case bundle {kind} record references missing blob: "
+                                f"{record.blob_ref}"
+                            )
+                for attachment in attachments.values():
+                    store.save_attachment(attachment)
                 with self._lock:
                     self._stores[case.id] = store
                 return case

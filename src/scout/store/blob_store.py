@@ -25,12 +25,19 @@ from .encryption import resolve_passphrase
 class BlobStore:
     """Store raw bytes under blobs/sha256/<hash> with atomic writes."""
 
-    def __init__(self, root: Path, passphrase: str | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        passphrase: str | None = None,
+        *,
+        create: bool = True,
+    ) -> None:
         self.root = Path(root)
         self.passphrase = resolve_passphrase(passphrase)
         self.encryption_scope = "none (plaintext blobs under 0600 permissions)"
         self.blobs_dir = self.root / "blobs" / "sha256"
-        self.blobs_dir.mkdir(parents=True, exist_ok=True)
+        if create:
+            self.blobs_dir.mkdir(parents=True, exist_ok=True)
 
     def put(self, data: bytes) -> tuple[str, int, str]:
         """Store bytes and return (sha256, size_bytes, blob_ref)."""

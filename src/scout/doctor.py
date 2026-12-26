@@ -216,7 +216,7 @@ def run_doctor(
     cases_info: dict[str, Any] = {"count": 0, "invalid_cases": []}
     try:
         manager = StoreManager(resolved_dir)
-        cases = manager.list_cases()
+        cases, case_errors = manager.list_cases_with_errors()
         invalid: list[str] = []
         for case in cases:
             store_for_case = manager.get_store(case.id)
@@ -227,9 +227,21 @@ def run_doctor(
                 if not store_for_case.blobs.exists(record.blob_ref):
                     invalid.append(case.id)
                     break
-        cases_info = {"count": len(cases), "invalid_cases": invalid}
-        if invalid:
-            checks.append(_check("cases", "fail", f"invalid cases: {', '.join(invalid)}"))
+        cases_info = {
+            "count": len(cases),
+            "invalid_cases": invalid,
+            "errors": case_errors,
+        }
+        if invalid or case_errors:
+            details: list[str] = []
+            if invalid:
+                details.append(f"invalid cases: {', '.join(invalid)}")
+            if case_errors:
+                details.append(
+                    "unreadable cases: "
+                    + ", ".join(f"{item['case_id']}: {item['error']}" for item in case_errors)
+                )
+            checks.append(_check("cases", "fail", "; ".join(details)))
         elif cases:
             checks.append(_check("cases", "ok", f"{len(cases)} case(s), chains/blobs valid"))
         else:
