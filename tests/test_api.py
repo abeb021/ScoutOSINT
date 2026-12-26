@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -878,6 +879,63 @@ def test_runs_list_compact_projection_keeps_single_run_and_default_intact(
         )
         assert single.status_code == 200
         assert "checkpoint" in single.json()
+
+
+def test_runs_list_compact_response_omits_large_checkpoint_payload(
+    tmp_path: Path,
+) -> None:
+    service = ScoutService(
+        data_dir=tmp_path / f"api-compact-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    client = TestClient(app)
+    try:
+        case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        case_id = case["id"]
+        started = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 6},
+        )
+        run = wait_for_run(client, case_id, started.json()["id"])
+        store = service.manager.get_store(case_id)
+        stored = store.get_run(run["id"])
+        assert stored is not None
+        stored.checkpoint = {
+            **stored.checkpoint,
+            "padding": "P" * 200_000,
+        }
+        store.save_run(stored)
+
+        default_body = client.get(f"/api/cases/{case_id}/runs", headers=HEADERS).json()
+        compact_body = client.get(
+            f"/api/cases/{case_id}/runs?include_checkpoint=false",
+            headers=HEADERS,
+        ).json()
+        assert len(compact_body) == len(default_body) == 1
+        assert set(compact_body[0]) == set(default_body[0]) - {"checkpoint"}
+        assert {
+            key: value for key, value in default_body[0].items() if key != "checkpoint"
+        } == compact_body[0]
+        assert "checkpoint" not in compact_body[0]
+        assert len(json.dumps(compact_body).encode("utf-8")) * 10 < len(
+            json.dumps(default_body).encode("utf-8")
+        )
+        compact_page = client.get(
+            f"/api/cases/{case_id}/runs?limit=1&include_checkpoint=false",
+            headers=HEADERS,
+        ).json()
+        assert compact_page["items"][0] == compact_body[0]
+        single = client.get(
+            f"/api/cases/{case_id}/runs/{run['id']}",
+            headers=HEADERS,
+        ).json()
+        assert single["checkpoint"]["padding"] == "P" * 200_000
+    finally:
+        client.close()
+        service.close()
 
 
 def test_index_template_cached_and_per_request_token_nonce(
