@@ -180,7 +180,10 @@ class SecurityGuardMiddleware:
                     chunks.append(chunk)
                 if not message.get("more_body", False):
                     break
-            body = b"".join(chunks)
+            if len(chunks) == 1:
+                body = chunks[0]
+            elif chunks:
+                body = b"".join(chunks)
 
         async def wrapped_send(message: dict[str, Any]) -> None:
             if message.get("type") == "http.response.start":
