@@ -87,7 +87,7 @@ from ..providers.profiles import (
     fetch_provider_models,
     provider_label_from_provider,
 )
-from ..search import search_cases
+from ..search import clear_search_cache, search_cases
 from ..security.data_lock import DataDirLock
 from ..security.files import ensure_private_dir, secure_write_text
 from ..store.case_store import SCHEMA_VERSION, StoreManager
@@ -864,8 +864,14 @@ class ScoutService:
 
     # -------------------------------------------------------------------- media
 
-    def fetch_media(self, url: str) -> MediaResult:
-        return self.media_proxy.fetch(url)
+    def fetch_media(
+        self,
+        url: str,
+        *,
+        case_id: str | None = None,
+        evidence_id: str | None = None,
+    ) -> MediaResult:
+        return self.media_proxy.fetch(url, case_id=case_id, evidence_id=evidence_id)
 
     def compute_entity_avatar_hash(
         self,
@@ -3817,6 +3823,19 @@ class ScoutService:
         dry_run: bool = False,
         operator: str | None = None,
     ) -> dict[str, Any]:
+        """Delete expired evidence and scrub derived retained data.
+
+        Removes expired blobs/metadata, rewrites checkpoint excerpts and
+        watchlist snapshots/change diffs that reference pruned evidence (or
+        findings/entities derived from it), clears dossier/report/search/map/
+        fingerprint/verified-evidence caches, and purges media cache entries
+        owned by or referenced from pruned evidence without touching active
+        case media. Limitations: the append-only event audit log (including
+        original EVIDENCE_STORED payloads) is intentionally not rewritten, and
+        legacy media entries without URL/case/evidence ownership can only fall
+        back to last-accessed cutoff eviction.
+        """
+
         with self._prune_lock:
             return self._prune_expired(
                 case_id=case_id,
@@ -3884,6 +3903,75 @@ class ScoutService:
                 runs_scrubbed += 1
         return runs_scrubbed, observations_scrubbed
 
+    @staticmethod
+    def _evidence_media_urls(record: Any) -> set[str]:
+        urls: set[str] = set()
+
+        def visit(value: Any) -> None:
+            if isinstance(value, str):
+                cleaned = value.strip()
+                if cleaned.startswith(("http://", "https://")):
+                    urls.add(cleaned)
+                for match in re.findall(r"https?://[^\s\"'<>]+", value):
+                    candidate = match.rstrip(".,;:)]}")
+                    if candidate:
+                        urls.add(candidate)
+            elif isinstance(value, dict):
+                for nested in value.values():
+                    visit(nested)
+            elif isinstance(value, (list, tuple)):
+                for nested in value:
+                    visit(nested)
+
+        visit(getattr(record, "source_url", None))
+        visit(getattr(record, "tool_inputs", None))
+        return urls
+
+    @staticmethod
+    def _derived_pruned_node_ids(store: Any, pruned_ids: set[str]) -> tuple[set[str], set[str]]:
+        if not pruned_ids:
+            return set(), set()
+        case = store.get_case()
+        research_map = store.get_map(case.id)
+        finding_ids: set[str] = set()
+        entity_ids: set[str] = set()
+        for node in research_map.nodes:
+            cited = set(getattr(node, "evidence_ids", []) or [])
+            if isinstance(node, EntityNode):
+                for platform_ids in node.platform_evidence.values():
+                    cited.update(platform_ids)
+            if not (cited & pruned_ids):
+                continue
+            if isinstance(node, FindingNode):
+                finding_ids.add(node.id)
+            elif isinstance(node, EntityNode):
+                entity_ids.add(node.id)
+        return finding_ids, entity_ids
+
+    @staticmethod
+    def _invalidate_pruned_store_caches(store: Any) -> None:
+        lock = getattr(store, "_lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            for attr in (
+                "_scout_dossier_cache",
+                "_scout_report_cache",
+                "_map_cache",
+                "_evidence_fingerprint_cache",
+                "_verified_evidence_text_cache",
+            ):
+                cache = getattr(store, attr, None)
+                if isinstance(cache, dict):
+                    cache.clear()
+                else:
+                    clear = getattr(cache, "clear", None)
+                    if callable(clear):
+                        clear()
+        finally:
+            if lock is not None:
+                lock.release()
+
     def _prune_expired(
         self,
         *,
@@ -3911,6 +3999,12 @@ class ScoutService:
         checkpoint_observations_scrubbed = 0
         media_cache_entries_cleared = 0
         media_cache_bytes_cleared = 0
+        watchlist_runs_scrubbed = 0
+        watchlist_changes_scrubbed = 0
+        search_cache_cleared = False
+        fully_pruned_case_ids: set[str] = set()
+        pruned_evidence_ids_all: set[str] = set()
+        pruned_urls_all: set[str] = set()
         for cid, store in stores:
             case = store.get_case()
             active_run_ids = [
@@ -3943,7 +4037,9 @@ class ScoutService:
                 if expires_at is not None and expires_at <= cutoff:
                     expired.append((record, expires_at))
             pruned_ids: set[str] = set()
+            case_pruned_urls: set[str] = set()
             for record, expires_at in expired:
+                case_pruned_urls.update(self._evidence_media_urls(record))
                 item = {
                     "case_id": cid,
                     "evidence_id": record.id,
@@ -3981,10 +4077,52 @@ class ScoutService:
                 )
                 checkpoint_runs_scrubbed += runs_scrubbed
                 checkpoint_observations_scrubbed += observations_scrubbed
+                finding_ids, entity_ids = self._derived_pruned_node_ids(store, pruned_ids)
+                with self._watchlist_lock:
+                    scrub_result = self.watchlist_store.scrub_pruned_content(
+                        case_id=cid,
+                        evidence_ids=sorted(pruned_ids),
+                        evidence_urls=sorted(case_pruned_urls),
+                        finding_ids=sorted(finding_ids),
+                        entity_ids=sorted(entity_ids),
+                    )
+                watchlist_runs_scrubbed += int(scrub_result.get("runs_scrubbed", 0))
+                watchlist_changes_scrubbed += int(scrub_result.get("changes_scrubbed", 0))
+                self._invalidate_pruned_store_caches(store)
+                pruned_evidence_ids_all.update(pruned_ids)
+                pruned_urls_all.update(case_pruned_urls)
+                if records and len(pruned_ids) >= len(records):
+                    fully_pruned_case_ids.add(cid)
         if not dry_run and pruned > 0:
-            cache_result = self.media_proxy.purge_expired(cutoff)
-            media_cache_entries_cleared = int(cache_result.get("entries_removed", 0))
-            media_cache_bytes_cleared = int(cache_result.get("bytes_removed", 0))
+            remaining_case_ids: set[str] = set()
+            remaining_urls: set[str] = set()
+            for remaining_case in self.manager.list_cases():
+                if remaining_case.id in fully_pruned_case_ids:
+                    continue
+                remaining_case_ids.add(remaining_case.id)
+                try:
+                    remaining_store = self.manager.get_store(remaining_case.id)
+                    remaining_records = remaining_store.list_evidence()
+                except Exception:
+                    remaining_records = []
+                for remaining_record in remaining_records:
+                    remaining_urls.update(self._evidence_media_urls(remaining_record))
+            associated_result = self.media_proxy.purge_associated(
+                case_ids=fully_pruned_case_ids,
+                evidence_ids=pruned_evidence_ids_all,
+                urls=pruned_urls_all,
+            )
+            media_cache_entries_cleared += int(associated_result.get("entries_removed", 0))
+            media_cache_bytes_cleared += int(associated_result.get("bytes_removed", 0))
+            cache_result = self.media_proxy.purge_expired(
+                cutoff,
+                exclude_urls=remaining_urls,
+                exclude_case_ids=remaining_case_ids,
+            )
+            media_cache_entries_cleared += int(cache_result.get("entries_removed", 0))
+            media_cache_bytes_cleared += int(cache_result.get("bytes_removed", 0))
+            clear_search_cache(self.manager)
+            search_cache_cleared = True
         if not dry_run:
             self.diagnostics.log(
                 "info",
@@ -3995,6 +4133,9 @@ class ScoutService:
                 checkpoint_runs_scrubbed=checkpoint_runs_scrubbed,
                 checkpoint_observations_scrubbed=checkpoint_observations_scrubbed,
                 media_cache_entries_cleared=media_cache_entries_cleared,
+                watchlist_runs_scrubbed=watchlist_runs_scrubbed,
+                watchlist_changes_scrubbed=watchlist_changes_scrubbed,
+                search_cache_cleared=search_cache_cleared,
                 operator=operator or "analyst",
             )
         return {
@@ -4011,6 +4152,9 @@ class ScoutService:
             "checkpoint_observations_scrubbed": checkpoint_observations_scrubbed,
             "media_cache_entries_cleared": media_cache_entries_cleared,
             "media_cache_bytes_cleared": media_cache_bytes_cleared,
+            "watchlist_runs_scrubbed": watchlist_runs_scrubbed,
+            "watchlist_changes_scrubbed": watchlist_changes_scrubbed,
+            "search_cache_cleared": search_cache_cleared,
         }
 
     # --------------------------------------------------------------- benchmarks

@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 import unicodedata
+import weakref
 from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, cast
@@ -91,9 +92,17 @@ _CALL_SIGNATURE_PREFIX = "hmac-sha256:"
 _CALL_SIGNATURE_KEY = os.environ.get("SCOUT_TOOL_CALL_HMAC_KEY", "").encode(
     "utf-8"
 ) or secrets.token_bytes(32)
+# Raw approval arguments stay only in memory between pause and resume. Entries
+# are scoped per CaseStore instance (never shared across cases or restores),
+# bounded LRU, and expire by TTL or terminal/denied run transitions.
 _PENDING_ARGUMENT_CACHE_LIMIT = 256
-_PENDING_ARGUMENT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
-_PENDING_ARGUMENT_CACHE_LOCK = threading.Lock()
+_PENDING_ARGUMENT_CACHE_TTL_SECONDS = 900.0
+_PENDING_ARGUMENT_CACHE: weakref.WeakKeyDictionary[
+    CaseStore,
+    OrderedDict[tuple[str, str], tuple[float, dict[str, Any], str | None]],
+] = weakref.WeakKeyDictionary()
+_PENDING_ARGUMENT_CACHE_LOCK = threading.RLock()
+_PENDING_ARGUMENT_SUBSCRIBED: weakref.WeakSet[CaseStore] = weakref.WeakSet()
 
 
 def _hmac_text(text: str) -> str:
@@ -111,33 +120,161 @@ def _pending_argument_cache_keys(pending: dict[str, Any]) -> list[str]:
     return keys
 
 
-def _remember_pending_arguments(pending: dict[str, Any], arguments: dict[str, Any]) -> None:
+def _drop_pending_store_if_empty_locked(store: CaseStore) -> None:
+    cache = _PENDING_ARGUMENT_CACHE.get(store)
+    if cache is not None and not cache:
+        _PENDING_ARGUMENT_CACHE.pop(store, None)
+
+
+def _purge_expired_pending_locked(
+    store: CaseStore,
+    cache: OrderedDict[tuple[str, str], tuple[float, dict[str, Any], str | None]],
+) -> None:
+    now = time.monotonic()
+    for key, entry in list(cache.items()):
+        if entry[0] <= now:
+            cache.pop(key, None)
+    _drop_pending_store_if_empty_locked(store)
+
+
+def clear_pending_argument_cache(store: CaseStore | None = None) -> int:
+    """Clear pending raw approval arguments globally or for one case store."""
+
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        if store is not None:
+            cache = _PENDING_ARGUMENT_CACHE.pop(store, None)
+            return len(cache) if cache is not None else 0
+        count = sum(len(cache) for cache in _PENDING_ARGUMENT_CACHE.values())
+        _PENDING_ARGUMENT_CACHE.clear()
+        return count
+
+
+def _prune_pending_arguments_for_store(store: CaseStore) -> None:
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            return
+        _purge_expired_pending_locked(store, cache)
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            return
+        run_ids = {key[0] for key in cache}
+        for run_id in run_ids:
+            if not run_id:
+                continue
+            try:
+                run = store.get_run(run_id)
+            except Exception:
+                run = None
+            if run is None or run.status in {
+                RunStatus.CANCELLED,
+                RunStatus.COMPLETED,
+                RunStatus.FAILED,
+            }:
+                for key in [item for item in cache if item[0] == run_id]:
+                    cache.pop(key, None)
+        for key, entry in list(cache.items()):
+            approval_id = entry[2]
+            if not approval_id:
+                continue
+            try:
+                approval = store.get_approval(approval_id)
+            except Exception:
+                approval = None
+            if approval is None or approval.status is ApprovalStatus.DENIED:
+                cache.pop(key, None)
+        _drop_pending_store_if_empty_locked(store)
+
+
+def _ensure_pending_cache_subscription(store: CaseStore) -> None:
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        if store in _PENDING_ARGUMENT_SUBSCRIBED:
+            return
+        _PENDING_ARGUMENT_SUBSCRIBED.add(store)
+    store_ref = weakref.ref(store)
+
+    def _on_store_event(_version: int) -> None:
+        current = store_ref()
+        if current is None:
+            return
+        try:
+            _prune_pending_arguments_for_store(current)
+        except Exception:
+            clear_pending_argument_cache(current)
+
+    try:
+        store.subscribe_events(_on_store_event)
+    except Exception:
+        with _PENDING_ARGUMENT_CACHE_LOCK:
+            _PENDING_ARGUMENT_SUBSCRIBED.discard(store)
+
+
+def _remember_pending_arguments(
+    store: CaseStore,
+    run_id: str,
+    pending: dict[str, Any],
+    arguments: dict[str, Any],
+) -> None:
     keys = _pending_argument_cache_keys(pending)
     if not keys:
         return
+    _ensure_pending_cache_subscription(store)
     snapshot = copy.deepcopy(arguments)
+    approval_id = pending.get("approval_id")
+    approval_key = str(approval_id) if isinstance(approval_id, str) and approval_id else None
+    expires_at = time.monotonic() + max(0.0, float(_PENDING_ARGUMENT_CACHE_TTL_SECONDS))
     with _PENDING_ARGUMENT_CACHE_LOCK:
-        for key in keys:
-            _PENDING_ARGUMENT_CACHE[key] = snapshot
-            _PENDING_ARGUMENT_CACHE.move_to_end(key)
-        while len(_PENDING_ARGUMENT_CACHE) > _PENDING_ARGUMENT_CACHE_LIMIT:
-            _PENDING_ARGUMENT_CACHE.popitem(last=False)
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            cache = OrderedDict()
+            _PENDING_ARGUMENT_CACHE[store] = cache
+        _purge_expired_pending_locked(store, cache)
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            cache = OrderedDict()
+            _PENDING_ARGUMENT_CACHE[store] = cache
+        for raw_key in keys:
+            key = (run_id, raw_key)
+            cache[key] = (expires_at, snapshot, approval_key)
+            cache.move_to_end(key)
+        while len(cache) > _PENDING_ARGUMENT_CACHE_LIMIT:
+            cache.popitem(last=False)
 
 
-def _take_pending_arguments(pending: dict[str, Any]) -> dict[str, Any] | None:
-    found: dict[str, Any] | None = None
+def _take_pending_arguments(
+    store: CaseStore,
+    run_id: str,
+    pending: dict[str, Any],
+) -> dict[str, Any] | None:
     with _PENDING_ARGUMENT_CACHE_LOCK:
-        for key in _pending_argument_cache_keys(pending):
-            value = _PENDING_ARGUMENT_CACHE.pop(key, None)
-            if found is None and value is not None:
-                found = value
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            return None
+        _purge_expired_pending_locked(store, cache)
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            return None
+        found: dict[str, Any] | None = None
+        for raw_key in _pending_argument_cache_keys(pending):
+            entry = cache.pop((run_id, raw_key), None)
+            if found is None and entry is not None:
+                found = entry[1]
+        _drop_pending_store_if_empty_locked(store)
     return copy.deepcopy(found) if found is not None else None
 
 
-def _discard_pending_arguments(pending: dict[str, Any]) -> None:
+def _discard_pending_arguments(
+    store: CaseStore,
+    run_id: str,
+    pending: dict[str, Any],
+) -> None:
     with _PENDING_ARGUMENT_CACHE_LOCK:
-        for key in _pending_argument_cache_keys(pending):
-            _PENDING_ARGUMENT_CACHE.pop(key, None)
+        cache = _PENDING_ARGUMENT_CACHE.get(store)
+        if cache is None:
+            return
+        for raw_key in _pending_argument_cache_keys(pending):
+            cache.pop((run_id, raw_key), None)
+        _drop_pending_store_if_empty_locked(store)
 
 
 def _clip_text(value: str, limit: int = MAX_NODE_TEXT) -> str:
@@ -277,10 +414,13 @@ class RunEngine:
         if run is None:
             raise KeyError(f"run not found: {run_id}")
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
-            sanitized, changed = self._sanitize_checkpoint(dict(run.checkpoint))
+            sanitized, changed = self._sanitize_checkpoint(dict(run.checkpoint), run_id=run.id)
             if changed:
                 run.checkpoint = sanitized
                 self.store.save_run(run)
+            pending_terminal = run.checkpoint.get("pending_action")
+            if isinstance(pending_terminal, dict):
+                _discard_pending_arguments(self.store, run.id, pending_terminal)
             if run.status is RunStatus.CANCELLED:
                 self._external_stop(run)
             return run
@@ -717,7 +857,7 @@ class RunEngine:
                 "arguments_redacted": True,
                 "rationale": approval_rationale,
             }
-            _remember_pending_arguments(pending_action, arguments)
+            _remember_pending_arguments(self.store, run.id, pending_action, arguments)
             checkpoint["pending_action"] = pending_action
             paused, current_run = self.store.save_approval_and_pause_run(
                 approval,
@@ -726,7 +866,7 @@ class RunEngine:
                 allowed_run_statuses={RunStatus.RUNNING},
             )
             if not paused:
-                _discard_pending_arguments(pending_action)
+                _discard_pending_arguments(self.store, run.id, pending_action)
                 if current_run is None:
                     return run
                 stopped = self._stopped_now(run, current=current_run)
@@ -809,7 +949,7 @@ class RunEngine:
 
         if approval.status is ApprovalStatus.APPROVED:
             if arguments_redacted:
-                raw_arguments = _take_pending_arguments(pending)
+                raw_arguments = _take_pending_arguments(self.store, run.id, pending)
                 if raw_arguments is None:
                     checkpoint.pop("pending_action", None)
                     checkpoint["observations"] = observations
@@ -822,7 +962,7 @@ class RunEngine:
                     )
                 arguments = raw_arguments
             else:
-                _discard_pending_arguments(pending)
+                _discard_pending_arguments(self.store, run.id, pending)
             try:
                 manifest = self.gateway.get_manifest(tool_id)
             except ToolNotFoundError:
@@ -832,7 +972,7 @@ class RunEngine:
             self._record_tool_call_time(manifest, checkpoint)
             observations.append(observation)
         else:
-            _discard_pending_arguments(pending)
+            _discard_pending_arguments(self.store, run.id, pending)
             observations.append(
                 {
                     "tool_id": tool_id,
@@ -892,7 +1032,12 @@ class RunEngine:
             return f"{manifest_id}:{_CALL_SIGNATURE_PREFIX}{_hmac_text(suffix)}"
         return f"{_CALL_SIGNATURE_PREFIX}{_hmac_text(key)}"
 
-    def _sanitize_checkpoint(self, checkpoint: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def _sanitize_checkpoint(
+        self,
+        checkpoint: dict[str, Any],
+        *,
+        run_id: str = "",
+    ) -> tuple[dict[str, Any], bool]:
         sanitized = dict(checkpoint)
         changed = False
         pending = sanitized.get("pending_action")
@@ -901,7 +1046,7 @@ class RunEngine:
             if pending_copy.get("arguments_redacted") is not True:
                 raw_arguments = pending_copy.get("arguments")
                 if isinstance(raw_arguments, dict):
-                    _remember_pending_arguments(pending_copy, raw_arguments)
+                    _remember_pending_arguments(self.store, run_id, pending_copy, raw_arguments)
                     redacted_arguments, _ = self._redact_tool_arguments(raw_arguments)
                 else:
                     redacted_arguments = {}
@@ -2679,7 +2824,7 @@ class RunEngine:
     def _load_checkpoint(self, run: RunRecord) -> dict[str, Any]:
         current = self.store.get_run(run.id)
         source = current.checkpoint if current is not None else run.checkpoint
-        sanitized, changed = self._sanitize_checkpoint(dict(source))
+        sanitized, changed = self._sanitize_checkpoint(dict(source), run_id=run.id)
         if changed:
             self._save_checkpoint(run, sanitized)
         return sanitized
