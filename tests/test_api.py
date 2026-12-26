@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import sys
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
@@ -9,13 +12,18 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
+from scout.backup import create_backup
 from scout.providers.base import LLMProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
+from scout.team import Role
+from scout.tools.gateway import MCPServerConfig, SandboxMode
 
 HEADERS = {"X-Scout-Token": "test-token"}
 
@@ -356,7 +364,29 @@ def test_api_team_roles_and_operator_audit(tmp_path: Path) -> None:
         viewer_headers = {"X-Scout-Token": viewer_token}
         assert client.get("/api/me", headers=viewer_headers).json()["role"] == "viewer"
         assert client.get("/api/cases", headers=viewer_headers).status_code == 200
-        assert client.get("/api/diagnostics", headers=viewer_headers).status_code == 200
+        viewer_case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        assert (
+            client.get(f"/api/cases/{viewer_case['id']}", headers=viewer_headers).status_code == 200
+        )
+        assert (
+            client.get(f"/api/cases/{viewer_case['id']}/map", headers=viewer_headers).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/api/cases/{viewer_case['id']}/evidence", headers=viewer_headers
+            ).status_code
+            == 200
+        )
+        for admin_path in (
+            "/api/config",
+            "/api/diagnostics",
+            "/api/mcp/config",
+            "/api/team",
+            "/api/verify",
+        ):
+            assert client.get(admin_path, headers=viewer_headers).status_code == 403
+            assert client.get(admin_path, headers=HEADERS).status_code == 200
         assert (
             client.post("/api/cases", headers=viewer_headers, json=CASE_PAYLOAD).status_code == 403
         )
@@ -591,3 +621,208 @@ def test_api_benchmark_and_error_paths(tmp_path: Path) -> None:
             ).status_code
             == 404
         )
+
+
+def test_api_restore_reinitializes_stores_and_revokes_old_tokens(tmp_path: Path) -> None:
+    source_dir = tmp_path / "restore-source"
+    source = ScoutService(data_dir=source_dir, provider=DemoProvider(), token="test-token")
+    try:
+        restored_case = source.create_case(
+            title="Restored case",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        restored_member, restored_admin_token = source.team.add_member("Restored Admin", Role.ADMIN)
+        restored_watchlist = source.create_watchlist(
+            name="Restored watch",
+            selector="@demo",
+            question="Did anything change?",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        restored_config = MCPServerConfig(
+            id="fixture2",
+            command=sys.executable,
+            args=["-m", "scout.mcp_fixture.server"],
+            sandbox=SandboxMode.DIRECT,
+        )
+        source.mcp_config_store.save([restored_config])
+    finally:
+        source.close()
+    archive = tmp_path / "restore.zip"
+    create_backup(source_dir, archive)
+
+    target_service = ScoutService(
+        data_dir=tmp_path / "restore-target",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(target_service)
+    client = TestClient(app)
+    try:
+        old_member, old_token = target_service.team.add_member("Old Member", Role.ADMIN)
+        old_headers = {"X-Scout-Token": old_token}
+        assert client.get("/api/cases", headers=old_headers).status_code == 200
+        assert (
+            client.get("/api/mcp/config", headers=HEADERS).json()["servers"][0]["id"] == "fixture"
+        )
+
+        restored = client.post(
+            "/api/restore?overwrite=true",
+            headers=HEADERS,
+            content=archive.read_bytes(),
+        )
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["skipped_files"] == 0
+        assert restored_case.id in restored.json()["case_ids"]
+
+        # Previously issued member tokens stop working immediately after restore.
+        assert client.get("/api/cases", headers=old_headers).status_code == 401
+        # The restored admin token works without a server restart.
+        restored_admin_headers = {"X-Scout-Token": restored_admin_token}
+        assert client.get("/api/diagnostics", headers=restored_admin_headers).status_code == 200
+        team_members = client.get("/api/team", headers=restored_admin_headers).json()["members"]
+        member_ids = {item["id"] for item in team_members}
+        assert restored_member["id"] in member_ids
+        assert old_member["id"] not in member_ids
+        # Restored watchlists, case DBs, and MCP config/gateway are live.
+        watchlists = client.get("/api/watchlists", headers=restored_admin_headers).json()
+        assert restored_watchlist.id in {item["id"] for item in watchlists}
+        assert (
+            client.get(f"/api/cases/{restored_case.id}", headers=restored_admin_headers).status_code
+            == 200
+        )
+        mcp_config = client.get("/api/mcp/config", headers=restored_admin_headers).json()
+        assert [server["id"] for server in mcp_config["servers"]] == ["fixture2"]
+        assert target_service.gateway.configs[0].id == "fixture2"
+    finally:
+        client.close()
+        target_service.close()
+
+
+def test_blocking_import_runs_in_threadpool_without_blocking_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ScoutService(
+        data_dir=tmp_path / f"threadpool-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    case = service.create_case(
+        title="Import responsiveness",
+        question="Which profiles belong to @demo?",
+        selector="@demo",
+        scope="Synthetic fixture only",
+        authorization="Synthetic fixture data",
+    )
+    bundle = service.export_case(case.id)
+    started = threading.Event()
+    release = threading.Event()
+    original_import = service.import_case
+
+    def slow_import(data: bytes) -> object:
+        started.set()
+        assert release.wait(5.0)
+        return original_import(data)
+
+    monkeypatch.setattr(service, "import_case", slow_import)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(
+                client.post("/api/cases/import", headers=HEADERS, content=bundle)
+            )
+            await asyncio.wait_for(asyncio.to_thread(started.wait, 3.0), timeout=4.0)
+            health = await asyncio.wait_for(client.get("/api/health"), timeout=2.0)
+            assert health.status_code == 200
+            release.set()
+            response = await asyncio.wait_for(task, timeout=5.0)
+            # Duplicate import into the same data dir is rejected cleanly.
+            assert response.status_code == 400
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+        service.close()
+
+
+def test_blocking_backup_and_restore_run_in_threadpool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.backup as backup_module
+
+    service = ScoutService(
+        data_dir=tmp_path / f"threadpool-ops-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    backup_started = threading.Event()
+    backup_release = threading.Event()
+
+    def slow_backup(data_dir: Path, output: Path) -> dict[str, object]:
+        backup_started.set()
+        assert backup_release.wait(5.0)
+        output.write_bytes(b"PK-slow-backup")
+        return {"output": str(output), "files": 0, "bytes": 0, "case_ids": []}
+
+    monkeypatch.setattr(backup_module, "create_backup", slow_backup)
+
+    async def backup_scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(client.get("/api/backup", headers=HEADERS))
+            await asyncio.wait_for(asyncio.to_thread(backup_started.wait, 3.0), timeout=4.0)
+            health = await asyncio.wait_for(client.get("/api/health"), timeout=2.0)
+            assert health.status_code == 200
+            backup_release.set()
+            response = await asyncio.wait_for(task, timeout=5.0)
+            assert response.status_code == 200
+            assert response.content == b"PK-slow-backup"
+
+    try:
+        asyncio.run(backup_scenario())
+    finally:
+        backup_release.set()
+
+    restore_started = threading.Event()
+    restore_release = threading.Event()
+
+    def slow_restore(
+        archive_path: Path, data_dir: Path, *, overwrite: bool = False
+    ) -> dict[str, object]:
+        restore_started.set()
+        assert restore_release.wait(5.0)
+        return {
+            "restored_files": 0,
+            "skipped_files": 0,
+            "case_ids": [],
+            "config_files": [],
+        }
+
+    monkeypatch.setattr(backup_module, "restore_backup", slow_restore)
+
+    async def restore_scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(
+                client.post("/api/restore", headers=HEADERS, content=b"PK-restore")
+            )
+            await asyncio.wait_for(asyncio.to_thread(restore_started.wait, 3.0), timeout=4.0)
+            health = await asyncio.wait_for(client.get("/api/health"), timeout=2.0)
+            assert health.status_code == 200
+            restore_release.set()
+            response = await asyncio.wait_for(task, timeout=5.0)
+            assert response.status_code == 200
+            assert response.json()["restored_files"] == 0
+
+    try:
+        asyncio.run(restore_scenario())
+    finally:
+        restore_release.set()
+        service.close()

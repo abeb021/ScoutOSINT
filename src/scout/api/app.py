@@ -19,10 +19,13 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from ..attachment_sandbox import sanitize_filename
 from ..branch_ops import MergeConflictError
 from ..dossier import format_dossier_markdown
+from ..mcp_config import MCPConfigStore
+from ..providers.profiles import ProviderConfigStore
 from ..runtime.diagram import (
     LINK_CHART_SCHEMA,
     diagram_download_filename,
@@ -41,7 +44,7 @@ from ..streaming import (
     sse_event_stream,
     validate_stream_params,
 )
-from ..team import ActorContext, Role, role_allows
+from ..team import ActorContext, Role, TeamManager, role_allows
 from ..tools.gateway import MCPServerConfig
 from .models import (
     ApprovalResolveRequest,
@@ -147,6 +150,36 @@ def require_admin(
     actor: Annotated[ActorContext, Depends(require_token)],
 ) -> ActorContext:
     return _check_role(actor, Role.ADMIN)
+
+
+def _reinitialize_service_after_restore(service_obj: ScoutService) -> None:
+    """Recreate file-backed stores and the MCP gateway after restoring files.
+
+    TeamManager caches members/token hashes in memory, WatchlistStore caches parsed
+    state, and the MCP gateway holds launched server processes/config. Replacing
+    them makes revoked tokens fail immediately and restored admins/config work
+    without a server restart. File validation happens in ``restore_backup`` before
+    any swap; gateway reload failure restores the previous MCP config store and
+    leaves the existing gateway intact so the error can be reported cleanly.
+    """
+
+    data_dir = service_obj.data_dir
+    old_mcp_store = service_obj.mcp_config_store
+    new_manager = StoreManager(data_dir)
+    new_watchlists = WatchlistStore(data_dir)
+    new_team = TeamManager(data_dir, service_obj.token)
+    new_provider_store = ProviderConfigStore(data_dir)
+    new_mcp_store = MCPConfigStore(data_dir, env_config_path=old_mcp_store.env_config_path)
+    service_obj.mcp_config_store = new_mcp_store
+    try:
+        service_obj.reload_gateway()
+    except Exception:
+        service_obj.mcp_config_store = old_mcp_store
+        raise
+    service_obj.manager = new_manager
+    service_obj.watchlist_store = new_watchlists
+    service_obj.team = new_team
+    service_obj.provider_store = new_provider_store
 
 
 def create_app(service: ScoutService | None = None) -> FastAPI:
@@ -314,11 +347,11 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             },
         )
 
-    @app.get("/api/config", dependencies=[Depends(require_token)])
+    @app.get("/api/config", dependencies=[Depends(require_admin)])
     def get_config(request: Request) -> dict[str, Any]:
         return current_service(request).get_config()
 
-    @app.get("/api/diagnostics", dependencies=[Depends(require_token)])
+    @app.get("/api/diagnostics", dependencies=[Depends(require_admin)])
     def get_diagnostics(request: Request) -> dict[str, Any]:
         return current_service(request).get_diagnostics()
 
@@ -330,7 +363,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     # --------------------------------------------------------------------- MCP
 
-    @app.get("/api/mcp/config", dependencies=[Depends(require_token)])
+    @app.get("/api/mcp/config", dependencies=[Depends(require_admin)])
     def get_mcp_config(request: Request) -> dict[str, Any]:
         return current_service(request).get_mcp_config()
 
@@ -469,7 +502,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     # -------------------------------------------------------------------- team
 
-    @app.get("/api/team", dependencies=[Depends(require_token)])
+    @app.get("/api/team", dependencies=[Depends(require_admin)])
     def list_team(request: Request) -> dict[str, Any]:
         return {"members": current_service(request).team.list_members()}
 
@@ -554,7 +587,8 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         body = await _read_limited_body(request, BUNDLE_BODY_LIMIT)
         if not body:
             raise ValueError("empty case bundle body")
-        case = current_service(request).import_case(body)
+        service_obj = current_service(request)
+        case = await run_in_threadpool(service_obj.import_case, body)
         return case.model_dump(mode="json")
 
     @app.get("/api/cases/{case_id}", dependencies=[Depends(require_token)])
@@ -1237,7 +1271,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         )
 
     @app.get("/api/backup")
-    def create_backup_archive(
+    async def create_backup_archive(
         request: Request,
         _: Annotated[ActorContext, Depends(require_admin)],
     ) -> Response:
@@ -1245,10 +1279,15 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
         from ..backup import create_backup
 
-        with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
-            archive_path = Path(tmp) / "scout-backup.zip"
-            create_backup(current_service(request).data_dir, archive_path)
-            data = archive_path.read_bytes()
+        service_obj = current_service(request)
+
+        def _build_backup() -> bytes:
+            with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
+                archive_path = Path(tmp) / "scout-backup.zip"
+                create_backup(service_obj.data_dir, archive_path)
+                return archive_path.read_bytes()
+
+        data = await run_in_threadpool(_build_backup)
         return Response(
             content=data,
             media_type="application/zip",
@@ -1269,19 +1308,33 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         if not body:
             raise ValueError("empty backup archive body")
         service_obj = current_service(request)
-        with tempfile.TemporaryDirectory(prefix="scout-restore-") as tmp:
-            archive_path = Path(tmp) / "scout-backup.zip"
-            archive_path.write_bytes(body)
-            result = restore_backup(archive_path, service_obj.data_dir, overwrite=overwrite)
-        service_obj.manager = StoreManager(service_obj.data_dir)
-        service_obj.watchlist_store = WatchlistStore(service_obj.data_dir)
-        return result
 
-    @app.get("/api/verify", dependencies=[Depends(require_token)])
-    def verify_data(request: Request) -> dict[str, Any]:
+        def _restore_and_reload() -> dict[str, Any]:
+            previous_interval = service_obj.watchlist_scheduler_interval
+            service_obj.stop_watchlist_scheduler()
+            try:
+                with tempfile.TemporaryDirectory(prefix="scout-restore-") as tmp:
+                    archive_path = Path(tmp) / "scout-backup.zip"
+                    archive_path.write_bytes(body)
+                    result = restore_backup(
+                        archive_path,
+                        service_obj.data_dir,
+                        overwrite=overwrite,
+                    )
+                _reinitialize_service_after_restore(service_obj)
+                return result
+            finally:
+                if previous_interval is not None:
+                    service_obj.start_watchlist_scheduler(previous_interval)
+
+        return await run_in_threadpool(_restore_and_reload)
+
+    @app.get("/api/verify", dependencies=[Depends(require_admin)])
+    async def verify_data(request: Request) -> dict[str, Any]:
         from ..backup import verify_data_dir
 
-        return verify_data_dir(current_service(request).data_dir)
+        data_dir = current_service(request).data_dir
+        return await run_in_threadpool(verify_data_dir, data_dir)
 
     # -------------------------------------------------------------- watchlists
 
