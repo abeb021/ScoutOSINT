@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import hmac
 import json
 import os
+import secrets
+import threading
 import time
 import unicodedata
 from collections import OrderedDict
@@ -47,7 +51,7 @@ from .prompts import (
     parse_action,
     validate_action,
 )
-from .redaction import Redactor
+from .redaction import Redactor, redact_structured_value
 from .report import ReportBuilder
 from .tool_results import classify_tool_result
 
@@ -80,6 +84,57 @@ _VOLATILE_EVIDENCE_KEYS = frozenset(
 _VOLATILE_EVIDENCE_KEYS_NORMALIZED = frozenset(
     key.replace("_", "").replace("-", "") for key in _VOLATILE_EVIDENCE_KEYS
 )
+_CALL_SIGNATURE_PREFIX = "hmac-sha256:"
+_CALL_SIGNATURE_KEY = os.environ.get("SCOUT_TOOL_CALL_HMAC_KEY", "").encode(
+    "utf-8"
+) or secrets.token_bytes(32)
+_PENDING_ARGUMENT_CACHE_LIMIT = 256
+_PENDING_ARGUMENT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_PENDING_ARGUMENT_CACHE_LOCK = threading.Lock()
+
+
+def _hmac_text(text: str) -> str:
+    return hmac.new(_CALL_SIGNATURE_KEY, text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _pending_argument_cache_keys(pending: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    for field in ("tool_call_id", "approval_id"):
+        value = pending.get(field)
+        if isinstance(value, str) and value:
+            key = f"{field}:{value}"
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+def _remember_pending_arguments(pending: dict[str, Any], arguments: dict[str, Any]) -> None:
+    keys = _pending_argument_cache_keys(pending)
+    if not keys:
+        return
+    snapshot = copy.deepcopy(arguments)
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        for key in keys:
+            _PENDING_ARGUMENT_CACHE[key] = snapshot
+            _PENDING_ARGUMENT_CACHE.move_to_end(key)
+        while len(_PENDING_ARGUMENT_CACHE) > _PENDING_ARGUMENT_CACHE_LIMIT:
+            _PENDING_ARGUMENT_CACHE.popitem(last=False)
+
+
+def _take_pending_arguments(pending: dict[str, Any]) -> dict[str, Any] | None:
+    found: dict[str, Any] | None = None
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        for key in _pending_argument_cache_keys(pending):
+            value = _PENDING_ARGUMENT_CACHE.pop(key, None)
+            if found is None and value is not None:
+                found = value
+    return copy.deepcopy(found) if found is not None else None
+
+
+def _discard_pending_arguments(pending: dict[str, Any]) -> None:
+    with _PENDING_ARGUMENT_CACHE_LOCK:
+        for key in _pending_argument_cache_keys(pending):
+            _PENDING_ARGUMENT_CACHE.pop(key, None)
 
 
 def _clip_text(value: str, limit: int = MAX_NODE_TEXT) -> str:
@@ -209,6 +264,10 @@ class RunEngine:
         if run is None:
             raise KeyError(f"run not found: {run_id}")
         if run.status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
+            sanitized, changed = self._sanitize_checkpoint(dict(run.checkpoint))
+            if changed:
+                run.checkpoint = sanitized
+                self.store.save_run(run)
             if run.status is RunStatus.CANCELLED:
                 self._external_stop(run)
             return run
@@ -353,7 +412,7 @@ class RunEngine:
                                 "parse_error": str(exc),
                                 "repair_attempt": repair_attempt,
                                 "response_schema": schema is not None,
-                                "response_text": self.redactor.redact(response.content)[0][:4000],
+                                "response_text": self._redact_model_response_text(response.content),
                             },
                             run_id=run.id,
                         )
@@ -396,7 +455,7 @@ class RunEngine:
                         "response_schema": schema is not None,
                         "latency_ms": round(response.latency_ms, 2),
                         "usage": response.usage.model_dump(mode="json"),
-                        "response_text": self.redactor.redact(response.content)[0][:4000],
+                        "response_text": self._redact_model_response_text(response.content),
                         "raw": response.raw_redacted,
                     },
                     run_id=run.id,
@@ -476,7 +535,8 @@ class RunEngine:
         arguments = action.get("arguments")
         if not isinstance(arguments, dict):
             arguments = {}
-        rationale = str(action.get("rationale") or "")
+        rationale = self.redactor.redact(str(action.get("rationale") or ""))[0]
+        redacted_arguments, _argument_redactions = self._redact_tool_arguments(arguments)
         try:
             manifest = self.gateway.get_manifest(tool_id)
         except ToolNotFoundError:
@@ -493,14 +553,14 @@ class RunEngine:
             self._save_checkpoint(run, checkpoint)
             return None
 
-        signature = f"{manifest.id}:{json.dumps(arguments, sort_keys=True, default=str)}"
+        signature = self._completed_call_signature(manifest.id, arguments)
         tool_call_id = new_id("call")
         risk_reasons = assess_tool_call_risk(manifest, arguments)
         requested_payload: dict[str, JsonValue] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
             "tool_name": manifest.name,
-            "arguments": cast(JsonValue, arguments),
+            "arguments": cast(JsonValue, redacted_arguments),
             "rationale": rationale,
             "risk_reasons": cast(JsonValue, risk_reasons),
         }
@@ -560,13 +620,14 @@ class RunEngine:
             approval_rationale = rationale or decision.reason
             if rationale and decision.reason not in rationale:
                 approval_rationale = f"{rationale} — {decision.reason}"
+            approval_rationale = self.redactor.redact(approval_rationale)[0]
             approval = ApprovalRecord(
                 id=new_id("appr"),
                 case_id=self.case.id,
                 run_id=run.id,
                 tool_id=manifest.id,
                 tool_name=manifest.name,
-                arguments=arguments,
+                arguments=redacted_arguments,
                 rationale=approval_rationale,
             )
             self.store.save_approval(approval)
@@ -578,20 +639,23 @@ class RunEngine:
                     "run_id": run.id,
                     "tool_id": manifest.id,
                     "tool_name": manifest.name,
-                    "arguments": arguments,
+                    "arguments": cast(JsonValue, redacted_arguments),
                     "rationale": approval.rationale,
                     "reason": decision.reason,
                 },
                 run_id=run.id,
             )
-            checkpoint["pending_action"] = {
+            pending_action: dict[str, Any] = {
                 "tool_call_id": tool_call_id,
                 "approval_id": approval.id,
                 "tool_id": manifest.id,
                 "tool_name": manifest.name,
-                "arguments": arguments,
+                "arguments": redacted_arguments,
+                "arguments_redacted": True,
                 "rationale": approval_rationale,
             }
+            _remember_pending_arguments(pending_action, arguments)
+            checkpoint["pending_action"] = pending_action
             self._save_checkpoint(run, checkpoint)
             run.status = RunStatus.AWAITING_APPROVAL
             run.checkpoint = checkpoint
@@ -666,8 +730,24 @@ class RunEngine:
         arguments = pending.get("arguments")
         if not isinstance(arguments, dict):
             arguments = {}
+        arguments_redacted = pending.get("arguments_redacted") is True
 
         if approval.status is ApprovalStatus.APPROVED:
+            if arguments_redacted:
+                raw_arguments = _take_pending_arguments(pending)
+                if raw_arguments is None:
+                    checkpoint.pop("pending_action", None)
+                    checkpoint["observations"] = observations
+                    checkpoint["usage"] = usage
+                    self._save_checkpoint(run, checkpoint)
+                    return self._fail(
+                        run,
+                        "approved tool arguments are unavailable in memory after restart: "
+                        f"{approval_id}",
+                    )
+                arguments = raw_arguments
+            else:
+                _discard_pending_arguments(pending)
             try:
                 manifest = self.gateway.get_manifest(tool_id)
             except ToolNotFoundError:
@@ -677,6 +757,7 @@ class RunEngine:
             self._record_tool_call_time(manifest, checkpoint)
             observations.append(observation)
         else:
+            _discard_pending_arguments(pending)
             observations.append(
                 {
                     "tool_id": tool_id,
@@ -699,6 +780,77 @@ class RunEngine:
     @staticmethod
     def _inputs_key(arguments: dict[str, Any]) -> str:
         return _canonical_json(arguments)
+
+    @staticmethod
+    def _signature_digest(manifest_id: str, arguments: dict[str, Any]) -> str:
+        payload = f"{manifest_id}\x00{_canonical_json(arguments)}"
+        return _hmac_text(payload)
+
+    def _completed_call_signature(self, manifest_id: str, arguments: dict[str, Any]) -> str:
+        return (
+            f"{manifest_id}:{_CALL_SIGNATURE_PREFIX}"
+            f"{self._signature_digest(manifest_id, arguments)}"
+        )
+
+    def _normalize_completed_call_key(self, key: str) -> str:
+        marker = f":{_CALL_SIGNATURE_PREFIX}"
+        marker_index = key.rfind(marker)
+        if marker_index > 0:
+            digest = key[marker_index + len(marker) :]
+            if len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest):
+                return key
+        manifest_id = ""
+        suffix = key
+        json_marker = key.find(":{")
+        if json_marker > 0:
+            manifest_id = key[:json_marker]
+            suffix = key[json_marker + 1 :]
+        else:
+            left, sep, right = key.partition(":")
+            if sep:
+                manifest_id = left
+                suffix = right
+        if manifest_id:
+            try:
+                parsed = json.loads(suffix)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                return self._completed_call_signature(manifest_id, parsed)
+            return f"{manifest_id}:{_CALL_SIGNATURE_PREFIX}{_hmac_text(suffix)}"
+        return f"{_CALL_SIGNATURE_PREFIX}{_hmac_text(key)}"
+
+    def _sanitize_checkpoint(self, checkpoint: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        sanitized = dict(checkpoint)
+        changed = False
+        pending = sanitized.get("pending_action")
+        if isinstance(pending, dict):
+            pending_copy = dict(pending)
+            if pending_copy.get("arguments_redacted") is not True:
+                raw_arguments = pending_copy.get("arguments")
+                if isinstance(raw_arguments, dict):
+                    _remember_pending_arguments(pending_copy, raw_arguments)
+                    redacted_arguments, _ = self._redact_tool_arguments(raw_arguments)
+                else:
+                    redacted_arguments = {}
+                pending_copy["arguments"] = redacted_arguments
+                pending_copy["arguments_redacted"] = True
+                sanitized["pending_action"] = pending_copy
+                changed = True
+        completed = sanitized.get("completed_tool_calls")
+        if isinstance(completed, dict):
+            normalized: dict[str, Any] = {}
+            completed_changed = False
+            for raw_key, value in completed.items():
+                old_key = str(raw_key)
+                new_key = self._normalize_completed_call_key(old_key)
+                if new_key != old_key:
+                    completed_changed = True
+                normalized[new_key] = value
+            if completed_changed:
+                sanitized["completed_tool_calls"] = normalized
+                changed = True
+        return sanitized, changed
 
     def _remember_fingerprint(
         self,
@@ -838,48 +990,35 @@ class RunEngine:
         )
 
     def _redact_error_arguments(self, value: Any) -> tuple[Any, list[str]]:
-        redactions: list[str] = []
+        redacted, redactions = redact_structured_value(self.redactor, value)
+        return redacted, redactions
 
-        def _sensitive_key(key: str) -> bool:
-            lowered = key.lower().replace("-", "_")
-            return lowered in {
-                "api_key",
-                "apikey",
-                "token",
-                "access_token",
-                "refresh_token",
-                "secret",
-                "client_secret",
-                "password",
-                "passwd",
-                "authorization",
-                "cookie",
-                "set_cookie",
-            } or lowered.endswith(("_secret", "_token", "_key", "_password"))
+    def _redact_tool_arguments(
+        self, arguments: dict[str, Any]
+    ) -> tuple[dict[str, JsonValue], list[str]]:
+        redacted, redactions = redact_structured_value(self.redactor, arguments)
+        if isinstance(redacted, dict):
+            return redacted, redactions
+        return {}, redactions
 
-        def walk(item: Any) -> Any:
-            if isinstance(item, dict):
-                cleaned: dict[str, Any] = {}
-                for raw_key, nested in item.items():
-                    key = str(raw_key)
-                    if _sensitive_key(key) and nested not in (None, ""):
-                        cleaned[key] = "[REDACTED:sensitive_argument]"
-                        if "sensitive_argument" not in redactions:
-                            redactions.append("sensitive_argument")
-                        continue
-                    cleaned[key] = walk(nested)
-                return cleaned
-            if isinstance(item, list):
-                return [walk(entry) for entry in item]
-            if isinstance(item, str):
-                redacted, matched = self.redactor.redact(item)
-                for name in matched:
-                    if name not in redactions:
-                        redactions.append(name)
-                return redacted
-            return item
-
-        return walk(value), redactions
+    def _redact_model_response_text(self, content: str) -> str:
+        parsed: Any = None
+        try:
+            parsed = json.loads(content)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            redacted, _ = redact_structured_value(
+                self.redactor,
+                parsed,
+                depth=8,
+                max_items=80,
+                max_string=4000,
+            )
+            text = _canonical_json(redacted)
+        else:
+            text = self.redactor.redact(content)[0]
+        return text[:4000]
 
     def _render_error_evidence(
         self,
@@ -933,12 +1072,13 @@ class RunEngine:
         raw_error: str,
     ) -> dict[str, Any]:
         error_message = self.redactor.redact(raw_error)[0][:1000] or "tool execution failed"
+        redacted_arguments, _ = self._redact_tool_arguments(arguments)
         redacted_text, redactions = self._render_error_evidence(manifest, arguments, raw_error)
         source_url = f"mcp://{manifest.server_id}/{manifest.name}"
         fingerprint = evidence_content_fingerprint(redacted_text)
         existing = self._lookup_existing_evidence(
             source_url=source_url,
-            arguments=arguments,
+            arguments=redacted_arguments,
             fingerprint=fingerprint,
         )
         deduplicated = existing is not None
@@ -954,7 +1094,7 @@ class RunEngine:
             record, node = self._persist_evidence(
                 run=run,
                 manifest=manifest,
-                arguments=arguments,
+                arguments=redacted_arguments,
                 tool_call_id=tool_call_id,
                 redacted_text=redacted_text,
                 redactions=redactions,
@@ -968,7 +1108,7 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(source_url, arguments, fingerprint, evidence_id)
+            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -1027,12 +1167,17 @@ class RunEngine:
             )
 
         classification = classify_tool_result(result.raw_text, result.parsed_json)
-        redacted_text, redactions = self.redactor.redact(result.raw_text)
+        redacted_arguments, argument_redactions = self._redact_tool_arguments(arguments)
+        redacted_text, output_redactions = self.redactor.redact(result.raw_text)
+        redactions = list(argument_redactions)
+        for name in output_redactions:
+            if name not in redactions:
+                redactions.append(name)
         source_url = f"mcp://{result.server_id}/{result.tool_name}"
         fingerprint = evidence_content_fingerprint(redacted_text)
         existing = self._lookup_existing_evidence(
             source_url=source_url,
-            arguments=arguments,
+            arguments=redacted_arguments,
             fingerprint=fingerprint,
         )
         deduplicated = existing is not None
@@ -1052,7 +1197,7 @@ class RunEngine:
             record, node = self._persist_evidence(
                 run=run,
                 manifest=manifest,
-                arguments=arguments,
+                arguments=redacted_arguments,
                 tool_call_id=tool_call_id,
                 redacted_text=redacted_text,
                 redactions=redactions,
@@ -1066,7 +1211,7 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(source_url, arguments, fingerprint, evidence_id)
+            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -2155,7 +2300,7 @@ class RunEngine:
                     "response_schema": schema is not None,
                     "latency_ms": round(response.latency_ms, 2),
                     "usage": response.usage.model_dump(mode="json"),
-                    "response_text": self.redactor.redact(response.content)[0][:4000],
+                    "response_text": self._redact_model_response_text(response.content),
                 },
                 run_id=run.id,
             )
@@ -2261,7 +2406,10 @@ class RunEngine:
     def _load_checkpoint(self, run: RunRecord) -> dict[str, Any]:
         current = self.store.get_run(run.id)
         source = current.checkpoint if current is not None else run.checkpoint
-        return dict(source)
+        sanitized, changed = self._sanitize_checkpoint(dict(source))
+        if changed:
+            self._save_checkpoint(run, sanitized)
+        return sanitized
 
     def _external_stop(self, run: RunRecord) -> RunRecord | None:
         """Return and finalize a run paused/cancelled externally between steps."""

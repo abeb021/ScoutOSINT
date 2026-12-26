@@ -419,6 +419,9 @@
   animation: scout-spin 0.75s linear infinite;
 }
 @keyframes scout-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .activity-spinner { animation: none !important; }
+}
 .chat-composer-wrap { width: 100%; max-width: 820px; margin: 0 auto; padding-top: 6px; }
 .chat-composer {
   border-radius: 16px;

@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
 
 function evidenceShortSha(value, length = 24) {
   const text = String(value ?? "").trim();
@@ -13,6 +13,45 @@ function evidenceSizeLabel(value) {
   return `${Math.max(0, Math.trunc(size))} bytes`;
 }
 
+function evidenceListRenderSignature() {
+  const evidence = Array.isArray(state.evidence) ? state.evidence : [];
+  return JSON.stringify([
+    state.selectedEvidenceId || "",
+    state.evidenceCompareIds || [],
+    evidence.map((item) => [
+      item?.id || "",
+      item?.source_url || "",
+      item?.sha256 || "",
+      item?.size_bytes ?? "",
+    ]),
+  ]);
+}
+
+function evidenceCompareRenderSignature() {
+  const data = state.evidenceCompareData && typeof state.evidenceCompareData === "object"
+    ? state.evidenceCompareData
+    : {};
+  const ids = [...(state.evidenceCompareIds || [])];
+  const detailKeys = [...new Set([...ids, ...Object.keys(data)])].sort();
+  return JSON.stringify([
+    Boolean(state.evidenceCompareOpen),
+    ids,
+    Boolean(state.evidenceCompareLoading),
+    state.evidenceCompareError || "",
+    detailKeys.map((id) => {
+      const detail = data[id];
+      if (!detail || typeof detail !== "object") return [id, detail ?? null];
+      return [
+        id,
+        detail.__error || "",
+        EVIDENCE_COMPARE_FIELDS.map(([key]) => detail[key] ?? null),
+        detail.raw_text ? signatureHash(detail.raw_text) : "",
+        Boolean(detail.truncated),
+      ];
+    }),
+  ]);
+}
+
 function renderEvidenceList() {
   const container = document.getElementById("evidence-list");
   const knownIds = new Set(state.evidence.map((item) => item.id));
@@ -24,11 +63,7 @@ function renderEvidenceList() {
     });
     if (state.evidenceCompareIds.length < 2) state.evidenceCompareOpen = false;
   }
-  if (isRenderUnchanged("evidence-list", JSON.stringify([
-    state.evidence,
-    state.selectedEvidenceId,
-    state.evidenceCompareIds,
-  ]))) return;
+  if (isRenderUnchanged("evidence-list", evidenceListRenderSignature())) return;
   if (!state.evidence.length) {
     container.innerHTML = `<div class="empty-note">No evidence retained yet. Start a run with a passive tool.</div>`;
     updateEvidenceCompareBar();
@@ -197,13 +232,7 @@ function renderEvidenceCompare() {
   const panel = document.getElementById("evidence-compare-panel");
   if (!panel) return;
   const ids = state.evidenceCompareIds;
-  if (isRenderUnchanged("evidence-compare", JSON.stringify([
-    state.evidenceCompareOpen,
-    ids,
-    state.evidenceCompareLoading,
-    state.evidenceCompareError,
-    state.evidenceCompareData,
-  ]))) return;
+  if (isRenderUnchanged("evidence-compare", evidenceCompareRenderSignature())) return;
   if (!state.evidenceCompareOpen || ids.length < 2) {
     panel.classList.add("hidden");
     panel.innerHTML = "";
@@ -367,4 +396,4 @@ function renderEvidenceDetail() {
   `, renderKey);
 }
 
-export { renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };
+export { evidenceListRenderSignature, evidenceCompareRenderSignature, renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };

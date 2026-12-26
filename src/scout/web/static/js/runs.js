@@ -1,6 +1,6 @@
 import { loadReport } from "./actions.js";
 import { readRunOptions, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
 import { providerLabelForRun } from "./providers.js";
 import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
@@ -12,14 +12,96 @@ function runStatusMarkup(status) {
     : `<span class="muted small status-${esc(value)}">${esc(value)}</span>`;
 }
 
-function renderRuns() {
-  const list = document.getElementById("run-list");
-  const listSignature = JSON.stringify([
-    state.runs,
+function runsListRenderSignature() {
+  const runs = (Array.isArray(state.runs) ? state.runs : []).map((run) => [
+    run?.id || "",
+    run?.status || "",
+    run?.mode || "",
+    run?.playbook || "",
+    run?.max_steps ?? "",
+    run?.provider_name || "",
+    run?.model_name || "",
+    run?.provider_profile || "",
+    run?.branch_id || "",
+    run?.parent_run_id || "",
+    run?.created_at || "",
+    run?.ended_at || "",
+    run?.error || "",
+  ]);
+  return JSON.stringify([
+    runs,
     state.config?.provider?.name || "",
     state.config?.provider?.model || "",
     state.providersDefault || "",
   ]);
+}
+
+function replayRenderSignature(replay) {
+  if (!replay || typeof replay !== "object") return "";
+  const steps = (Array.isArray(replay.steps) ? replay.steps : []).map((step) => [
+    step?.seq ?? "",
+    step?.type || "",
+    step?.actor || "",
+    step?.timestamp || "",
+    step?.payload ? signatureHash(JSON.stringify(step.payload)) : "",
+  ]);
+  return JSON.stringify([
+    replay.run_id || "",
+    Boolean(replay.chain_valid),
+    Number(replay.event_count) || 0,
+    replay.run ? [replay.run.id || "", replay.run.status || "", replay.run.mode || ""] : null,
+    steps,
+  ]);
+}
+
+function branchDiffRenderSignature(bd) {
+  if (!bd) return "none";
+  const selectedNodes = bd.selectedNodeIds instanceof Set ? [...bd.selectedNodeIds].sort() : [];
+  const selectedEdges = bd.selectedEdgeIds instanceof Set ? [...bd.selectedEdgeIds].sort() : [];
+  return JSON.stringify([
+    bd.runId || "",
+    bd.parentRunId || "",
+    Boolean(bd.loading),
+    Boolean(bd.fallback),
+    bd.error || "",
+    Boolean(bd.merging),
+    bd.mergeError || "",
+    state.branchConflictPolicy || "",
+    selectedNodes,
+    selectedEdges,
+    (Array.isArray(bd.nodeChanges) ? bd.nodeChanges : []).map((change) => [
+      change.id,
+      change.action,
+      change.changedFields || [],
+    ]),
+    (Array.isArray(bd.edgeChanges) ? bd.edgeChanges : []).map((change) => [
+      change.id,
+      change.action,
+      change.changedFields || [],
+    ]),
+    bd.mapDiff ? signatureHash(JSON.stringify(bd.mapDiff)) : "",
+    (Array.isArray(bd.mergeConflicts) ? bd.mergeConflicts : []).map((conflict) => [
+      conflict?.kind || "",
+      conflict?.id || "",
+      Array.isArray(conflict?.changed_fields) ? conflict.changed_fields.join(",") : "",
+    ]),
+    bd.result ? [
+      bd.result.added_nodes ?? 0,
+      bd.result.updated_nodes ?? 0,
+      bd.result.added_edges ?? 0,
+      bd.result.updated_edges ?? 0,
+      bd.result.conflict_count ?? 0,
+      bd.result.conflict_policy || "",
+      Array.isArray(bd.result.conflicts) ? bd.result.conflicts.length : 0,
+      Array.isArray(bd.result.skipped_node_ids) ? bd.result.skipped_node_ids.length : 0,
+      Array.isArray(bd.result.skipped_edge_ids) ? bd.result.skipped_edge_ids.length : 0,
+    ] : null,
+  ]);
+}
+
+function renderRuns() {
+  const list = document.getElementById("run-list");
+  const listSignature = runsListRenderSignature();
   if (isRenderUnchanged("runs-list", listSignature)) {
     renderReplay();
     renderBranchMergePanel();
@@ -69,7 +151,7 @@ function renderRuns() {
 
 function renderReplay() {
   const panel = document.getElementById("replay-panel");
-  if (isRenderUnchanged("runs-replay", state.replay ? JSON.stringify(state.replay) : "")) return;
+  if (isRenderUnchanged("runs-replay", replayRenderSignature(state.replay))) return;
   if (!state.replay) {
     panel.classList.add("hidden");
     return;
@@ -265,6 +347,7 @@ function renderBranchMergePanel() {
   const panel = document.getElementById("branch-merge-panel");
   if (!panel) return;
   const bd = state.branchDiff;
+  if (isRenderUnchanged("branch-merge", branchDiffRenderSignature(bd))) return;
   if (!bd) {
     if (panel.classList.contains("hidden") && !panel.innerHTML) return;
     panel.classList.add("hidden");
@@ -582,4 +665,4 @@ async function inspectRun(runId, options = {}) {
   }
 }
 
-export { renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };
+export { runsListRenderSignature, replayRenderSignature, branchDiffRenderSignature, renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };

@@ -219,6 +219,7 @@ def test_run_sandboxed_command_static_never_executes(
 
 def test_run_sandboxed_command_docker_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
+    cleanup_calls: list[list[str]] = []
 
     monkeypatch.setattr(
         "scout.attachment_sandbox.shutil.which",
@@ -226,6 +227,9 @@ def test_run_sandboxed_command_docker_argv(monkeypatch: pytest.MonkeyPatch) -> N
     )
 
     def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        if argv[:2] == ["docker", "rm"]:
+            cleanup_calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
         captured["argv"] = argv
         captured["kwargs"] = kwargs
         return SimpleNamespace(returncode=0, stdout=b"ok\n", stderr=b"")
@@ -254,6 +258,10 @@ def test_run_sandboxed_command_docker_argv(monkeypatch: pytest.MonkeyPatch) -> N
         assert flag in argv
         if value is not None:
             assert argv[argv.index(flag) + 1] == value
+    assert "--name" in argv
+    container_name = argv[argv.index("--name") + 1]
+    assert container_name.startswith("scout-attachment-")
+    assert cleanup_calls == [["docker", "rm", "-f", container_name]]
     assert "scout-sandbox:test" in argv
     assert argv[-3:] == ["python", "-c", "print('hi')"]
     assert captured["kwargs"]["input"] == b"payload"
@@ -333,6 +341,64 @@ def test_run_sandboxed_command_auto_missing_and_timeout(
     assert gone["ran"] is False
     assert gone["available"] is False
     assert "docker gone" in gone["error"]
+
+
+def test_run_sandboxed_command_docker_timeout_cleans_up_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_calls: list[list[str]] = []
+    cleanup_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "scout.attachment_sandbox.shutil.which",
+        lambda name: "/usr/bin/docker" if name == "docker" else None,
+    )
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        if argv[:2] == ["docker", "rm"]:
+            cleanup_calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        run_calls.append(argv)
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=2)
+
+    monkeypatch.setattr("scout.attachment_sandbox.subprocess.run", fake_run)
+    result = run_sandboxed_command(["sleep", "10"], b"data", mode="docker", timeout_seconds=2)
+    assert result["ran"] is False
+    assert result["available"] is True
+    assert "timed out" in result["error"]
+    assert len(run_calls) == 1
+    name = run_calls[0][run_calls[0].index("--name") + 1]
+    assert cleanup_calls == [["docker", "rm", "-f", name]]
+
+
+def test_run_sandboxed_command_bubblewrap_prlimit_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        "scout.attachment_sandbox.shutil.which",
+        lambda name: f"/usr/bin/{name}" if name in {"bwrap", "prlimit"} else None,
+    )
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Any:
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr("scout.attachment_sandbox.subprocess.run", fake_run)
+    result = run_sandboxed_command(
+        ["cat"],
+        b"data",
+        mode="bubblewrap",
+        timeout_seconds=2,
+        memory_limit_mb=128,
+    )
+    assert result["ran"] is True
+    argv = captured["argv"]
+    assert argv[:2] == ["prlimit", "--as=134217728"]
+    assert argv[argv.index("--cpu=2")] == "--cpu=2"
+    assert argv[argv.index("--") + 1] == "bwrap"
+    assert "--unshare-all" in argv
+    assert captured["kwargs"]["env"]["HOME"] == "/tmp"
 
 
 def test_analyze_attachment_security_combines_static_and_sandbox(

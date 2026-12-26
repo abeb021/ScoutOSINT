@@ -115,6 +115,61 @@ MAX_URL_LENGTH = 220
 _INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home", ".lan")
 _URL_LIKE_KEYS = frozenset({"url", "uri", "href", "link", "target_url"})
 _SCHEME_LESS_TOOL_TOKENS = ("fetch", "open_url", "browse")
+_DECIMAL_LABEL_RE = re.compile(r"^[0-9]+$")
+_HEX_LABEL_RE = re.compile(r"^0[xX][0-9a-fA-F]+$")
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+def _parse_legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """Parse non-canonical inet_aton-style IPv4 literals (decimal/hex/octal)."""
+
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        if _HEX_LABEL_RE.fullmatch(part):
+            values.append(int(part, 16))
+        elif len(part) > 1 and part.startswith("0"):
+            if not all(ch in "01234567" for ch in part):
+                return None
+            values.append(int(part, 8))
+        elif _DECIMAL_LABEL_RE.fullmatch(part):
+            values.append(int(part, 10))
+        else:
+            return None
+    if len(values) == 1:
+        number = values[0]
+    elif len(values) == 2:
+        if values[0] > 0xFF or values[1] > 0xFFFFFF:
+            return None
+        number = (values[0] << 24) | values[1]
+    elif len(values) == 3:
+        if values[0] > 0xFF or values[1] > 0xFF or values[2] > 0xFFFF:
+            return None
+        number = (values[0] << 24) | (values[1] << 16) | values[2]
+    else:
+        if any(value > 0xFF for value in values):
+            return None
+        number = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3]
+    if number > 0xFFFFFFFF:
+        return None
+    return ipaddress.IPv4Address(number)
+
+
+def _parse_host_ip(host: str) -> tuple[IPAddress | None, bool]:
+    """Return (parsed IP address, non_canonical_literal)."""
+
+    try:
+        return ipaddress.ip_address(host), False
+    except ValueError:
+        legacy = _parse_legacy_ipv4(host)
+        if legacy is not None:
+            return legacy, True
+    return None, False
 
 
 class UrlAssessment(ScoutModel):
@@ -236,14 +291,16 @@ def assess_url(url: str, *, trusted_domains: set[str] | None = None) -> UrlAsses
     if idna_failed:
         blocked.append("invalid hostname")
 
-    is_ip = False
-    try:
-        ipaddress.ip_address(host)
-        is_ip = True
-    except ValueError:
-        is_ip = False
-    if is_ip:
+    ip_address, noncanonical_ip = _parse_host_ip(host)
+    if ip_address is not None:
         suspicious.append("raw IP address host")
+        if noncanonical_ip:
+            suspicious.append("non-canonical IP literal")
+        candidate = ip_address
+        if isinstance(candidate, ipaddress.IPv6Address) and candidate.ipv4_mapped is not None:
+            candidate = candidate.ipv4_mapped
+        if candidate.is_loopback or candidate.is_link_local or candidate.is_unspecified:
+            blocked.append("private or loopback IP address")
 
     if host == "localhost" or host.endswith(_INTERNAL_HOST_SUFFIXES):
         blocked.append("internal hostname")

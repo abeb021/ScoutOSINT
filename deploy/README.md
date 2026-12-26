@@ -73,7 +73,10 @@ as shown in `deploy/windows/README.md`.
   registry digests, installs dependencies from `uv.lock` via
   `uv sync --frozen --no-dev`, separates the dependency layer from the source
   copy, runs as non-root UID `10001`, and defines a `HEALTHCHECK` against
-  `/api/health`.
+  `/api/health`. The container command binds `0.0.0.0` inside the container and
+  explicitly opts in with `--allow-remote-ui` (keep host publishing restricted
+  to loopback via the Compose port mapping, or place remote access behind SSH
+  tunneling/Tailscale/an authenticated reverse proxy).
 - `docker-compose.yml` binds only `127.0.0.1:8765`, runs with a read-only root
   filesystem, a `noexec,nosuid,nodev` `/tmp` tmpfs, `cap_drop: ["ALL"]`,
   `no-new-privileges:true`, PID/memory/CPU limits, and bounded `json-file` log

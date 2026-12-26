@@ -236,7 +236,7 @@ def test_stream_endpoint_events_headers_auth_and_terminal_stop(tmp_path: Path) -
         )
         assert terminal_stream.status_code == 200
         assert terminal_stream.headers["content-type"].startswith("text/event-stream")
-        assert terminal_stream.headers["cache-control"] == "no-cache"
+        assert terminal_stream.headers["cache-control"] == "no-store"
         assert terminal_stream.headers["x-accel-buffering"] == "no"
         terminal_frames = _parse_frames(terminal_stream.text)
         assert terminal_frames

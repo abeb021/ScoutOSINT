@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -204,8 +205,42 @@ def _normalize_target(target: str) -> tuple[str, str]:
 
 
 def _rpc_url_from_env(rpc_url: str | None) -> str:
+    """Return a validated operator-configured JSON-RPC URL.
+
+    ``ETH_RPC_URL`` (or an explicit ``rpc_url``) is trusted local operator
+    configuration, not attacker-controlled tool input, so loopback/private
+    RPC endpoints are intentionally allowed for local nodes. Only http(s) URLs
+    with a hostname and no embedded credentials are accepted; the full URL is
+    still treated as a secret for redaction because providers often embed API
+    keys in the path/query. Operators are responsible for pointing this at a
+    trusted endpoint (SSRF implications are equivalent to configuring any
+    outbound client URL).
+    """
+
     value = rpc_url if rpc_url is not None else os.environ.get(ETH_RPC_URL_ENV, "")
-    return value.strip() if isinstance(value, str) else ""
+    cleaned = value.strip() if isinstance(value, str) else ""
+    if not cleaned:
+        return ""
+    if len(cleaned) > 2048:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL exceeds maximum length of 2048 characters")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise OsintToolError(
+            f"{ETH_RPC_URL_ENV} URL must not contain whitespace or control characters"
+        )
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL must use http or https")
+    if not parsed.hostname:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL is missing a hostname")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL must not include embedded credentials")
+    if port == 0:
+        raise OsintToolError(f"{ETH_RPC_URL_ENV} URL port must be between 1 and 65535")
+    return cleaned
 
 
 def _rpc_call(
