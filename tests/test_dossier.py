@@ -777,6 +777,48 @@ def test_build_dossier_handles_missing_content_mapping() -> None:
     assert dossier["summary"]["queries"] == 2
 
 
+def test_build_dossier_loads_content_lazily_with_output_parity() -> None:
+    case, research_map, evidence, events, evidence_content = _fixtures()
+    loaded: list[str] = []
+
+    def loader(record: Any) -> bytes | None:
+        loaded.append(record.id)
+        return evidence_content.get(record.id)
+
+    lazy = build_dossier(case, research_map, evidence, events, content_loader=loader)
+    baseline = build_dossier(case, research_map, evidence, events, evidence_content)
+    assert loaded == [record.id for record in evidence]
+    assert {k: v for k, v in lazy.items() if k != "generated_at"} == {
+        k: v for k, v in baseline.items() if k != "generated_at"
+    }
+
+
+def test_build_dossier_bounds_large_content_and_skips_oversized_json_parse() -> None:
+    case, research_map, evidence, events, evidence_content = _fixtures()
+    large = b'{"title":"Huge Title","text":"' + b"A" * 600_000 + b'"}'
+    large_record = _evidence(
+        "evi_large",
+        source_url="https://large.example/page",
+        parser_version="raw.custom@0.1.0",
+        tool_call_id="call_large",
+        retrieved_at=_at(20),
+        size_bytes=len(large),
+    )
+    loaded: dict[str, bytes] = {**evidence_content, large_record.id: large}
+    dossier = build_dossier(
+        case,
+        research_map,
+        [*evidence, large_record],
+        events,
+        loaded,
+    )
+    source = next(item for item in dossier["sources"] if item["id"] == "evi_large")
+    assert source["title"] == "https://large.example/page"
+    assert source["preview"].startswith('{"title":"Huge Title"')
+    assert len(source["preview"]) <= 240
+    assert "A" * 1000 not in source["preview"]
+
+
 def test_format_dossier_markdown_contains_key_sections_and_urls() -> None:
     case, research_map, evidence, events, evidence_content = _fixtures()
     dossier = build_dossier(case, research_map, evidence, events, evidence_content)
