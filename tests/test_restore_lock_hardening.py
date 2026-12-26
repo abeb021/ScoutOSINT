@@ -84,6 +84,13 @@ class _FakeGateway:
         self.closed += 1
 
 
+def _precreation_lock_path(target: Path) -> Path:
+    import scout.security.data_lock as data_lock_module
+
+    anchor = data_lock_module._precreation_anchor(target)
+    return anchor / data_lock_module._prelock_name(target, anchor)
+
+
 def _create_case(service: ScoutService, title: str = "Case") -> str:
     case = service.create_case(
         title=title,
@@ -222,8 +229,10 @@ def test_data_lock_path_is_stable_and_blocks_restore_to_nonexistent(
     before = first.lock_path
     assert before == target / ".scout-lock"
     assert not target.exists()
+    prelock_path = _precreation_lock_path(target)
     first.acquire()
     try:
+        assert prelock_path.is_file()
         assert DataDirLock(target).lock_path == before
         assert not target.exists()
         target.mkdir()
@@ -241,7 +250,7 @@ def test_data_lock_path_is_stable_and_blocks_restore_to_nonexistent(
         first.handoff()
         assert first.anchored_in_data_dir is True
         assert before.exists()
-        assert not list(tmp_path.glob(".scout-lock-pre-*"))
+        assert not prelock_path.exists()
     finally:
         first.release()
 
@@ -320,10 +329,11 @@ def test_precreation_lock_hands_off_in_dir_without_gap(tmp_path: Path) -> None:
 
     target = tmp_path / "fresh-data"
     first = DataDirLock(target)
+    prelock_path = _precreation_lock_path(target)
     first.acquire()
     try:
-        prelocks = list(tmp_path.glob(".scout-lock-pre-*"))
-        assert len(prelocks) == 1
+        assert prelock_path == first._prelock_path
+        assert prelock_path.is_file()
         assert first.lock_path == target / ".scout-lock"
         assert first.anchored_in_data_dir is False
         assert not target.exists()
@@ -338,7 +348,7 @@ def test_precreation_lock_hands_off_in_dir_without_gap(tmp_path: Path) -> None:
         first.handoff()
         assert first.anchored_in_data_dir is True
         assert (target / ".scout-lock").is_file()
-        assert not list(tmp_path.glob(".scout-lock-pre-*"))
+        assert not prelock_path.exists()
 
         # After handoff the in-directory flock blocks new owners with no gap.
         data_lock_module._ACTIVE_LOCKS.pop(target, None)
@@ -359,13 +369,120 @@ def test_precreation_lock_hands_off_in_dir_without_gap(tmp_path: Path) -> None:
 
 def test_precreation_lock_cleans_up_when_target_never_created(tmp_path: Path) -> None:
     target = tmp_path / "never-created"
+    prelock_path = _precreation_lock_path(target)
     lock = DataDirLock(target)
     lock.acquire()
     assert not target.exists()
-    assert list(tmp_path.glob(".scout-lock-pre-*"))
+    assert prelock_path.is_file()
     lock.release()
     assert not target.exists()
-    assert not list(tmp_path.glob(".scout-lock-pre-*"))
+    assert not prelock_path.exists()
+
+
+def test_precreation_lock_stays_stable_after_intermediate_parents_created(
+    tmp_path: Path,
+) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    base = tmp_path / "base"
+    base.mkdir()
+    target = base / "a" / "b" / "data"
+    prelock_path = _precreation_lock_path(target)
+    first = DataDirLock(target)
+    first.acquire()
+    try:
+        assert first._prelock_path == prelock_path
+        assert prelock_path.is_file()
+        assert data_lock_module._precreation_anchor(target) == prelock_path.parent
+
+        # Creating the missing intermediate parents changes the nearest existing
+        # ancestor, but must not move or split the stable pre-creation lock.
+        (base / "a" / "b").mkdir(parents=True)
+        assert data_lock_module._precreation_anchor(target) == prelock_path.parent
+        assert data_lock_module._nearest_existing_ancestor(target) == base / "a" / "b"
+
+        # Drop the in-process registry entry to prove the OS flock itself blocks
+        # a second owner using the same path now that the parents exist.
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        second = DataDirLock(target)
+        with pytest.raises(DataDirectoryLockedError):
+            second.acquire()
+        assert not second.held
+        assert not second.anchored_in_data_dir
+        assert prelock_path.is_file()
+
+        # The second attempt must not remove the first owner's prelock.
+        assert not target.exists()
+    finally:
+        first.release()
+    assert not prelock_path.exists()
+
+    # Once released, the same target can be acquired despite existing parents.
+    reopened = DataDirLock(target)
+    reopened.acquire()
+    try:
+        assert reopened._prelock_path == prelock_path
+        assert prelock_path.is_file()
+    finally:
+        reopened.release()
+    assert not prelock_path.exists()
+
+
+def test_precreation_lock_concurrent_intermediate_parent_race(tmp_path: Path) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    base = tmp_path / "race-base"
+    base.mkdir()
+    target = base / "one" / "two" / "data"
+    prelock_path = _precreation_lock_path(target)
+    holders: list[DataDirLock] = []
+    failures: list[BaseException] = []
+    ready = threading.Event()
+    go = threading.Event()
+    parents_created = threading.Event()
+
+    def owner() -> None:
+        lock = DataDirLock(target)
+        try:
+            lock.acquire()
+        except BaseException as exc:  # pragma: no cover - asserted below
+            failures.append(exc)
+            ready.set()
+            parents_created.set()
+            return
+        holders.append(lock)
+        ready.set()
+        assert go.wait(5.0)
+        (base / "one" / "two").mkdir(parents=True, exist_ok=True)
+        parents_created.set()
+
+    def contender() -> None:
+        assert ready.wait(5.0)
+        assert go.wait(5.0)
+        assert parents_created.wait(5.0)
+        try:
+            DataDirLock(target).acquire()
+        except DataDirectoryLockedError:
+            failures.append(DataDirectoryLockedError(target))
+        else:  # pragma: no cover - asserted below
+            failures.append(AssertionError("second owner acquired the target"))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        owner_future = pool.submit(owner)
+        contender_future = pool.submit(contender)
+        assert ready.wait(5.0)
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        go.set()
+        owner_future.result(timeout=5.0)
+        contender_future.result(timeout=5.0)
+    try:
+        assert len(holders) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], DataDirectoryLockedError)
+    finally:
+        for holder in holders:
+            holder.release()
+    assert not prelock_path.exists()
 
 
 def test_data_lock_rejects_unsafe_lock_file_and_tightens_permissions(

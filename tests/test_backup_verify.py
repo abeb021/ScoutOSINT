@@ -338,10 +338,14 @@ def test_restore_validation_failure_does_not_create_missing_target(tmp_path: Pat
     archive = tmp_path / "bad.zip"
     _zip_files(archive, {"data/mcp_servers.json": b'{"unexpected": true}'})
     target = tmp_path / "missing-target"
+    import scout.security.data_lock as data_lock_module
+
+    anchor = data_lock_module._precreation_anchor(target)
+    prelock_path = anchor / data_lock_module._prelock_name(target, anchor)
     with pytest.raises(ValueError, match=r"mcp_servers\.json"):
         restore_backup(archive, target)
     assert not target.exists()
-    assert not list(tmp_path.glob(".scout-lock-pre-*"))
+    assert not prelock_path.exists()
 
 
 def test_restore_accepts_valid_settings_benchmark_and_config_formats(tmp_path: Path) -> None:
