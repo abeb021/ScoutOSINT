@@ -1,16 +1,17 @@
 import { loadReport } from "./actions.js";
 import { readRunOptions, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, statusMarkup, syncRoute, toast } from "./core.js";
 import { providerLabelForRun } from "./providers.js";
 import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
 function runStatusMarkup(status) {
-  const value = String(status || "");
-  const label = humanizeStatusLabel(value);
-  const alert = ["failed", "awaiting_approval"].includes(value);
-  return alert
-    ? `<span class="pill status-${esc(value)}">${esc(label)}</span>`
-    : `<span class="muted small status-${esc(value)}">${esc(label)}</span>`;
+  const value = String(status || "").trim();
+  if (!value) return "";
+  return statusMarkup(value, {
+    exception: (key) => ["failed", "awaiting_approval"].includes(key),
+    normalClass: (key) => `status-${key}`,
+    pillClass: (key) => `status-${key}`,
+  });
 }
 
 function runsListRenderSignature() {

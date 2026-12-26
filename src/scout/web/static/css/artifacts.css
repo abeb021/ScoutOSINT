@@ -216,12 +216,6 @@
   margin-top: 2px;
   color: var(--text);
 }
-.artifacts-body .panel-head .hint {
-  max-width: 680px;
-  margin-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-}
 .artifacts-body .dossier-panel { overflow: hidden; }
 .artifacts-body .evidence-list { max-height: 58vh; }
 .artifacts-body .timeline { max-height: 48vh; }

@@ -22,13 +22,6 @@
   font-size: clamp(22px, 3vw, 28px);
   line-height: 1.15;
 }
-.watchlists-header .hint,
-.watchlist-detail .hint {
-  color: var(--muted);
-  font-size: 12.5px;
-  max-width: 72ch;
-  line-height: 1.5;
-}
 .watchlists-header-actions {
   display: flex;
   align-items: center;

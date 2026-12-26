@@ -238,7 +238,6 @@ textarea { resize: vertical; }
 
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
-.hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .mono { font-family: var(--mono); }
 .mt { margin-top: 20px; }
 .row { display: flex; align-items: center; gap: 8px; }

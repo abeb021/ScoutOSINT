@@ -1,4 +1,4 @@
-import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, resetRenderCache, safeUrl, state, themeColor, toast } from "./core.js";
+import { api, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, resetRenderCache, safeUrl, state, statusMarkup, themeColor, toast } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
 
@@ -281,11 +281,10 @@ function diagramStatusLabel(node) {
 function diagramRelationshipStatusMarkup(status) {
   const value = String(status || "").trim();
   if (!value) return "";
-  const normalized = value.toLowerCase();
-  if (["rejected", "failed", "excluded", "needs_review"].includes(normalized)) {
-    return `<span class="pill fail">${esc(value)}</span>`;
-  }
-  return `<span class="muted small">${esc(value)}</span>`;
+  return statusMarkup(value, {
+    exception: (key) => ["rejected", "failed", "excluded", "needs_review"].includes(key),
+    pillClass: "fail",
+  });
 }
 
 function diagramInitials(name) {
@@ -818,7 +817,6 @@ function diagramSvgMarkup(chart, positions, width, height) {
         <title>${esc(titleBits.join(", "))}</title>
         <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="${esc(themeColor("--diagram-card", "#16171a"))}" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
         ${hatchMarkup}
-        <rect class="lc-accent" width="5" height="${DIAGRAM_CARD_H}" rx="2" fill="${color}"></rect>
         ${diagramCardShapeMarkup(shape, color, 19, 15, 4.6)}
         <text class="lc-type" x="30" y="19" fill="${color}" font-family="monospace" font-size="9">${esc(label)}</text>
         <text class="lc-name" x="14" y="40" fill="${esc(themeColor("--text", "#eef0f2"))}" font-family="sans-serif" font-size="13" font-weight="600"${nameAttrs}>${esc(lcTruncate(name, 25))}</text>
@@ -1128,7 +1126,7 @@ function renderDiagramInspector() {
             ${relationships.map((edge) => `
               <button type="button" class="identity-rel-item" data-inspector-edge="${esc(edge.id)}">
                 <span class="identity-rel-endpoints">${esc(edge.source_name || edge.source_id)} <span class="muted">to</span> ${esc(edge.target_name || edge.target_id)}</span>
-                <span class="identity-rel-meta">${esc(relationshipKindLabel(edge.kind))}${edge.status ? `, ${esc(edge.status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, ${esc(edge.confidence)}` : ""}</span>
+                <span class="identity-rel-meta">${esc(relationshipKindLabel(edge.kind))}${edge.status ? `, ${esc(humanizeStatusLabel(edge.status))}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, ${esc(edge.confidence)}` : ""}</span>
               </button>
             `).join("")}
           </div>
@@ -1711,7 +1709,7 @@ function renderDiagram() {
   const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  if (isRenderUnchanged("diagram", renderSignature([theme, chart]))) return;
+  if (isRenderUnchanged("diagram", renderSignature([theme, chart, state.diagramError || ""]))) return;
   if (diagramUi.caseId !== state.activeCaseId) {
     diagramUi.caseId = state.activeCaseId;
     diagramUi.search = "";
@@ -1733,19 +1731,34 @@ function renderDiagram() {
   syncDiagramControls();
   if (stats) stats.textContent = `${nodes.length} identities, ${edges.length} relationships`;
   if (legend) legend.innerHTML = diagramLegendMarkup(chart);
+  const errorBlock = state.diagramError
+    ? `<div class="empty-note" role="alert">
+        Could not load link chart: ${esc(state.diagramError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="diagram-retry-btn">Retry</button>
+      </div>`
+    : "";
+  const bindRetry = () => {
+    const retry = container.querySelector("#diagram-retry-btn");
+    if (!retry) return;
+    retry.addEventListener("click", () => {
+      void refreshCaseData(false);
+    });
+  };
   if (!chart || !nodes.length) {
-    container.innerHTML = `
+    container.innerHTML = errorBlock || `
       <div class="empty-note diagram-empty identity-empty">
         <div class="identity-empty-title">No identities in this link chart yet</div>
         <p class="muted small">Add an identity to start the chart.</p>
       </div>
     `;
+    bindRetry();
     if (stats) stats.textContent = "0 identities, 0 relationships";
     return;
   }
   const { positions, width, height } = resolveDiagramPositions(chart);
   const svgMarkup = diagramSvgMarkup(chart, positions, width, height);
   container.innerHTML = `
+    ${errorBlock}
     <div class="identity-graph-container">
       <div class="identity-graph-layout">
         <div class="identity-graph-main">
@@ -1757,6 +1770,7 @@ function renderDiagram() {
     </div>
     ${diagramRelationshipCards(chart)}
   `;
+  bindRetry();
   bindDiagramInteractions(container);
   container.querySelectorAll("[data-diagram-rel]").forEach((card) => {
     card.addEventListener("click", (event) => {

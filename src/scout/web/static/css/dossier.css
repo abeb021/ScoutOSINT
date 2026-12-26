@@ -1,7 +1,6 @@
 /* Dossier — flat dark layout */
 .dossier-panel { overflow: hidden; }
 .dossier-panel-head { margin-bottom: 12px; }
-.dossier-panel-head .hint { max-width: 680px; margin-top: 4px; }
 .dossier-stack {
   display: flex;
   flex-direction: column;

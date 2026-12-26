@@ -348,11 +348,6 @@ textarea::placeholder { color: var(--faint); }
 }
 .field textarea { min-height: 68px; resize: vertical; }
 .field-full { grid-column: 1 / -1; }
-.hint {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
 .checkbox-line {
   display: flex;
   align-items: center;
@@ -548,7 +543,6 @@ input[type="radio"] { accent-color: var(--accent); }
   flex-direction: column;
   gap: 2px;
 }
-.run-panel-head .hint { max-width: 680px; }
 .run-panel .run-controls {
   margin-top: 0;
   padding: 0;

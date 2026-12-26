@@ -1,4 +1,4 @@
-import { esc, fmtTime, isRenderUnchanged, state } from "./core.js";
+import { esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, state, statusMarkup } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { switchTab } from "./shell.js";
 
@@ -23,7 +23,7 @@ function renderReport() {
         return `
         <div class="finding-box">
           <div class="finding-claim">${esc(finding.claim)}</div>
-          <div class="item-card-meta">${esc(finding.id)}, ${esc(finding.status)}${finding.confidence ? `, confidence ${esc(finding.confidence)}` : ""}</div>
+          <div class="item-card-meta">${esc(finding.id)}, ${esc(humanizeStatusLabel(finding.status))}${finding.confidence ? `, confidence ${esc(finding.confidence)}` : ""}</div>
           ${evidence.map((ev) => `
             <span class="citation"><a href="#" data-open-evidence="${esc(ev.id)}">${esc(ev.id)}</a>, ${esc(ev.source_url)}, sha256 ${esc(ev.sha256)}, tool call ${esc(ev.tool_call_id)}, ${esc(fmtTime(ev.retrieved_at))}</span>
           `).join("")}
@@ -40,7 +40,7 @@ function renderReport() {
           .filter(Boolean);
         return `
         <div class="item-card">
-          <div class="row wrap"><span class="pill status-awaiting_approval">${esc(finding.status)}</span>${finding.confidence ? `<span class="muted small">${esc(finding.confidence)}</span>` : ""}<span class="item-card-title">${esc(finding.claim)}</span></div>
+          <div class="row wrap">${statusMarkup(finding.status)}${finding.confidence ? `<span class="muted small">${esc(finding.confidence)}</span>` : ""}<span class="item-card-title">${esc(finding.claim)}</span></div>
           <div class="item-card-meta">${esc(finding.id)}, evidence ${evidenceIds.length ? evidenceIds.map(esc).join(", ") : "—"}</div>
         </div>
       `;
@@ -48,11 +48,11 @@ function renderReport() {
     : `<div class="empty-note">No findings awaiting review.</div>`;
   const gapsList = list(report.gaps).filter((gap) => gap && typeof gap === "object");
   const gaps = gapsList.length
-    ? gapsList.map((gap) => `<div class="item-card"><div class="muted small">gap ${esc(gap.status)}</div><div class="item-card-title" style="margin-top:5px">${esc(gap.question)}</div><div class="muted small">${esc(gap.reason)}</div></div>`).join("")
+    ? gapsList.map((gap) => `<div class="item-card"><div class="muted small">gap ${esc(humanizeStatusLabel(gap.status))}</div><div class="item-card-title" style="margin-top:5px">${esc(gap.question)}</div><div class="muted small">${esc(gap.reason)}</div></div>`).join("")
     : `<div class="empty-note">No gaps recorded.</div>`;
   const hypothesesList = list(report.hypotheses).filter((item) => item && typeof item === "object");
   const hypotheses = hypothesesList.length
-    ? hypothesesList.map((item) => `<div class="item-card"><div class="muted small">hypothesis ${esc(item.status)}</div><div class="item-card-title" style="margin-top:5px">${esc(item.statement)}</div></div>`).join("")
+    ? hypothesesList.map((item) => `<div class="item-card"><div class="muted small">hypothesis ${esc(humanizeStatusLabel(item.status))}</div><div class="item-card-title" style="margin-top:5px">${esc(item.statement)}</div></div>`).join("")
     : `<div class="empty-note">No hypotheses.</div>`;
   const contradictionsList = list(report.contradictions).filter((item) => item && typeof item === "object");
   const contradictions = contradictionsList.length
@@ -70,7 +70,7 @@ function renderReport() {
     : `<div class="empty-note">No retained sources.</div>`;
   const runsList = list(report.runs).filter((run) => run && typeof run === "object");
   const runs = runsList.length
-    ? runsList.map((run) => `<div class="item-card"><div class="mono">${esc(run.id)}</div><div class="item-card-meta">${esc(run.status)}, mode ${esc(run.mode)}, playbook ${esc(run.playbook)}, created ${esc(fmtTime(run.created_at))}</div></div>`).join("")
+    ? runsList.map((run) => `<div class="item-card"><div class="mono">${esc(run.id)}</div><div class="item-card-meta">${esc(humanizeStatusLabel(run.status))}, mode ${esc(run.mode)}, playbook ${esc(run.playbook)}, created ${esc(fmtTime(run.created_at))}</div></div>`).join("")
     : `<div class="empty-note">No runs.</div>`;
   const eventLog = list(report.event_log).filter((event) => event && typeof event === "object");
   const excludedFindings = list(report.excluded_findings).filter((item) => item && typeof item === "object");

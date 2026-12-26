@@ -653,10 +653,6 @@
 .lc-status-excluded .lc-name { text-decoration: line-through; }
 .lc-status-excluded .lc-card { fill: var(--diagram-card-excluded, #141518); }
 
-.lc-pulse-ring {
-  display: none;
-}
-
 .lc-focus-overlay { pointer-events: none; }
 .lc-crosshair {
   stroke: var(--accent);

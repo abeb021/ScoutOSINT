@@ -1,4 +1,4 @@
-import { NODE_COLORS, NODE_KINDS, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, themeColor } from "./core.js";
+import { NODE_COLORS, NODE_KINDS, esc, externalAnchor, fmtTime, humanizeStatusLabel, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, statusMarkup, themeColor } from "./core.js";
 import { openDeleteEntityModal, openDiagramNode, openEditEntityModal, openMergeEntityModal, relationshipKindLabel } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, switchTab } from "./shell.js";
@@ -200,6 +200,15 @@ function mapEntityRingMarkup(shape, statusColor, ringAttrs) {
 function mapEntityStatus(node) {
   const status = String(node?.status || "").toLowerCase();
   return ["confirmed", "probable", "candidate", "open", "excluded"].includes(status) ? status : "";
+}
+
+function mapEntityStatusMarkup(status) {
+  if (!status) return "";
+  return statusMarkup(status, {
+    exception: (key) => key === "excluded",
+    normalClass: (key) => `status-${key}`,
+    pillClass: (key) => `identity-status-pill status-${key}`,
+  });
 }
 
 function mapEntityPhoto(node) {
@@ -410,7 +419,7 @@ function renderMap() {
       const evidenceCount = Array.isArray(edge.evidence_ids) ? edge.evidence_ids.length : 0;
       return `
         <div class="edge-item">
-          <span class="edge-kind">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
+          <span class="edge-kind">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? ` (${esc(humanizeStatusLabel(edge.same_as_status))})` : ""}</span>
           <br>${esc(source)} to ${esc(target)}
           ${evidenceCount ? ` <span class="muted small">${esc(evidenceCount)} evidence</span>` : ""}
         </div>
@@ -444,7 +453,7 @@ function renderBoardView(map) {
               </div>
             ` : ""}
             <div class="row wrap gap-sm entity-node-badges">
-              ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+              ${mapEntityStatusMarkup(status)}
               ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
               ${evidenceCount ? `<span class="muted small">${esc(evidenceCount)} evidence</span>` : ""}
             </div>
@@ -534,8 +543,8 @@ function renderGraphView(map) {
         const initials = mapInitials(name);
         const statusAttr = status ? ` data-status="${esc(status)}"` : "";
         return `
-          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${nodeTitle(node)}, ${family.label}${status ? `, ${status}` : ""}`)}">
-            <title>${esc(nodeTitle(node))}, ${esc(family.label)}${status ? `, ${esc(status)}` : ""}</title>
+          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${nodeTitle(node)}, ${family.label}${status ? `, ${humanizeStatusLabel(status)}` : ""}`)}">
+            <title>${esc(nodeTitle(node))}, ${esc(family.label)}${status ? `, ${esc(humanizeStatusLabel(status))}` : ""}</title>
             ${bodyMarkup}
             <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
             ${photo ? `<image class="g-entity-photo" data-map-avatar="1" data-photo-url="${esc(photo)}" x="-24" y="-24" width="48" height="48" opacity="0" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})"></image>` : ""}
@@ -834,7 +843,7 @@ function renderQuestionsView(map) {
         <div class="question-card">
           <div class="row wrap gap-sm" style="margin-bottom:6px">
             <span class="muted small" style="color:${mapNodeColor(node.kind)}">${esc(mapNodeKindLabel(node.kind))}</span>
-            ${node.status && String(node.status).toLowerCase() !== "open" ? `<span class="muted small">${esc(node.status)}</span>` : ""}
+            ${node.status && String(node.status).toLowerCase() !== "open" ? `<span class="muted small">${esc(humanizeStatusLabel(node.status))}</span>` : ""}
           </div>
           <h4>${esc(nodeTitle(node))}</h4>
           <div class="item-card-meta">${esc(node.id)}${node.reason ? `, ${esc(node.reason)}` : ""}</div>
@@ -908,7 +917,7 @@ function openMapEntityModal(node) {
         <div class="identity-inspector-family">${shapeSvg}<span>${esc(family.label)}, ${esc(mapEntityLabel(node))}</span></div>
         <h3>${esc(node.name || node.id)}</h3>
         <div class="row wrap gap-sm">
-          ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+          ${mapEntityStatusMarkup(status)}
           ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
           <span class="mono muted small">${esc(node.id)}</span>
         </div>
@@ -944,7 +953,7 @@ function openMapEntityModal(node) {
           ${relationships.map((edge) => `
             <div class="identity-evidence-item">
               <div class="identity-rel-endpoints">${esc(nameById.get(edge.source_id) || edge.source_id)} <span class="muted">to</span> ${esc(nameById.get(edge.target_id) || edge.target_id)}</div>
-              <div class="identity-rel-meta">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? `, ${esc(edge.same_as_status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, confidence ${esc(edge.confidence)}` : ""}</div>
+              <div class="identity-rel-meta">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? `, ${esc(humanizeStatusLabel(edge.same_as_status))}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, confidence ${esc(edge.confidence)}` : ""}</div>
               ${edge.note ? `<div class="muted small">${esc(edge.note)}</div>` : ""}
             </div>
           `).join("")}

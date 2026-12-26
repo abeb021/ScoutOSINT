@@ -82,8 +82,6 @@
   .field-row,
   .compare-grid,
   .config-grid,
-  .provider-cards-grid,
-  .provider-active-summary,
   .provider-small-grid { grid-template-columns: 1fr; }
   .ai-banner { margin: 10px 16px 0; }
   .report-summary-grid { grid-template-columns: repeat(3, 1fr); }
@@ -129,7 +127,6 @@
   body .artifacts-body .tab-panel.card { padding: 1px 0 10px; }
   body .evidence-detail { padding: 11px; }
   body .chat-hero { padding: 20px 14px 18px; }
-  body .chat-composer-hint { flex-direction: column; gap: 2px; }
   body .chat-pane .chat-msg .chat-bubble { max-width: 94%; }
   body .chat-pane .chat-msg.user .chat-msg-stack { max-width: 94%; }
   body .chat-pane .chat-msg-stack { max-width: calc(100% - 36px); }

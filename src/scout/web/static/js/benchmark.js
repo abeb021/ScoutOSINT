@@ -2,22 +2,37 @@ import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
 
 function bindBenchmarkRetry(container) {
   const retry = container.querySelector("#retry-benchmark-btn");
-  if (retry) retry.addEventListener("click", () => loadBenchmark());
+  if (!retry) return;
+  retry.addEventListener("click", () => {
+    if (state.benchmarkErrorKind === "live") void runLiveBenchmark();
+    else if (state.benchmarkErrorKind === "run") void runBenchmark();
+    else void loadBenchmark();
+  });
 }
 
 function renderBenchmark() {
   const container = document.getElementById("benchmark-body");
   if (!container) return;
   container.removeAttribute("aria-busy");
-  if (isRenderUnchanged("benchmark", JSON.stringify([state.benchmarkAvailable, state.benchmark, state.benchmarkError || ""]))) return;
+  const errorKind = state.benchmarkErrorKind || "";
+  if (isRenderUnchanged("benchmark", JSON.stringify([state.benchmarkAvailable, state.benchmark, state.benchmarkError || "", errorKind]))) return;
+  const errorTitle = errorKind === "run"
+    ? "Could not run benchmark"
+    : errorKind === "live"
+      ? "Could not run live benchmark"
+      : "Could not load benchmark";
   const errorBlock = state.benchmarkError
-    ? `<div class="empty-note" role="alert">Could not load benchmark: ${esc(state.benchmarkError)}<br><button type="button" class="btn btn-ghost btn-sm" id="retry-benchmark-btn">Retry</button></div>`
+    ? `<div class="empty-note" role="alert">${esc(errorTitle)}: ${esc(state.benchmarkError)}<br><button type="button" class="btn btn-ghost btn-sm" id="retry-benchmark-btn">Retry</button></div>`
     : "";
-  if (!state.benchmarkAvailable || !state.benchmark) {
+  const hasResult = Boolean(state.benchmarkAvailable && state.benchmark);
+  if (!hasResult) {
     container.innerHTML = errorBlock || `<div class="empty-note">No benchmark results yet.</div>`;
     bindBenchmarkRetry(container);
     return;
   }
+  const staleBlock = state.benchmarkError
+    ? `<div class="empty-note" role="status">Stale result: showing the previous benchmark because the latest request failed.</div>`
+    : "";
   const result = state.benchmark;
   const metrics = result.metrics || {};
   const labels = {
@@ -71,6 +86,7 @@ function renderBenchmark() {
   }).join("");
   container.innerHTML = `
     ${errorBlock}
+    ${staleBlock}
     <div class="row wrap gap-sm" style="margin-bottom:14px">
       <span class="muted small">${esc(liveSuite ? "live-web" : result.benchmark || "benchmark")}</span>
       <span class="muted small">v${esc(result.version || "—")}</span>
@@ -103,9 +119,11 @@ async function loadBenchmark() {
       state.benchmark = null;
     }
     state.benchmarkError = "";
+    state.benchmarkErrorKind = "";
     renderBenchmark();
   } catch (error) {
     state.benchmarkError = (error && error.message) ? String(error.message) : "Could not load benchmark";
+    state.benchmarkErrorKind = "load";
     renderBenchmark();
     toast(error.message, true);
   }
@@ -114,47 +132,59 @@ async function loadBenchmark() {
 async function runBenchmark() {
   const button = document.getElementById("run-benchmark-btn");
   const body = document.getElementById("benchmark-body");
-  button.disabled = true;
-  button.textContent = "Running…";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Running…";
+  }
   body?.setAttribute("aria-busy", "true");
   try {
     state.benchmark = await api("/api/benchmarks/run", { method: "POST" });
     state.benchmarkAvailable = true;
     state.benchmarkError = "";
+    state.benchmarkErrorKind = "";
     renderBenchmark();
     toast("Benchmark completed");
   } catch (error) {
     body?.removeAttribute("aria-busy");
     state.benchmarkError = (error && error.message) ? String(error.message) : "Benchmark failed";
+    state.benchmarkErrorKind = "run";
     renderBenchmark();
     toast(error.message, true);
   } finally {
-    button.disabled = false;
-    button.textContent = "Run benchmark";
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Run benchmark";
+    }
   }
 }
 
 async function runLiveBenchmark() {
   const button = document.getElementById("run-live-benchmark-btn");
   const body = document.getElementById("benchmark-body");
-  button.disabled = true;
-  button.textContent = "Running…";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Running…";
+  }
   body?.setAttribute("aria-busy", "true");
   try {
     state.benchmark = await api("/api/benchmarks/live/run", { method: "POST" });
     state.benchmarkAvailable = true;
     state.benchmarkSuite = "live";
     state.benchmarkError = "";
+    state.benchmarkErrorKind = "";
     renderBenchmark();
     toast("Live-web benchmark completed");
   } catch (error) {
     body?.removeAttribute("aria-busy");
     state.benchmarkError = (error && error.message) ? String(error.message) : "Live benchmark failed";
+    state.benchmarkErrorKind = "live";
     renderBenchmark();
     toast(error.message, true);
   } finally {
-    button.disabled = false;
-    button.textContent = "Run live benchmark";
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Run live benchmark";
+    }
   }
 }
 

@@ -1,5 +1,14 @@
 import { api, esc, prefersReducedMotion, state, toast } from "./core.js";
 import { captureModalFocusToken, hasActiveRun, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
+import { isCurrentModalRequest, modalRequestToken } from "./modals.js";
+
+function providerRequestGuard() {
+  const startedInModal = state.modalMode === "providers";
+  const token = modalRequestToken();
+  return () => (startedInModal
+    ? isCurrentModalRequest(token, "providers")
+    : state.modalMode === null);
+}
 
 const PROVIDER_PRESETS = [
   {
@@ -360,12 +369,15 @@ function applyProvidersPayload(payload) {
   return state.providers;
 }
 
-async function loadProviders() {
+async function loadProviders(options = {}) {
+  const isCurrent = typeof options?.isCurrent === "function" ? options.isCurrent : null;
   try {
     const payload = await api("/api/providers");
+    if (isCurrent && !isCurrent()) return null;
     state.providersError = null;
     return applyProvidersPayload(payload);
   } catch (error) {
+    if (isCurrent && !isCurrent()) return null;
     state.providersError = error.message;
     return applyProvidersPayload(providerPayloadFromConfig());
   }
@@ -1092,6 +1104,8 @@ function renderProviderTestResult() {
 }
 
 async function testProviderRequest(body, label, button) {
+  const isCurrent = providerRequestGuard();
+  if (!isCurrent()) return;
   if (button) button.disabled = true;
   state.providersTestResult = { testing: true, label };
   renderProviderTestResult();
@@ -1099,6 +1113,7 @@ async function testProviderRequest(body, label, button) {
   if (box) box.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" });
   try {
     const result = await api("/api/providers/test", { method: "POST", body });
+    if (!isCurrent()) return;
     state.providersTestResult = { testing: false, label, result };
     toast(
       result.ok
@@ -1107,11 +1122,12 @@ async function testProviderRequest(body, label, button) {
       !result.ok
     );
   } catch (error) {
+    if (!isCurrent()) return;
     state.providersTestResult = { testing: false, label, error: error.message };
     toast(error.message, true);
   } finally {
     if (button) button.disabled = false;
-    renderProviderTestResult();
+    if (isCurrent()) renderProviderTestResult();
   }
 }
 
@@ -1220,8 +1236,10 @@ function setProviderFormError(message) {
   box.textContent = message;
 }
 
-function renderProvidersModal() {
+function renderProvidersModal(token = null) {
   if (state.modalMode !== "providers") return;
+  if (token !== null && !isCurrentModalRequest(token, "providers")) return;
+  const modalToken = token === null ? modalRequestToken() : token;
   const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
@@ -1350,7 +1368,7 @@ function renderProvidersModal() {
   renderProviderTestResult();
   if (selectedPreset.key === "opencode-go") {
     void loadOpenCodeCatalog().then((models) => {
-      if (state.modalMode !== "providers") return;
+      if (!isCurrentModalRequest(modalToken, "providers")) return;
       if (providerSelectedPreset().key !== "opencode-go") return;
       applyOpenCodeCatalogOptions(models);
     });
@@ -1418,55 +1436,69 @@ async function openProvidersModal() {
   openModal("Connect AI", `<div class="muted">Loading providers…</div>`);
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
-  await loadProviders();
-  if (state.modalMode !== "providers") return;
+  const token = modalRequestToken();
+  const isCurrent = () => isCurrentModalRequest(token, "providers");
+  await loadProviders({ isCurrent });
+  if (!isCurrent()) return;
   const defaultProfile = providerProfilesList().find((profile) => profile.id === state.providersDefault);
   if (defaultProfile && defaultProfile.id !== "default" && defaultProfile.kind !== "env") {
     state.providersPresetKey = presetKeyForProfile(defaultProfile);
   }
-  renderProvidersModal();
+  renderProvidersModal(token);
 }
 
-async function refreshProvidersAfterChange() {
-  await loadConfig();
+async function refreshProvidersAfterChange(isCurrent = null) {
+  await loadConfig(isCurrent ? { isCurrent } : undefined);
+  if (isCurrent && !isCurrent()) return false;
   renderComposerModelSelectors();
   if (state.activeCaseId) await refreshCaseData(true);
+  if (isCurrent && !isCurrent()) return false;
+  return true;
 }
 
 async function setDefaultProviderProfile(profileId) {
+  const isCurrent = providerRequestGuard();
   try {
     const next = await api(`/api/providers/${encodeURIComponent(profileId)}/default`, {
       method: "POST",
     });
+    if (!isCurrent()) return;
     applyProvidersPayload(next);
     followDefaultComposerModel();
-    await refreshProvidersAfterChange();
+    await refreshProvidersAfterChange(isCurrent);
+    if (!isCurrent()) return;
     renderProvidersModal();
     toast(`Default AI profile: ${profileId}`);
   } catch (error) {
+    if (!isCurrent()) return;
     toast(error.message, true);
   }
 }
 
 async function deleteProviderProfile(profileId) {
   if (!window.confirm(`Delete provider profile "${profileId}"?`)) return;
+  const isCurrent = providerRequestGuard();
   try {
     const next = await api(`/api/providers/${encodeURIComponent(profileId)}`, {
       method: "DELETE",
     });
+    if (!isCurrent()) return;
     if (state.providersEditingId === profileId) state.providersEditingId = null;
     state.providersTestResult = null;
     invalidateProviderModelCache(profileId);
     applyProvidersPayload(next);
-    await refreshProvidersAfterChange();
+    await refreshProvidersAfterChange(isCurrent);
+    if (!isCurrent()) return;
     renderProvidersModal();
     toast(`Profile deleted: ${profileId}`);
   } catch (error) {
+    if (!isCurrent()) return;
     toast(error.message, true);
   }
 }
 
 async function saveProviderProfile() {
+  const isCurrent = providerRequestGuard();
   setProviderFormError("");
   let profile;
   try {
@@ -1489,15 +1521,18 @@ async function saveProviderProfile() {
     const next = editingId
       ? await api(`/api/providers/${encodeURIComponent(editingId)}`, { method: "PUT", body })
       : await api("/api/providers", { method: "POST", body });
+    if (!isCurrent()) return;
     invalidateProviderModelCache(profile.id);
     applyProvidersPayload(next);
     if (setDefault) followDefaultComposerModel();
-    await refreshProvidersAfterChange();
+    await refreshProvidersAfterChange(isCurrent);
+    if (!isCurrent()) return;
     state.providersEditingId = null;
     state.providersTestResult = null;
     renderProvidersModal();
     toast(editingId ? `Profile updated: ${editingId}` : `Connected: ${profile.label}`);
   } catch (error) {
+    if (!isCurrent()) return;
     setProviderFormError(error.message);
     toast(error.message, true);
   } finally {
