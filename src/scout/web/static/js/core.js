@@ -114,6 +114,7 @@ const state = {
   _eventsAfterSeq: 0,
   _dossierRequestSeq: 0,
   _reportRequestSeq: 0,
+  _reportGenerateRequestSeq: 0,
   _modalRequestSeq: 0,
   _replayRequestSeq: 0,
 };

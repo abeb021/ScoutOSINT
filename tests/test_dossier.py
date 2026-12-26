@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from scout.domain.base import Actor
 from scout.domain.case import CaseRecord
@@ -26,6 +29,8 @@ from scout.domain.research_map import (
     SameAsStatus,
 )
 from scout.dossier import build_dossier, format_dossier_markdown
+from scout.providers.demo import DemoProvider
+from scout.runtime.service import ScoutService
 
 CASE_ID = "case_dossier"
 BASE_TIME = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
@@ -817,6 +822,81 @@ def test_build_dossier_bounds_large_content_and_skips_oversized_json_parse() -> 
     assert source["preview"].startswith('{"title":"Huge Title"')
     assert len(source["preview"]) <= 240
     assert "A" * 1000 not in source["preview"]
+
+
+def test_service_dossier_skips_binary_blob_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = ScoutService(
+        data_dir=tmp_path / "dossier-binary",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    try:
+        case = service.create_case(
+            title="Binary dossier",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        store = service.manager.get_store(case.id)
+        evidence_specs = [
+            ("evi_png", "image/png", b"\x89PNG\r\n\x1a\n\x00\x00\x00IHDR" + b"\x00" * 64),
+            ("evi_audio", "audio/mpeg", b"ID3\x04\x00\x00\x00\x00\x00\x00"),
+            ("evi_video", "video/mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"),
+            ("evi_pdf", "application/pdf", b"%PDF-1.7\n\x00binary\x01\x02"),
+            ("evi_bin", "application/octet-stream", b"\x00\x01\x02\x03" * 32),
+            ("evi_text", "text/plain", b"Plain text dossier preview"),
+            ("evi_json", "application/json", b'{"title":"JSON title","text":"JSON preview"}'),
+        ]
+        refs: dict[str, str] = {}
+        for offset, (evidence_id, content_type, payload) in enumerate(evidence_specs):
+            digest, size, ref = store.blobs.put(payload)
+            refs[evidence_id] = ref
+            record = EvidenceRecord(
+                id=evidence_id,
+                case_id=case.id,
+                source_url=f"https://example.test/{evidence_id}",
+                retrieved_at=_at(30 + offset),
+                content_type=content_type,
+                sha256=digest,
+                size_bytes=size,
+                blob_ref=ref,
+                tool_call_id=f"call_{evidence_id}",
+                parser_version="raw.custom@0.1.0",
+            )
+            store.append_event(
+                EventType.EVIDENCE_STORED,
+                Actor.SYSTEM,
+                {"record": record.model_dump(mode="json")},
+            )
+
+        read_refs: list[str] = []
+        original_read_prefix = store.blobs.read_prefix
+
+        def counting_read_prefix(blob_ref: str, max_bytes: int) -> bytes:
+            read_refs.append(blob_ref)
+            return original_read_prefix(blob_ref, max_bytes)
+
+        monkeypatch.setattr(store.blobs, "read_prefix", counting_read_prefix)
+        dossier = service.build_dossier(case.id)
+        sources = {source["id"]: source for source in dossier["sources"]}
+        assert set(sources) == {evidence_id for evidence_id, _, _ in evidence_specs}
+        binary_ids = ("evi_png", "evi_audio", "evi_video", "evi_pdf", "evi_bin")
+        for evidence_id in binary_ids:
+            assert sources[evidence_id]["preview"] == ""
+            assert sources[evidence_id]["title"] == f"https://example.test/{evidence_id}"
+        assert sources["evi_text"]["preview"] == "Plain text dossier preview"
+        assert sources["evi_json"]["title"] == "JSON title"
+        assert sources["evi_json"]["preview"] == "JSON preview"
+        binary_refs = {refs[evidence_id] for evidence_id in binary_ids}
+        assert binary_refs.isdisjoint(read_refs)
+        assert refs["evi_text"] in read_refs
+        assert refs["evi_json"] in read_refs
+    finally:
+        service.close()
 
 
 def test_format_dossier_markdown_contains_key_sections_and_urls() -> None:

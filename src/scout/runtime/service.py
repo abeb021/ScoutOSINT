@@ -1620,6 +1620,23 @@ class ScoutService:
             cache.clear()
         cache[key] = copy.deepcopy(value)
 
+    @staticmethod
+    def _is_binary_content_type(content_type: Any) -> bool:
+        normalized = str(content_type or "").strip().lower().split(";", 1)[0]
+        if not normalized:
+            return False
+        if normalized.startswith(("image/", "audio/", "video/", "font/")):
+            return True
+        return normalized in {
+            "application/octet-stream",
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+            "application/x-gzip",
+            "application/x-tar",
+            "application/wasm",
+        }
+
     def build_dossier(self, case_id: str, *, branch_id: str | None = None) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
         cache_key = (case_id, branch_id, self._render_revision(store))
@@ -1632,6 +1649,8 @@ class ScoutService:
         events = store.list_events()
 
         def _load_content(record: Any) -> bytes | None:
+            if ScoutService._is_binary_content_type(getattr(record, "content_type", "")):
+                return None
             try:
                 return store.blobs.read_prefix(record.blob_ref, MAX_DOSSIER_CONTENT_BYTES + 1)
             except (FileNotFoundError, OSError, ValueError):
@@ -1666,13 +1685,7 @@ class ScoutService:
         truncated = len(raw) > _EVIDENCE_PREVIEW_MAX_BYTES
         if truncated:
             raw = raw[:_EVIDENCE_PREVIEW_MAX_BYTES]
-        content_type = str(getattr(record, "content_type", "")).lower()
-        binary_type = content_type.startswith(("image/", "audio/", "video/")) or content_type in {
-            "application/octet-stream",
-            "application/pdf",
-            "application/zip",
-            "application/gzip",
-        }
+        binary_type = ScoutService._is_binary_content_type(getattr(record, "content_type", ""))
         if binary_type or ScoutService._bytes_look_binary(raw):
             return True, "[binary content omitted]"
         text = raw.decode("utf-8", errors="replace")
