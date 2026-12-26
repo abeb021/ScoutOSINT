@@ -1,4 +1,4 @@
-import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state } from "./core.js";
+import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state, statusMarkup } from "./core.js";
 import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { loadDossier, switchTab } from "./shell.js";
@@ -65,12 +65,10 @@ const DOSSIER_EXCEPTION_STATUSES = new Set([
 function dossierStatusMarkup(status, fallback = "") {
   const value = String(status || fallback || "").trim();
   if (!value) return "";
-  const normalized = value.toLowerCase();
-  if (!DOSSIER_EXCEPTION_STATUSES.has(normalized)) {
-    return `<span class="muted small">${esc(value)}</span>`;
-  }
-  const statusClass = dossierStatusClass(normalized);
-  return `<span class="pill${statusClass ? ` ${statusClass}` : ""}">${esc(value)}</span>`;
+  return statusMarkup(value, {
+    exception: (key) => DOSSIER_EXCEPTION_STATUSES.has(key),
+    pillClass: (key) => dossierStatusClass(key),
+  });
 }
 
 function dossierFormatArgs(args) {

@@ -1,6 +1,6 @@
 import { downloadReport, exportCase, generateReport, importCaseBundle, loadReport, steerActiveRun } from "./actions.js";
 import { loadBenchmark, runBenchmark, runLiveBenchmark } from "./benchmark.js";
-import { autoResizeTextarea, handleComposerSend, initChatJumpLatest, initComposerDeliveryMenu, resetToNewChat, sendNewChat, updateComposerState } from "./chat.js";
+import { handleComposerSend, initChatJumpLatest, initComposerDeliveryMenu, resetToNewChat, sendNewChat, updateComposerState } from "./chat.js";
 import { parseAppRoute, state, syncRoute, toast } from "./core.js";
 import { initDiagramControls } from "./diagram.js";
 import { initEvidenceCompare } from "./evidence.js";
@@ -169,14 +169,6 @@ async function init() {
     });
   }
   if (chatNewSend) chatNewSend.addEventListener("click", sendNewChat);
-  document.querySelectorAll("[data-new-suggestion]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (!chatNewInput) return;
-      chatNewInput.value = btn.dataset.newSuggestion || "";
-      autoResizeTextarea(chatNewInput);
-      chatNewInput.focus();
-    });
-  });
   const chatMessageInput = document.getElementById("chat-message-input");
   const chatMessageSend = document.getElementById("chat-message-send-btn");
   if (chatMessageInput) {

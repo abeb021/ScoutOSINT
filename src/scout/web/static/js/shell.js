@@ -413,14 +413,20 @@ function updateProviderIndicators() {
   if (connectButton) connectButton.classList.toggle("is-fallback", fallback);
 }
 
-async function loadConfig() {
+async function loadConfig(options = {}) {
+  const isCurrent = typeof options?.isCurrent === "function" ? options.isCurrent : null;
   try {
-    state.config = await api("/api/config");
+    const config = await api("/api/config");
+    if (isCurrent && !isCurrent()) return { ok: false, stale: true };
+    state.config = config;
     if (state.config.provider) state.providersActive = state.config.provider;
     updateProviderIndicators();
     if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
+    return { ok: true };
   } catch (error) {
+    if (isCurrent && !isCurrent()) return { ok: false, stale: true };
     toast(error.message, true);
+    return { ok: false, error: (error && error.message) ? String(error.message) : "Could not load configuration" };
   }
 }
 

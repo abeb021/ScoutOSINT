@@ -513,7 +513,6 @@
 .delivery-menu-item.is-active { background: var(--surface-3); }
 .delivery-menu-item.is-active .delivery-menu-title { color: var(--accent); }
 .delivery-menu-title { font-size: 12px; font-weight: 600; }
-.chat-composer-hint,
 .chat-empty-thread { display: none !important; }
 .chat-msg-meta {
   margin-top: 3px;
@@ -548,10 +547,7 @@
 }
 .chat-approval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chat-approval-title { font-weight: 600; font-size: 13px; }
-.chat-approval-desc { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
-.chat-approval-args { display: none; }
 .chat-approval-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.chat-approval-actions input { display: none; }
 
 /* Artifacts — hidden by default, opened from the topbar menu + resizable split. */
 .artifacts-pane {
@@ -571,13 +567,11 @@
 .artifacts-pane .tab { padding: 5px 8px; font-size: 12px; }
 
 /* Compact cards/lists inside hidden outputs. */
-.artifacts-body .panel-head .hint,
 .artifacts-body .panel-head .muted.small { display: none; }
 .artifacts-body .panel-head h2 { margin-top: 0; }
 
 /* Detective link chart */
 .diagram-toolbar { align-items: center; }
-.diagram-hint { margin: 0 0 8px; }
 .link-chart-wrap {
   width: 100%;
   overflow: auto;

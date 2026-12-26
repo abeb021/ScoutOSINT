@@ -13,11 +13,39 @@ function isCurrentModalRequest(token, mode) {
   return true;
 }
 
+function renderConfigLoadError(message = "") {
+  state.modalMode = "config";
+  const detail = message
+    ? `<div class="form-error" role="alert">Could not load local configuration: ${esc(message)}</div>`
+    : `<div class="empty-note" role="alert">Could not load local configuration.</div>`;
+  openModal("Local configuration", `
+    ${detail}
+    <div class="modal-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="config-retry-load-btn">Retry</button>
+    </div>
+  `);
+  const retry = document.getElementById("config-retry-load-btn");
+  if (retry) {
+    retry.addEventListener("click", async () => {
+      if (state.modalMode !== "config") return;
+      retry.disabled = true;
+      retry.textContent = "Loading…";
+      const result = await loadConfig();
+      if (state.modalMode !== "config") return;
+      if (result && result.ok && state.config) {
+        openConfigModal();
+        return;
+      }
+      renderConfigLoadError(result && result.error ? result.error : "");
+    });
+  }
+}
+
 async function openConfigModal() {
   state.modalMode = "config";
   const config = state.config;
   if (!config) {
-    openModal("Local configuration", `<div class="muted">Loading config failed.</div>`);
+    renderConfigLoadError();
     return;
   }
   const caseId = state.activeCaseId;

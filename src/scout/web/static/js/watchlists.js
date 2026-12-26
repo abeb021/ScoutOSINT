@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, humanizeStatusLabel, state, statusMarkup, syncRoute, toast } from "./core.js";
 import { inspectRun } from "./runs.js";
 import { closeModal, openModal, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
 import { stopLiveUpdates } from "./stream.js";
@@ -70,20 +70,20 @@ function watchlistStatusLabel(status) {
   if (!status) return "Not checked";
   const key = String(status);
   if (WATCHLIST_STATUS_LABELS[key]) return WATCHLIST_STATUS_LABELS[key];
-  const humanized = key.replace(/[_-]+/g, " ").trim();
-  if (!humanized) return "Not checked";
-  return humanized.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  return humanizeStatusLabel(key) || "Not checked";
 }
 
 const WATCHLIST_ALERT_STATUSES = new Set(["failed", "awaiting_approval"]);
 
 function watchlistStatusTag(status, label) {
   const statusText = status ? String(status) : "";
-  if (WATCHLIST_ALERT_STATUSES.has(statusText)) {
-    return `<span class="pill status-${esc(statusText)}">${esc(label)}</span>`;
-  }
-  const statusClass = statusText ? ` status-${esc(statusText)}` : "";
-  return `<span class="muted small${statusClass}">${esc(label)}</span>`;
+  return statusMarkup(statusText, {
+    fallback: label || "Not checked",
+    label: label || undefined,
+    exception: (key) => WATCHLIST_ALERT_STATUSES.has(key),
+    normalClass: statusText ? `status-${statusText}` : "",
+    pillClass: `status-${statusText}`,
+  });
 }
 
 function watchlistStatusPill(watchlist) {
@@ -540,7 +540,6 @@ function renderWatchlistDetail() {
     ${errorBanner}
     <div class="watchlist-detail-links row wrap gap-sm">
       ${caseActions.join("")}
-      ${watchlist.interval_seconds ? `<span class="muted small">Scheduled checks run when the local scheduler is active.</span>` : `<span class="muted small">No interval set; run checks manually.</span>`}
     </div>
     <section class="watchlist-section" aria-labelledby="watchlist-changes-title">
       <div class="watchlist-section-head">

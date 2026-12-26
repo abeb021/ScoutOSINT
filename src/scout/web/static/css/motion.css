@@ -188,7 +188,6 @@ textarea {
 .provider-pill,
 .artifact-more-btn,
 .chip-link,
-.preset-card,
 .search-result,
 .watchlist-card,
 .watchlist-card-select {
@@ -455,8 +454,7 @@ textarea {
 .diagram-relationship-card:hover,
 .profile-card:hover,
 .entity-card:hover,
-.source-card:hover,
-.preset-card:hover {
+.source-card:hover {
   border-color: var(--border-strong);
 }
 .evidence-item.active {
@@ -591,8 +589,6 @@ textarea {
   .evidence-item:active,
   .node-card:hover,
   .node-card:active,
-  .preset-card:hover,
-  .preset-card:active,
   .provider-pill:hover,
   .provider-pill:active,
   .provider-row:hover,

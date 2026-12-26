@@ -106,7 +106,6 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
         assert "css/identity.css" in client.get("/static/styles.css").text
         for css_marker in (
             ".lc-status-ring",
-            ".lc-pulse-ring",
             ".lc-focus-overlay",
             ".lc-hatch",
             ".lc-brackets",
@@ -151,6 +150,8 @@ def test_ui_assets_are_served_from_modules_and_artifacts_start_hidden(tmp_path: 
             "data-inspector-delete-entity",
             "diagram-download-markdown-btn",
             "diagram-force-btn",
+            "diagram-retry-btn",
+            "state.diagramError",
         ):
             assert marker in diagram_js
         map_js = client.get("/static/js/map.js").text
@@ -204,6 +205,9 @@ def test_ui_provider_modal_is_preset_first_with_collapsed_advanced(tmp_path: Pat
         assert "renderComposerModelSelectors" in providers_js
         assert "providerLabelForRun" in providers_js
         assert "loadProviderModels" in providers_js
+        assert "isCurrentModalRequest" in providers_js
+        assert "modalRequestToken" in providers_js
+        assert "providerRequestGuard" in providers_js
         assert "/models`" in providers_js
         assert "provider-current-strip" in providers_js
         assert "provider-preset-pills" in providers_js
@@ -477,6 +481,34 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
         assert "popstate" in app_js
         assert "applyAppRoute" in app_js
         assert "parseAppRoute" in app_js
+        assert "data-new-suggestion" not in app_js
+
+        chat_css = client.get("/static/css/chat.css").text
+        assert ".chat-approval-note input" in chat_css
+        assert ".chat-approval-actions input" not in chat_css
+        refine_css = client.get("/static/css/refine.css").text
+        assert ".chat-approval-actions input:focus-visible" not in refine_css
+        assert ".chat-approval-note input:focus-visible" in refine_css
+        minimal_css = client.get("/static/css/minimal.css").text
+        assert ".chat-approval-actions input" not in minimal_css
+        identity_css = client.get("/static/css/identity.css").text
+        assert ".lc-pulse-ring" not in identity_css
+        modals_js = client.get("/static/js/modals.js").text
+        for marker in ("renderConfigLoadError", "config-retry-load-btn", "Could not load local configuration"):
+            assert marker in modals_js, marker
+        benchmark_js = client.get("/static/js/benchmark.js").text
+        for marker in ("Could not load benchmark", "Could not run benchmark", "Could not run live benchmark", "Stale result"):
+            assert marker in benchmark_js, marker
+        actions_js = client.get("/static/js/actions.js").text
+        assert "_reportRequestSeq" in actions_js
+        for module_path, marker in (
+            ("/static/js/map.js", "statusMarkup"),
+            ("/static/js/dossier.js", "statusMarkup"),
+            ("/static/js/report.js", "statusMarkup"),
+            ("/static/js/watchlists.js", "statusMarkup"),
+        ):
+            body = client.get(module_path).text
+            assert marker in body, module_path
 
         # Scan every served static asset (including imported CSS) for forbidden
         # product-facing demo/fixture/synthetic wording.

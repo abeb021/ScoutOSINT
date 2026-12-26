@@ -34,7 +34,6 @@ button, [role="button"], summary, .tab, a, input, select, textarea { touch-actio
 .activity-kind,
 .chat-step-tag,
 .chat-msg-meta,
-.provider-meta,
 .provider-advanced > summary,
 .mcp-meta,
 .menu-count { font-size: 11px; }
@@ -150,7 +149,7 @@ a:focus-visible {
 .item-card input:focus-visible,
 .item-card select:focus-visible,
 .item-card textarea:focus-visible,
-.chat-approval-actions input:focus-visible {
+.chat-approval-note input:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
@@ -286,7 +285,7 @@ a:focus-visible {
 .chat-msg.assistant .chat-msg-meta { margin-top: 4px; padding: 0 2px; }
 .chat-activity > summary { min-height: 28px; }
 .chat-activity > summary:focus-visible { outline-offset: 2px; }
-.chat-approval-actions input { min-height: 34px; }
+.chat-approval-note input { min-height: 34px; }
 
 .queued-remove-btn {
   display: inline-flex;
@@ -434,7 +433,6 @@ a:focus-visible {
 .activity-result,
 .activity-kind,
 .citation-domain { color: var(--faint); }
-.dossier-panel-head .hint { max-width: 70ch; }
 
 /* --------------------------------------------------------------------------
    Modal, menus and toast

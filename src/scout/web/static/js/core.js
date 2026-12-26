@@ -29,6 +29,7 @@ const state = {
   identityError: "",
   diagramError: "",
   benchmarkError: "",
+  benchmarkErrorKind: "",
   teamError: "",
   actorError: "",
   mcpConfig: null,
@@ -112,6 +113,7 @@ const state = {
   _eventsSyncCaseId: null,
   _eventsAfterSeq: 0,
   _dossierRequestSeq: 0,
+  _reportRequestSeq: 0,
   _modalRequestSeq: 0,
   _replayRequestSeq: 0,
 };
@@ -263,6 +265,68 @@ function humanizeStatusLabel(value) {
   const normalized = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   if (!normalized) return raw;
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+const STATUS_EXCEPTION_CLASSES = {
+  pending: "status-awaiting_approval",
+  awaiting: "status-awaiting_approval",
+  awaiting_approval: "status-awaiting_approval",
+  needs_review: "status-awaiting_approval",
+  gap: "status-awaiting_approval",
+  rejected: "fail",
+  failed: "fail",
+  contradiction: "fail",
+  refuted: "fail",
+  blocked: "fail",
+  error: "fail",
+  excluded: "fail",
+  denied: "fail",
+};
+
+function statusExceptionClass(value) {
+  const key = String(value ?? "").trim().toLowerCase();
+  return STATUS_EXCEPTION_CLASSES[key] || "";
+}
+
+/**
+ * Render a status label. Normal states are plain muted text; only exception
+ * states receive a pill badge. Labels are humanized (snake_case -> words).
+ * @param {unknown} status
+ * @param {{ fallback?: unknown, label?: unknown, exception?: ((key: string) => boolean) | boolean | null, normalClass?: string | ((key: string) => string), pillClass?: string | ((key: string) => string) }} [options]
+ * @returns {string}
+ */
+function statusMarkup(status, options = {}) {
+  const raw = String(status ?? "").trim();
+  const fallback = options.fallback === undefined || options.fallback === null
+    ? ""
+    : String(options.fallback).trim();
+  const value = raw || fallback;
+  if (!value) return "";
+  const key = value.toLowerCase();
+  const explicitLabel = options.label === undefined || options.label === null
+    ? ""
+    : String(options.label).trim();
+  const label = explicitLabel || humanizeStatusLabel(value);
+  const exception = typeof options.exception === "function"
+    ? Boolean(options.exception(key))
+    : options.exception === true
+      ? true
+      : options.exception === false
+        ? false
+        : Boolean(statusExceptionClass(key));
+  if (!exception) {
+    const extra = typeof options.normalClass === "function"
+      ? String(options.normalClass(key) || "")
+      : String(options.normalClass || "");
+    const classes = ["muted", "small", extra].filter(Boolean).join(" ");
+    return `<span class="${esc(classes)}">${esc(label)}</span>`;
+  }
+  const extra = typeof options.pillClass === "function"
+    ? String(options.pillClass(key) || "")
+    : String(options.pillClass || "");
+  const pillExtra = extra || (options.pillClass ? "" : (statusExceptionClass(key) || "fail"));
+  const classes = ["pill", pillExtra].filter(Boolean).join(" ");
+  return `<span class="${esc(classes)}">${esc(label)}</span>`;
 }
 
 /**
@@ -886,4 +950,4 @@ function syncRoute(options = {}) {
 
 // ------------------------------------------------------------------ render core
 
-export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, humanizeStatusLabel, isRenderUnchanged, resetRenderCache, SINGLE_FLIGHT_NO_MERGE, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };
+export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, humanizeStatusLabel, statusExceptionClass, statusMarkup, isRenderUnchanged, resetRenderCache, SINGLE_FLIGHT_NO_MERGE, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };
