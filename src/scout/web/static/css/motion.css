@@ -73,10 +73,7 @@
 
 /* Surfaces ---------------------------------------------------------------- */
 .workspace {
-  background:
-    radial-gradient(900px 420px at 82% -10%, rgba(242, 163, 92, 0.055), transparent 62%),
-    radial-gradient(720px 360px at 8% 112%, rgba(134, 177, 244, 0.028), transparent 64%),
-    var(--bg);
+  background: var(--bg);
 }
 
 .brand-mark {
@@ -114,7 +111,6 @@ textarea {
 .case-item:active { background: var(--surface-2); }
 .case-item.active {
   background: var(--surface-2);
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 .case-item.active::before {
   background: var(--accent-soft);
@@ -242,7 +238,6 @@ textarea {
 .view-btn.active {
   background: var(--surface-3);
   color: var(--text);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
 }
 
 .artifacts-pane .tab { position: relative; }
@@ -296,10 +291,7 @@ textarea {
   animation: scout-fade-in var(--motion-slow) var(--ease-decelerate) both;
 }
 .empty-hero-mark {
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent);
-  transition:
-    transform var(--motion-medium) var(--ease-decelerate),
-    box-shadow var(--motion-medium) var(--ease-standard);
+  transition: transform var(--motion-medium) var(--ease-decelerate);
 }
 
 /* Buttons & controls ------------------------------------------------------ */
@@ -313,14 +305,11 @@ textarea {
 }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn-primary {
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset;
-}
-.btn-primary:hover:not(:disabled) {
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset;
+  box-shadow: none;
 }
 .chat-send-btn.is-stop { box-shadow: none; }
 .chat-send-btn.is-stop:hover:not(:disabled) {
-  box-shadow: 0 0 0 3px var(--red-soft);
+  box-shadow: none;
 }
 .chat-send-btn {
   transition:
@@ -476,7 +465,7 @@ textarea {
   border-color: var(--border-strong);
 }
 .evidence-item.active {
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--surface-3);
 }
 .evidence-detail {
   transition:
@@ -495,14 +484,11 @@ textarea {
 
 /* Provider manager -------------------------------------------------------- */
 .provider-current-strip {
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--surface-2) 86%, var(--accent) 8%), var(--surface-2));
-  transition:
-    border-color var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard);
+  background: var(--surface-2);
+  transition: border-color var(--motion-fast) var(--ease-standard);
 }
 .provider-current-strip:hover {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+  border-color: var(--border-strong);
 }
 .provider-pill:hover {
   border-color: var(--border-strong);
@@ -510,10 +496,9 @@ textarea {
 }
 .provider-pill.active,
 .provider-pill.is-active {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border-strong));
+  background: var(--surface-3);
+  border-color: var(--border-strong);
   color: var(--text);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .provider-form-card,
 .provider-connect-card {
@@ -557,11 +542,9 @@ textarea {
 
 .toast {
   border-radius: 10px;
-  border-left: 3px solid var(--accent);
   padding: 10px 13px;
   box-shadow: var(--shadow-md);
 }
-.toast.error { border-left-color: var(--red); }
 .toast.is-entering {
   animation: scout-toast-in var(--motion-medium) var(--ease-decelerate) both;
 }

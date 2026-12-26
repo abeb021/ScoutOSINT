@@ -254,7 +254,6 @@ textarea { resize: vertical; }
   font-weight: 600;
   letter-spacing: 0.07em;
   color: var(--faint);
-  text-transform: uppercase;
 }
 
 /* Shared layout helpers */

@@ -232,10 +232,9 @@
 .preset-name { font-size: 12.5px; font-weight: 650; color: var(--text); }
 .preset-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 .preset-kind {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   color: var(--faint);
-  text-transform: uppercase;
   letter-spacing: 0.05em;
 }
 .provider-form-card {
@@ -307,10 +306,9 @@
 }
 .provider-test-grid .lbl {
   display: block;
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   color: var(--faint);
-  text-transform: uppercase;
   letter-spacing: 0.05em;
   margin-bottom: 2px;
 }

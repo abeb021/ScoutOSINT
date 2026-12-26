@@ -253,7 +253,6 @@
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
-  text-transform: uppercase;
   letter-spacing: 0.04em;
 }
 
@@ -410,14 +409,9 @@
   background: var(--blue);
   margin-right: 6px;
   vertical-align: 1px;
-  animation: chat-pulse 1.2s ease-in-out infinite;
 }
 .chat-status-dot.amber { background: var(--amber); }
-.chat-status-dot.red { background: var(--red); animation: none; }
-@keyframes chat-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
-}
+.chat-status-dot.red { background: var(--red); }
 
 /* Investigation activity / steps ----------------------------------------- */
 .chat-activity-wrap { margin-left: 35px; max-width: calc(100% - 35px); min-width: 0; }
@@ -493,7 +487,6 @@
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--surface);
@@ -537,7 +530,6 @@
   font-family: var(--mono);
   font-size: 10.5px;
   letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .chat-starters-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
@@ -567,7 +559,6 @@
 .chat-approval {
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-left: 2px solid var(--amber);
   border-radius: 8px;
   padding: 10px 12px;
   display: flex;
