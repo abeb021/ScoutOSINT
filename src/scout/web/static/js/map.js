@@ -3,18 +3,43 @@ import { openDeleteEntityModal, openDiagramNode, openEditEntityModal, openMergeE
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, switchTab } from "./shell.js";
 
+const MAP_NODE_KIND_LABELS = {
+  question: "Question",
+  hypothesis: "Hypothesis",
+  lead: "Lead",
+  entity: "Entity",
+  evidence: "Evidence",
+  finding: "Finding",
+  contradiction: "Contradiction",
+  gap: "Gap",
+  report: "Report",
+};
+
+function mapNodeKindLabel(kind) {
+  const key = String(kind || "").toLowerCase();
+  return MAP_NODE_KIND_LABELS[key] || (key ? key.replace(/_/g, " ") : "Node");
+}
+
 function nodeTitle(node) {
-  switch (node.kind) {
-    case "question": return node.question;
-    case "hypothesis": return node.statement;
-    case "lead": return node.description;
-    case "entity": return `${node.entity_type}: ${node.name}`;
-    case "evidence": return node.summary || node.evidence_id;
-    case "finding": return node.claim;
-    case "contradiction": return node.description;
-    case "gap": return `${node.question}, ${node.reason}`;
-    case "report": return node.title;
-    default: return node.id;
+  const id = node?.id || "";
+  switch (node?.kind) {
+    case "question": return node?.question || id || "Question";
+    case "hypothesis": return node?.statement || id || "Hypothesis";
+    case "lead": return node?.description || id || "Lead";
+    case "entity": {
+      const name = node?.name || "Unnamed identity";
+      return node?.entity_type ? `${node.entity_type}: ${name}` : name;
+    }
+    case "evidence": return node?.summary || node?.evidence_id || id || "Evidence";
+    case "finding": return node?.claim || id || "Finding";
+    case "contradiction": return node?.description || id || "Contradiction";
+    case "gap": {
+      const question = node?.question || "Untitled gap";
+      const reason = node?.reason || "";
+      return reason ? `${question}, ${reason}` : question;
+    }
+    case "report": return node?.title || id || "Report";
+    default: return node?.label || id || mapNodeKindLabel(node?.kind);
   }
 }
 
@@ -304,7 +329,7 @@ function renderMap() {
       const evidenceCount = Array.isArray(edge.evidence_ids) ? edge.evidence_ids.length : 0;
       return `
         <div class="edge-item">
-          <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
+          <span class="edge-kind">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
           <br>${esc(source)} to ${esc(target)}
           ${evidenceCount ? ` <span class="muted small">${esc(evidenceCount)} evidence</span>` : ""}
         </div>
@@ -324,12 +349,12 @@ function renderBoardView(map) {
         const pairs = mapEntityPairs(node).slice(0, 3);
         const evidenceCount = Array.isArray(node.evidence_ids) ? node.evidence_ids.length : 0;
         return `
-          <div class="node-card node-entity entity-node-card" data-node-id="${esc(node.id)}" data-node-kind="entity" role="button" tabindex="0" aria-label="Open identity ${esc(node.name || node.id)}">
+          <div class="node-card node-entity entity-node-card" data-node-id="${esc(node.id)}" data-node-kind="entity" role="button" tabindex="0" aria-label="Open identity ${esc(node.name || "Unnamed identity")}">
             <div class="entity-node-card-head">
               ${mapAvatarMarkup(node, "identity-avatar-sm")}
               <div class="entity-node-card-title">
                 <span class="node-badge entity-node-badge" style="color:${color}">${mapShapeSvg(mapMarkShape(mapEntityType(node)), color, 10)} ${esc(mapEntityLabel(node))}</span>
-                <div class="node-title">${esc(node.name)}</div>
+                <div class="node-title">${esc(node.name || "Unnamed identity")}</div>
               </div>
             </div>
             ${pairs.length ? `
@@ -347,8 +372,8 @@ function renderBoardView(map) {
         `;
       }
       return `
-        <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}" role="button" tabindex="0" aria-label="Open ${esc(node.kind)} ${esc(nodeTitle(node))}">
-          <span class="node-badge">${esc(node.kind)}</span>
+        <div class="node-card node-${esc(node.kind)}" data-node-id="${esc(node.id)}" data-node-kind="${esc(node.kind)}" role="button" tabindex="0" aria-label="Open ${esc(mapNodeKindLabel(node.kind))} ${esc(nodeTitle(node))}">
+          <span class="node-badge">${esc(mapNodeKindLabel(node.kind))}</span>
           <div class="node-title">${esc(nodeTitle(node))}</div>
           ${nodeMeta(node) ? `<div class="node-id">${esc(nodeMeta(node))}</div>` : ""}
           <div class="node-id">${esc(node.id)}</div>
@@ -358,7 +383,7 @@ function renderBoardView(map) {
     return `
       <div class="lane">
         <div class="lane-head">
-          <span class="lane-title">${esc(kind)}</span>
+          <span class="lane-title">${esc(mapNodeKindLabel(kind))}</span>
           <span class="lane-count">${nodes.length}</span>
         </div>
         ${cards || `<div class="muted small">-</div>`}
@@ -368,7 +393,7 @@ function renderBoardView(map) {
 }
 
 function renderGraphView(map) {
-  if (!map.nodes.length) return `<div class="empty-note">No nodes to graph yet.</div>`;
+  if (!map.nodes.length) return `<div class="empty-note">No nodes in this link chart yet.</div>`;
   const width = 1000;
   const height = 600;
   const cx = width / 2;
@@ -443,10 +468,10 @@ function renderGraphView(map) {
       const short = label.length > 22 ? `${label.slice(0, 21)}…` : label;
       const color = mapNodeColor(node.kind);
       return `
-        <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${node.kind}: ${label}`)}">
+        <g class="g-node" data-node-id="${esc(node.id)}" transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${mapNodeKindLabel(node.kind)}: ${label}`)}">
           <title>${esc(label)}</title>
           <circle r="24" fill="${color}" fill-opacity="0.22" stroke="${color}"></circle>
-          <text class="g-kind" y="-4" text-anchor="middle">${esc(node.kind)}</text>
+          <text class="g-kind" y="-4" text-anchor="middle">${esc(mapNodeKindLabel(node.kind))}</text>
           <text y="10" text-anchor="middle">${esc(short)}</text>
         </g>
       `;
@@ -459,7 +484,7 @@ function renderGraphView(map) {
     <span class="legend-item">${mapShapeSvg(mapMarkShape(type), themeColor(`--entity-${type}`, MAP_ENTITY_COLORS[type] || MAP_ENTITY_COLORS.other), 11)}${esc(MAP_ENTITY_LABELS[type] || type)}</span>
   `).join("");
   const legend = NODE_KINDS.map((kind) => `
-    <span class="legend-item"><span class="legend-dot" style="background:${mapNodeColor(kind)}"></span>${esc(kind)}</span>
+    <span class="legend-item"><span class="legend-dot" style="background:${mapNodeColor(kind)}"></span>${esc(mapNodeKindLabel(kind))}</span>
   `).join("");
   return `
     <div class="graph-wrap">
@@ -482,6 +507,7 @@ function mapTimelineEntries(map) {
     entries.push({
       at: node.created_at || "",
       type: node.kind,
+      typeLabel: mapNodeKindLabel(node.kind),
       id: node.id,
       label: nodeTitle(node),
       actor: node.created_by || "",
@@ -492,6 +518,7 @@ function mapTimelineEntries(map) {
     entries.push({
       at: edge.created_at || "",
       type: `edge:${edge.kind}`,
+      typeLabel: mapRelationshipLabel(edge.kind),
       id: edge.id,
       label: `${edge.source_id} to ${edge.target_id}`,
       actor: edge.created_by || "",
@@ -500,6 +527,14 @@ function mapTimelineEntries(map) {
   });
   entries.sort((a, b) => String(a.at).localeCompare(String(b.at)));
   return entries;
+}
+
+function timelineEntryTypeLabel(entry) {
+  if (!entry) return "";
+  if (entry.typeLabel) return entry.typeLabel;
+  const type = String(entry.type || "");
+  if (type.startsWith("edge:")) return mapRelationshipLabel(type.slice(5));
+  return mapNodeKindLabel(type);
 }
 
 function filterTimelineEntries(entries) {
@@ -511,7 +546,7 @@ function filterTimelineEntries(entries) {
   return entries.filter((entry) => {
     if (type !== "all" && entry.type !== type) return false;
     if (query) {
-      const haystack = `${entry.type} ${entry.label} ${entry.id} ${entry.actor}`.toLowerCase();
+      const haystack = `${entry.type} ${entry.typeLabel || ""} ${entry.label} ${entry.id} ${entry.actor}`.toLowerCase();
       if (!haystack.includes(query)) return false;
     }
     const date = String(entry.at || "").slice(0, 10);
@@ -525,15 +560,18 @@ function renderTimelineEntries(entries) {
   if (!entries.length) {
     return `<div class="empty-note">No timeline entries match these filters.</div>`;
   }
-  return entries.map((entry) => `
+  return entries.map((entry) => {
+    const timestamp = entry.at ? fmtTime(entry.at) : "";
+    return `
     <div class="timeline-item">
       <div class="timeline-seq">${entry.kind === "edge" ? "edge" : "node"}</div>
-      <div class="timeline-type">${esc(entry.type)}<br><span class="muted">${esc(entry.actor)}</span></div>
-      <div class="timeline-body"><span class="timeline-node-time">${esc(fmtTime(entry.at))}</span>
+      <div class="timeline-type">${esc(timelineEntryTypeLabel(entry))}<br><span class="muted">${esc(entry.actor)}</span></div>
+      <div class="timeline-body">${timestamp ? `<span class="timeline-node-time">${esc(timestamp)}</span>` : ""}
 ${esc(entry.label)}
 <span class="muted">, ${esc(entry.id)}</span></div>
     </div>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function renderTimelineView(map) {
@@ -546,7 +584,10 @@ function renderTimelineView(map) {
     filters.type = "all";
   }
   const typeOptions = [`<option value="all">All types</option>`]
-    .concat(types.map((type) => `<option value="${esc(type)}" ${filters.type === type ? "selected" : ""}>${esc(type)}</option>`))
+    .concat(types.map((type) => {
+      const sample = entries.find((entry) => entry.type === type);
+      return `<option value="${esc(type)}" ${filters.type === type ? "selected" : ""}>${esc(timelineEntryTypeLabel(sample || { type }))}</option>`;
+    }))
     .join("");
   const filtered = filterTimelineEntries(entries);
   const filterActive = Boolean(filters.query || filters.type !== "all" || filters.from || filters.to);
@@ -657,15 +698,15 @@ function renderQuestionsView(map) {
   if (!open.length) return `<div class="empty-note">No open questions, hypotheses, or gaps.</div>`;
   const linksFor = (nodeId) => map.edges
     .filter((edge) => edge.source_id === nodeId || edge.target_id === nodeId)
-    .map((edge) => `<span class="muted small">${esc(edge.kind)} from ${esc(edge.source_id)} to ${esc(edge.target_id)}</span>`)
+    .map((edge) => `<span class="muted small">${esc(mapRelationshipLabel(edge.kind))} from ${esc(edge.source_id)} to ${esc(edge.target_id)}</span>`)
     .join(" ");
   return `
     <div class="question-grid">
       ${open.map((node) => `
         <div class="question-card">
           <div class="row wrap gap-sm" style="margin-bottom:6px">
-            <span class="muted small" style="color:${mapNodeColor(node.kind)}">${esc(node.kind)}</span>
-            ${node.status ? `<span class="pill">${esc(node.status)}</span>` : ""}
+            <span class="muted small" style="color:${mapNodeColor(node.kind)}">${esc(mapNodeKindLabel(node.kind))}</span>
+            ${node.status && String(node.status).toLowerCase() !== "open" ? `<span class="muted small">${esc(node.status)}</span>` : ""}
           </div>
           <h4>${esc(nodeTitle(node))}</h4>
           <div class="item-card-meta">${esc(node.id)}${node.reason ? `, ${esc(node.reason)}` : ""}</div>
@@ -683,18 +724,22 @@ function renderEvidenceTableView() {
       <table class="data-table map-evidence-table">
         <thead><tr><th scope="col">Evidence</th><th scope="col">Source URL</th><th scope="col">Retrieved</th><th scope="col">SHA-256</th><th scope="col">Size</th><th scope="col">Tool call</th><th scope="col">Parser</th><th scope="col">Redactions</th></tr></thead>
         <tbody>
-          ${state.evidence.map((item) => `
+          ${state.evidence.map((item) => {
+            const sha = typeof item.sha256 === "string" ? item.sha256 : "";
+            const retrievedAt = item.retrieved_at ? fmtTime(item.retrieved_at) : "";
+            return `
             <tr>
               <td class="mono"><button type="button" class="chip-link" data-open-evidence="${esc(item.id)}">${esc(item.id)}</button></td>
               <td class="mono">${esc(item.source_url)}</td>
-              <td>${esc(fmtTime(item.retrieved_at))}</td>
-              <td class="mono">${esc(item.sha256.slice(0, 16))}…</td>
+              <td>${retrievedAt ? esc(retrievedAt) : "-"}</td>
+              <td class="mono">${sha ? `${esc(sha.slice(0, 16))}…` : "-"}</td>
               <td>${esc(item.size_bytes)} B</td>
               <td class="mono">${esc(item.tool_call_id)}</td>
               <td class="mono">${esc(item.parser_version)}</td>
               <td class="mono">${esc((item.redactions || []).join(", ") || "-")}</td>
             </tr>
-          `).join("")}
+          `;
+          }).join("")}
         </tbody>
       </table>
     </div>

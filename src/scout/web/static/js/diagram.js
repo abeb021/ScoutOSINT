@@ -2,7 +2,7 @@ import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchan
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
 
-/* Identity link chart: interactive identity cards, typed relationships, inspector and exports. */
+/* Link chart: interactive identity cards, typed relationships, inspector and exports. */
 
 const DIAGRAM_ENTITY_TYPES = [
   "person",
@@ -20,8 +20,8 @@ const DIAGRAM_ENTITY_TYPES = [
 ];
 const DIAGRAM_ENTITY_LABELS = {
   person: "Person",
-  username: "Username / handle",
-  profile: "Profile / account",
+  username: "Username",
+  profile: "Profile",
   email: "Email",
   phone: "Phone",
   organization: "Organization",
@@ -276,6 +276,16 @@ function diagramStatus(node) {
 
 function diagramStatusLabel(node) {
   return DIAGRAM_STATUS_LABELS[diagramStatus(node)] || "Unrated";
+}
+
+function diagramRelationshipStatusMarkup(status) {
+  const value = String(status || "").trim();
+  if (!value) return "";
+  const normalized = value.toLowerCase();
+  if (["rejected", "failed", "excluded", "needs_review"].includes(normalized)) {
+    return `<span class="pill fail">${esc(value)}</span>`;
+  }
+  return `<span class="muted small">${esc(value)}</span>`;
 }
 
 function diagramInitials(name) {
@@ -742,18 +752,20 @@ function diagramSvgMarkup(chart, positions, width, height) {
     const family = diagramMarkFamily(type);
     const name = String(node.name || node.label || id);
     const status = diagramStatus(node);
+    const statusLabel = diagramStatusLabel(node);
     const statusColor = diagramStatusColor(status, color);
     const excluded = status === "excluded";
     const photoUrl = diagramPhotoUrl(node);
     const initials = diagramInitials(name);
     const fields = diagramCardFieldLines(node);
     const evidenceIds = Array.isArray(node.evidence_ids) ? node.evidence_ids.filter(Boolean) : [];
-    const footerLeftBits = [diagramStatusLabel(node)];
+    const footerLeftBits = [statusLabel];
     if (node.confidence !== null && node.confidence !== undefined) {
       footerLeftBits.push(String(node.confidence));
     }
-    const footerRight = `${evidenceIds.length} evidence`;
-    const titleBits = [`${name} (${family.label} / ${label})`];
+    const footerRight = evidenceIds.length ? `${evidenceIds.length} evidence` : "";
+    const titleBits = [`${name}, ${family.label}, ${label}`, statusLabel];
+    const ariaBits = [name, label, statusLabel];
     if (node.username) {
       const handle = String(node.username).trim();
       titleBits.push(`username ${handle.startsWith("@") ? handle : `@${handle}`}`);
@@ -765,7 +777,12 @@ function diagramSvgMarkup(chart, positions, width, height) {
       titleBits.push(`platforms ${node.platforms.join(", ")}`);
     }
     if (node.profile_url) titleBits.push(`profile ${node.profile_url}`);
-    if (evidenceIds.length) titleBits.push(`evidence ${evidenceIds.join(", ")}`);
+    if (evidenceIds.length) {
+      const evidenceLabel = `${evidenceIds.length} evidence`;
+      titleBits.push(evidenceLabel);
+      ariaBits.push(evidenceLabel);
+      titleBits.push(`evidence ${evidenceIds.join(", ")}`);
+    }
     if (node.notes) titleBits.push(String(node.notes));
     if (node.degree) titleBits.push(`${node.degree} link${Number(node.degree) === 1 ? "" : "s"}`);
     const avatar = diagramAvatarGeometry(node);
@@ -791,7 +808,7 @@ function diagramSvgMarkup(chart, positions, width, height) {
     `).join("");
     const initialsFont = Math.min(11, Math.max(8, avatar.r * 0.55)).toFixed(1);
     return `
-      <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}" data-status="${esc(status)}" data-degree="${avatar.degree}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(name)} (${esc(label)})">
+      <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}" data-status="${esc(status)}" data-degree="${avatar.degree}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(ariaBits.join(", "))}">
         <title>${esc(titleBits.join(", "))}</title>
         <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="${esc(themeColor("--diagram-card", "#16171a"))}" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
         ${hatchMarkup}
@@ -802,7 +819,7 @@ function diagramSvgMarkup(chart, positions, width, height) {
         ${fieldMarkup}
         <line x1="14" y1="80" x2="${DIAGRAM_CARD_W - 14}" y2="80" stroke="${esc(themeColor("--diagram-divider", "#2b2e34"))}" stroke-width="1"></line>
         <text class="lc-footer" x="14" y="95" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(", "), 24))}</text>
-        <text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>
+        ${footerRight ? `<text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>` : ""}
         <circle class="lc-avatar-bg" cx="${avatar.cx}" cy="${avatar.cy}" r="${avatar.r}" fill="${esc(themeColor("--diagram-avatar-bg", "#101114"))}" stroke="${color}" stroke-opacity="0.35" stroke-width="1"></circle>
         <text class="lc-avatar-initials" x="${avatar.cx}" y="${(avatar.cy + avatar.r * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-family="monospace" font-size="${initialsFont}" font-weight="700">${esc(initials)}</text>
         ${photoMarkup}
@@ -812,7 +829,7 @@ function diagramSvgMarkup(chart, positions, width, height) {
     `;
   }).join("");
 
-  const title = chart?.title || chart?.case_id || "Identity link chart";
+  const title = chart?.title || chart?.case_id || "Link chart";
   const summary = chart?.summary || {};
   return `
     <svg class="link-chart-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" data-base-width="${width}" data-base-height="${height}" role="group" aria-label="Interactive identity link chart for ${esc(title)}. Use Tab to focus cards and relationships, Enter to inspect, and Escape to clear selection.">
@@ -956,9 +973,7 @@ function diagramRelationshipCards(chart) {
     <div class="diagram-relationship-list">
       ${edges.map((edge) => {
         const evidence = Array.isArray(edge.evidence) ? edge.evidence : [];
-        const status = edge.status
-          ? `<span class="pill">${esc(edge.status)}</span>`
-          : "";
+        const status = diagramRelationshipStatusMarkup(edge.status);
         const confidence = edge.confidence !== null && edge.confidence !== undefined
           ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>`
           : "";
@@ -1126,7 +1141,7 @@ function renderDiagramInspector() {
         <div class="identity-inspector-title">
           <h3>${esc(relationshipKindLabel(edge.kind))}</h3>
           <div class="row wrap gap-sm">
-            ${edge.status ? `<span class="pill">${esc(edge.status)}</span>` : ""}
+            ${diagramRelationshipStatusMarkup(edge.status)}
             ${edge.confidence !== null && edge.confidence !== undefined ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>` : ""}
           </div>
         </div>
@@ -1171,7 +1186,7 @@ function renderDiagramInspector() {
         ${diagramIdentityAvatarMarkup(node, "identity-avatar-sm")}
         <span class="identity-mini-text">
           <span class="identity-mini-name">${esc(node.name || node.label || node.id)}</span>
-          <span class="muted small">${esc(diagramEntityLabel(diagramEntityType(node)))}${node.status ? `, ${esc(node.status)}` : ""}</span>
+          <span class="muted small">${esc(diagramEntityLabel(diagramEntityType(node)))}${node.status ? `, ${esc(diagramStatusLabel(node))}` : ""}</span>
         </span>
       </button>
     `).join("");
@@ -1622,7 +1637,7 @@ function renderDiagram() {
       <div class="identity-graph-layout">
         <div class="identity-graph-main">
           <div id="diagram-filter-empty" class="empty-note hidden">No identities match the current search or filters.</div>
-          <div class="link-chart-wrap" tabindex="0" role="region" aria-label="Scrollable identity link chart">${svgMarkup}</div>
+          <div class="link-chart-wrap" tabindex="0" role="region" aria-label="Scrollable link chart">${svgMarkup}</div>
         </div>
         <aside class="identity-inspector" id="diagram-inspector" aria-live="polite"></aside>
       </div>
@@ -1685,8 +1700,8 @@ function openAddEntityModal() {
     <form id="diagram-entity-form" class="form-grid identity-form">
       <div class="field-row">
         <div class="field">
-          <label for="diagram-entity-name">Name / display label</label>
-          <input id="diagram-entity-name" required placeholder="e.g. Albert / @abeb021 / abeb.tech">
+          <label for="diagram-entity-name">Name</label>
+          <input id="diagram-entity-name" required placeholder="e.g. Albert, @abeb021, abeb.tech">
         </div>
         <div class="field">
           <label for="diagram-entity-type">Identity type</label>
@@ -1697,7 +1712,7 @@ function openAddEntityModal() {
       </div>
       <div class="field-row">
         <div class="field">
-          <label for="diagram-entity-username">Username / handle</label>
+          <label for="diagram-entity-username">Username</label>
           <input id="diagram-entity-username" placeholder="@handle">
         </div>
         <div class="field">
@@ -1718,11 +1733,11 @@ function openAddEntityModal() {
       <div class="field-row">
         <div class="field">
           <label for="diagram-entity-location">Location</label>
-          <input id="diagram-entity-location" placeholder="City / region / country">
+          <input id="diagram-entity-location" placeholder="City, region, or country">
         </div>
         <div class="field">
-          <label for="diagram-entity-platforms">Platforms (comma separated)</label>
-          <input id="diagram-entity-platforms" placeholder="GitHub, Telegram, X">
+          <label for="diagram-entity-platforms">Platforms</label>
+          <input id="diagram-entity-platforms" placeholder="GitHub, Telegram, X" title="Comma separated values">
         </div>
       </div>
       <div class="field-row">
@@ -1731,7 +1746,7 @@ function openAddEntityModal() {
           <input id="diagram-entity-profile-url" type="url" placeholder="https://...">
         </div>
         <div class="field">
-          <label for="diagram-entity-photo-url">Photo / avatar URL</label>
+          <label for="diagram-entity-photo-url">Photo URL</label>
           <input id="diagram-entity-photo-url" type="url" placeholder="https://...">
         </div>
       </div>
@@ -1744,16 +1759,16 @@ function openAddEntityModal() {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-entity-confidence">Confidence (0-1, optional)</label>
-          <input id="diagram-entity-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8">
+          <label for="diagram-entity-confidence">Confidence</label>
+          <input id="diagram-entity-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8" title="Optional value between 0 and 1">
         </div>
       </div>
       <div class="field">
-        <label for="diagram-entity-identifiers">Identifiers (comma separated)</label>
-        <input id="diagram-entity-identifiers" placeholder="@handle, email, domain, url...">
+        <label for="diagram-entity-identifiers">Identifiers</label>
+        <input id="diagram-entity-identifiers" placeholder="@handle, email, domain, url..." title="Comma separated values">
       </div>
       <div class="field">
-        <label>Link retained evidence (optional)</label>
+        <label>Link retained evidence</label>
         <div class="diagram-evidence-options">${evidenceOptions || `<div class="muted small">No retained evidence yet.</div>`}</div>
       </div>
       <div class="field">
@@ -1907,7 +1922,7 @@ function openEditEntityModal(nodeId) {
     <form id="diagram-edit-entity-form" class="form-grid identity-form">
       <div class="field-row">
         <div class="field">
-          <label for="diagram-edit-entity-name">Name / display label</label>
+          <label for="diagram-edit-entity-name">Name</label>
           <input id="diagram-edit-entity-name" required value="${esc(node.name || "")}">
         </div>
         <div class="field">
@@ -1919,7 +1934,7 @@ function openEditEntityModal(nodeId) {
       </div>
       <div class="field-row">
         <div class="field">
-          <label for="diagram-edit-entity-username">Username / handle</label>
+          <label for="diagram-edit-entity-username">Username</label>
           <input id="diagram-edit-entity-username" value="${esc(node.username || "")}" placeholder="@handle">
         </div>
         <div class="field">
@@ -1943,8 +1958,8 @@ function openEditEntityModal(nodeId) {
           <input id="diagram-edit-entity-location" value="${esc(node.location || "")}">
         </div>
         <div class="field">
-          <label for="diagram-edit-entity-platforms">Platforms (comma separated)</label>
-          <input id="diagram-edit-entity-platforms" value="${esc((node.platforms || []).join(", "))}">
+          <label for="diagram-edit-entity-platforms">Platforms</label>
+          <input id="diagram-edit-entity-platforms" value="${esc((node.platforms || []).join(", "))}" placeholder="GitHub, Telegram, X" title="Comma separated values">
         </div>
       </div>
       <div class="field-row">
@@ -1953,7 +1968,7 @@ function openEditEntityModal(nodeId) {
           <input id="diagram-edit-entity-profile-url" type="url" value="${esc(node.profile_url || "")}" placeholder="https://...">
         </div>
         <div class="field">
-          <label for="diagram-edit-entity-photo-url">Photo / avatar URL</label>
+          <label for="diagram-edit-entity-photo-url">Photo URL</label>
           <input id="diagram-edit-entity-photo-url" type="url" value="${esc(node.photo_url || "")}" placeholder="https://...">
         </div>
       </div>
@@ -1966,17 +1981,17 @@ function openEditEntityModal(nodeId) {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-edit-entity-confidence">Confidence (0-1, optional)</label>
-          <input id="diagram-edit-entity-confidence" type="number" min="0" max="1" step="0.05" value="${esc(confidenceValue)}">
+          <label for="diagram-edit-entity-confidence">Confidence</label>
+          <input id="diagram-edit-entity-confidence" type="number" min="0" max="1" step="0.05" value="${esc(confidenceValue)}" placeholder="e.g. 0.8" title="Optional value between 0 and 1">
         </div>
       </div>
       <div class="field">
-        <label for="diagram-edit-entity-identifiers">Identifiers (comma separated)</label>
-        <input id="diagram-edit-entity-identifiers" value="${esc((node.identifiers || []).join(", "))}">
+        <label for="diagram-edit-entity-identifiers">Identifiers</label>
+        <input id="diagram-edit-entity-identifiers" value="${esc((node.identifiers || []).join(", "))}" placeholder="@handle, email, domain, url..." title="Comma separated values">
       </div>
       <div class="field">
-        <label for="diagram-edit-entity-attributes">Attributes (JSON object)</label>
-        <textarea id="diagram-edit-entity-attributes" rows="3" class="mono small">${esc(attrsText)}</textarea>
+        <label for="diagram-edit-entity-attributes">Attributes</label>
+        <textarea id="diagram-edit-entity-attributes" rows="3" class="mono small" title="JSON object">${esc(attrsText)}</textarea>
       </div>
       <div class="field">
         <label>Link retained evidence</label>
@@ -2266,16 +2281,16 @@ function openAddRelationshipModal() {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-rel-confidence">Confidence (0-1, optional)</label>
-          <input id="diagram-rel-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8">
+          <label for="diagram-rel-confidence">Confidence</label>
+          <input id="diagram-rel-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8" title="Optional value between 0 and 1">
         </div>
       </div>
       <div class="field">
-        <label for="diagram-rel-note">Note / evidence summary</label>
-        <input id="diagram-rel-note" placeholder="e.g. Same person: Telegram bio matches GitHub name">
+        <label for="diagram-rel-note">Note</label>
+        <input id="diagram-rel-note" placeholder="e.g. Same person: Telegram bio matches GitHub name" title="Optional evidence summary">
       </div>
       <div class="field">
-        <label>Link retained evidence (optional)</label>
+        <label>Link retained evidence</label>
         <div class="diagram-evidence-options">${evidenceOptions || `<div class="muted small">No retained evidence yet.</div>`}</div>
       </div>
       <div class="form-error hidden" role="alert" tabindex="-1"></div>

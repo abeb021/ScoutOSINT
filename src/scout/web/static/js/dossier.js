@@ -46,6 +46,17 @@ function dossierStatusClass(status) {
   return "";
 }
 
+function dossierNavStatusMarkup(status, fallback) {
+  const value = String(status || fallback || "").trim();
+  if (!value) return "";
+  const normalized = value.toLowerCase();
+  if (["open", "candidate", "answered", "supported", "resolved", "confirmed", "completed", "closed", "ok", "verified"].includes(normalized)) {
+    return `<span class="muted small">${esc(value)}</span>`;
+  }
+  const statusClass = dossierStatusClass(normalized);
+  return `<span class="pill${statusClass ? ` ${statusClass}` : ""}">${esc(value)}</span>`;
+}
+
 function dossierFormatArgs(args) {
   if (args === null || args === undefined || args === "") return "-";
   let text;
@@ -189,6 +200,13 @@ function dossierFindingCard(finding) {
   const evidence = Array.isArray(finding?.evidence) ? finding.evidence : [];
   const status = finding?.status || "unknown";
   const statusClass = dossierStatusClass(status);
+  const normalStatus = ["confirmed", "candidate", "completed", "ok", "closed", "resolved", "verified"].includes(String(status).toLowerCase());
+  const statusMarkup = normalStatus
+    ? `<span class="muted small">${esc(status)}</span>`
+    : `<span class="pill${statusClass ? ` ${statusClass}` : ""}">${esc(status)}</span>`;
+  const confidence = finding?.confidence !== null && finding?.confidence !== undefined
+    ? `<span class="muted small">${esc(finding.confidence)}</span>`
+    : "";
   const citations = evidence.length
     ? evidence.map((ev) => {
         const sourceUrl = ev?.source_url || "";
@@ -208,8 +226,8 @@ function dossierFindingCard(finding) {
   return `
     <article class="dossier-finding">
       <div class="row wrap gap-sm">
-        <span class="pill ${statusClass}">${esc(status)}</span>
-        ${finding?.confidence ? `<span class="muted small">${esc(finding.confidence)}</span>` : ""}
+        ${statusMarkup}
+        ${confidence}
         ${finding?.id ? `<span class="mono muted small">${esc(finding.id)}</span>` : ""}
       </div>
       <div class="finding-claim">${esc(finding?.claim || "Untitled finding")}</div>
@@ -340,15 +358,18 @@ function renderDossier() {
       ${profiles.map((profile) => {
         const url = profile?.url || "";
         const href = safeUrl(url);
-        const evidenceIds = Array.isArray(profile?.evidence_ids) ? profile.evidence_ids : dossierIdentifierList(profile?.evidence_ids);
+        const evidenceIds = dossierIdentifierList(profile?.evidence_ids);
         const fetched = Boolean(profile?.fetched);
         const status = profile?.status || (fetched ? "fetched" : "unfetched");
+        const statusMarkup = fetched
+          ? `<span class="muted small">${esc(status)}</span>`
+          : `<span class="pill status-awaiting_approval">${esc(status)}</span>`;
         return `
           <article class="profile-card">
             <div class="profile-card-head">
               <div class="row wrap gap-sm">
                 <span class="muted small">${esc(profile?.domain || "web")}</span>
-                <span class="pill ${fetched ? "pass" : "status-awaiting_approval"}">${esc(status)}</span>
+                ${statusMarkup}
               </div>
               <span class="muted small">${esc(profile?.provider || "-")}</span>
             </div>
@@ -357,13 +378,13 @@ function renderDossier() {
             </div>
             ${url ? `<div class="profile-url mono small">${href ? externalAnchor(url, url, "profile-url") : esc(url)}</div>` : ""}
             <p class="profile-snippet">${esc(profile?.snippet || "No snippet retained.")}</p>
-            <div class="profile-foot">
-              <div class="row wrap gap-sm">
-                ${evidenceIds.length
-                  ? evidenceIds.map((evId) => `<button class="chip-link" data-open-evidence="${esc(evId)}">${esc(evId)}</button>`).join("")
-                  : `<span class="muted small">-</span>`}
+            ${evidenceIds.length ? `
+              <div class="profile-foot">
+                <div class="row wrap gap-sm">
+                  ${evidenceIds.map((evId) => `<button class="chip-link" data-open-evidence="${esc(evId)}">${esc(evId)}</button>`).join("")}
+                </div>
               </div>
-            </div>
+            ` : ""}
           </article>
         `;
       }).join("")}
@@ -412,6 +433,9 @@ function renderDossier() {
         const identityRows = dossierIdentityFieldRows(entity);
         const statusPills = dossierIdentityStatusPills(entity);
         const evidenceChips = dossierIdentityEvidenceChips(entity);
+        const entityMeta = [];
+        if (entity?.created_by) entityMeta.push(`by ${esc(entity.created_by)}`);
+        if (entity?.created_at) entityMeta.push(esc(fmtTime(entity.created_at)));
         return `
           <article class="entity-card entity-identity-card">
             <div class="entity-card-head">
@@ -443,9 +467,7 @@ function renderDossier() {
                 <button type="button" class="btn btn-danger btn-sm" data-dossier-delete-entity="${esc(entity.id)}">Delete</button>
               </div>
             ` : ""}
-            <div class="entity-meta mono muted small">
-              ${entity?.created_by ? `by ${esc(entity.created_by)}, ` : ""}${esc(fmtTime(entity?.created_at))}
-            </div>
+            ${entityMeta.length ? `<div class="entity-meta mono muted small">${entityMeta.join(", ")}</div>` : ""}
           </article>
         `;
       }).join("")}
@@ -455,7 +477,7 @@ function renderDossier() {
   const relationshipsBody = `
     <div class="dossier-card-grid identity-rel-grid">
       ${relationships.map((edge) => {
-        const evidenceIds = Array.isArray(edge?.evidence_ids) ? edge.evidence_ids.filter(Boolean) : [];
+        const evidenceIds = dossierIdentifierList(edge?.evidence_ids);
         const status = String(edge?.status || "").toLowerCase();
         return `
           <article class="identity-dossier-rel">
@@ -482,12 +504,13 @@ function renderDossier() {
     <div class="table-scroll">
       <table class="data-table dossier-table">
         <thead>
-          <tr><th>Query</th><th>Provider / tool</th><th>When</th><th>Arguments</th></tr>
+          <tr><th>Query</th><th>Provider and tool</th><th>When</th><th>Arguments</th></tr>
         </thead>
         <tbody>
           ${queries.map((item) => {
             const toolLabel = item?.tool || item?.tool_name || "";
             const provider = item?.provider || "";
+            const when = item?.at ? fmtTime(item.at) : "";
             return `
               <tr>
                 <td><span class="query-text">${esc(item?.query || "-")}</span></td>
@@ -495,7 +518,7 @@ function renderDossier() {
                   ${provider ? `<span class="muted small">${esc(provider)}</span>` : ""}
                   ${toolLabel ? `<div class="mono muted small">${esc(toolLabel)}</div>` : ""}
                 </td>
-                <td class="mono small">${esc(fmtTime(item?.at))}</td>
+                <td class="mono small">${when ? esc(when) : "-"}</td>
                 <td class="mono small query-args">${esc(dossierFormatArgs(item?.arguments))}</td>
               </tr>
             `;
@@ -512,6 +535,7 @@ function renderDossier() {
         const redactions = Array.isArray(source?.redactions) ? source.redactions : [];
         const sha = String(source?.sha256 || "");
         const openHref = safeUrl(url);
+        const retrievedAt = source?.retrieved_at ? fmtTime(source.retrieved_at) : "";
         return `
           <article class="source-card">
             <div class="source-card-head">
@@ -519,7 +543,7 @@ function renderDossier() {
                 <span class="muted small">${esc(source?.domain || "web")}</span>
                 ${source?.id ? `<span class="mono muted small">${esc(source.id)}</span>` : ""}
               </div>
-              <span class="mono muted small">${esc(fmtTime(source?.retrieved_at))}</span>
+              ${retrievedAt ? `<span class="mono muted small">${esc(retrievedAt)}</span>` : ""}
             </div>
             <div class="source-title">
               ${externalAnchor(url, source?.title || url || source?.id || "Untitled source", "source-link")}
@@ -548,9 +572,10 @@ function renderDossier() {
     <div class="dossier-timeline">
       ${orderedTimeline.map((item) => {
         const linkUrl = item?.url || "";
+        const timestamp = item?.timestamp ? fmtTime(item.timestamp) : "";
         return `
           <div class="dossier-timeline-item">
-            <div class="dossier-timeline-time mono">${esc(fmtTime(item?.timestamp))}</div>
+            <div class="dossier-timeline-time mono">${timestamp ? esc(timestamp) : "-"}</div>
             <div class="dossier-timeline-dot" aria-hidden="true"></div>
             <div class="dossier-timeline-body">
               <div class="row wrap gap-sm">
@@ -584,7 +609,7 @@ function renderDossier() {
   const openQuestionsBody = openQuestions.map((item) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        <span class="pill ${dossierStatusClass(item?.status)}">${esc(item?.status || "open")}</span>
+        ${dossierNavStatusMarkup(item?.status, "open")}
         ${item?.id ? `<span class="mono muted small">${esc(item.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(item?.question || "Untitled question")}</div>
@@ -593,7 +618,7 @@ function renderDossier() {
   const hypothesesBody = hypotheses.map((item) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        <span class="pill ${dossierStatusClass(item?.status)}">${esc(item?.status || "open")}</span>
+        ${dossierNavStatusMarkup(item?.status, "open")}
         ${item?.id ? `<span class="mono muted small">${esc(item.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(item?.statement || "Untitled hypothesis")}</div>
@@ -602,7 +627,7 @@ function renderDossier() {
   const gapsBody = gaps.map((gap) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        <span class="pill ${dossierStatusClass(gap?.status)}">${esc(gap?.status || "open")}</span>
+        ${dossierNavStatusMarkup(gap?.status, "open")}
         ${gap?.id ? `<span class="mono muted small">${esc(gap.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(gap?.question || "Untitled gap")}</div>
@@ -612,7 +637,7 @@ function renderDossier() {
   const identitiesBody = identities.map((identity) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        <span class="pill ${dossierStatusClass(identity?.status)}">${esc(identity?.status || "candidate")}</span>
+        ${dossierNavStatusMarkup(identity?.status, "candidate")}
         ${identity?.id ? `<span class="mono muted small">${esc(identity.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">
@@ -650,10 +675,10 @@ function renderDossier() {
       ${dossierSection("findings", "Findings", findingsCount, findingsBody, "No findings yet.")}
       ${dossierSection("entities", "Linked identities", entities.length, entitiesBody, "No linked identities yet.")}
       ${dossierSection("relationships", "Relationships", relationships.length, relationshipsBody, "No identity relationships yet.")}
-      ${dossierSection("queries", "Search trail / queries", queries.length, queriesBody, "No queries recorded yet.")}
+      ${dossierSection("queries", "Search trail", queries.length, queriesBody, "No queries recorded yet.")}
       ${dossierSection("sources", "Sources", sources.length, sourcesBody, "No retained sources yet.")}
       ${dossierSection("timeline", "Timeline", timeline.length, timelineBody, "No timeline events yet.")}
-      ${dossierSection("navigation", "Open questions, gaps, and identity candidates", openQuestions.length + hypotheses.length + gaps.length + identities.length + contradictions.length, navBody, "No open questions, gaps, or identity candidates yet.")}
+      ${dossierSection("navigation", "Open work", openQuestions.length + hypotheses.length + gaps.length + identities.length + contradictions.length, navBody, "No open questions, hypotheses, gaps, identity candidates, or contradictions yet.")}
     </div>
   `;
   bindDossierEvents(container);
