@@ -119,9 +119,7 @@ def test_watchlist_store_load_prunes_legacy_oversized_history(tmp_path: Path) ->
         "version": "1",
         "watchlists": [watchlist.model_dump(mode="json")],
         "runs": [_run("watch_legacy", index).model_dump(mode="json") for index in range(6)],
-        "changes": [
-            _change("watch_legacy", index).model_dump(mode="json") for index in range(6)
-        ],
+        "changes": [_change("watch_legacy", index).model_dump(mode="json") for index in range(6)],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
     store = WatchlistStore(

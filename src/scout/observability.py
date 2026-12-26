@@ -66,9 +66,7 @@ class LocalDiagnostics:
                 # Never keep a truncated partial JSON record.
                 tail = b""
         data = tail + line_bytes
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.path.parent, prefix=".scout-log-", suffix=".tmp"
-        )
+        fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".scout-log-", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
@@ -97,9 +95,7 @@ class LocalDiagnostics:
                 "event": str(event)[:200],
                 "truncated": True,
             }
-            line_bytes = (
-                json.dumps(fallback, sort_keys=True, default=str) + "\n"
-            ).encode("utf-8")
+            line_bytes = (json.dumps(fallback, sort_keys=True, default=str) + "\n").encode("utf-8")
         with self._lock:
             self._append_locked(line_bytes)
         return record

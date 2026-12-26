@@ -58,9 +58,7 @@ class WatchlistStore:
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(f"invalid watchlist store: {self.path}: {exc}") from exc
             if not isinstance(raw, dict):
-                raise ValueError(
-                    f"invalid watchlist store {self.path}: expected a JSON object"
-                )
+                raise ValueError(f"invalid watchlist store {self.path}: expected a JSON object")
             watchlists = raw.get("watchlists", [])
             runs = raw.get("runs", [])
             changes = raw.get("changes", [])
@@ -84,15 +82,9 @@ class WatchlistStore:
                         "must be a JSON object"
                     )
             try:
-                self._watchlists = [
-                    WatchlistRecord.model_validate(item) for item in watchlists
-                ]
-                self._runs = [
-                    WatchlistRunRecord.model_validate(item) for item in runs
-                ]
-                self._changes = [
-                    WatchlistChangeRecord.model_validate(item) for item in changes
-                ]
+                self._watchlists = [WatchlistRecord.model_validate(item) for item in watchlists]
+                self._runs = [WatchlistRunRecord.model_validate(item) for item in runs]
+                self._changes = [WatchlistChangeRecord.model_validate(item) for item in changes]
             except ValidationError as exc:
                 raise ValueError(
                     f"invalid watchlist store {self.path}: corrupt record ({exc})"
@@ -103,9 +95,7 @@ class WatchlistStore:
                 self._persist_locked()
 
     @staticmethod
-    def _prune_records(
-        records: list[Any], limit: int, id_attribute: str
-    ) -> list[Any]:
+    def _prune_records(records: list[Any], limit: int, id_attribute: str) -> list[Any]:
         seen: dict[str, int] = {}
         kept_reversed: list[Any] = []
         for record in reversed(records):
@@ -119,9 +109,7 @@ class WatchlistStore:
         return kept_reversed
 
     def _prune_history_locked(self) -> None:
-        self._runs = self._prune_records(
-            self._runs, self.max_runs_per_watchlist, "watchlist_id"
-        )
+        self._runs = self._prune_records(self._runs, self.max_runs_per_watchlist, "watchlist_id")
         self._changes = self._prune_records(
             self._changes, self.max_changes_per_watchlist, "watchlist_id"
         )

@@ -73,18 +73,12 @@ class TeamManager:
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"invalid team store {self.path}: {exc}") from exc
         if not isinstance(raw, dict):
-            raise ValueError(
-                f"invalid team store {self.path}: expected a JSON object"
-            )
+            raise ValueError(f"invalid team store {self.path}: expected a JSON object")
         items = raw.get("members", [])
         if not isinstance(items, list):
-            raise ValueError(
-                f"invalid team store {self.path}: expected members to be a list"
-            )
+            raise ValueError(f"invalid team store {self.path}: expected members to be a list")
         if any(not isinstance(item, dict) for item in items):
-            raise ValueError(
-                f"invalid team store {self.path}: every member must be a JSON object"
-            )
+            raise ValueError(f"invalid team store {self.path}: every member must be a JSON object")
         try:
             self._members = [TeamMember.model_validate(item) for item in items]
         except ValidationError as exc:
