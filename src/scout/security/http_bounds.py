@@ -90,6 +90,7 @@ def bounded_client_scope(
     follow_redirects: bool = True,
     max_bytes: int = DEFAULT_MAX_EXTERNAL_RESPONSE_BYTES,
     error_factory: ErrorFactory = ValueError,
+    transport: httpx.BaseTransport | None = None,
 ) -> Iterator[httpx.Client]:
     """Yield a bounded-response client, owning a temporary client when needed."""
 
@@ -107,11 +108,14 @@ def bounded_client_scope(
                 ),
             )
         return
-    owned = httpx.Client(
-        timeout=timeout,
-        follow_redirects=follow_redirects,
-        trust_env=False,
-    )
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "follow_redirects": follow_redirects,
+        "trust_env": False,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    owned = httpx.Client(**client_kwargs)
     try:
         bounded = BoundedResponseClient(
             owned,

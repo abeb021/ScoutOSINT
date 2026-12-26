@@ -7,7 +7,6 @@ import os
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -20,25 +19,17 @@ from ..providers.base import (
     is_retryable_http_status,
     retry_settings,
 )
+from ..security.pinned_http import PinnedHTTPTransport
+from ..security.url_safety import provider_connection_validator, validate_provider_base_url
 
 _MAX_RESPONSE_BYTES = 2_000_000
 
 
 def _validate_provider_endpoint(url: str) -> str:
-    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        raise ProviderError(
-            "anthropic provider endpoint URL must not contain whitespace or control characters"
-        )
     try:
-        parsed = urlsplit(url)
-        _ = parsed.port
+        return validate_provider_base_url(url, field="anthropic provider endpoint URL")
     except ValueError as exc:
-        raise ProviderError(f"anthropic provider endpoint URL is invalid: {exc}") from exc
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ProviderError("anthropic provider endpoint URL must be an absolute http or https URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ProviderError("anthropic provider endpoint URL must not contain embedded credentials")
-    return url
+        raise ProviderError(str(exc)) from exc
 
 
 def _read_bounded_body(
@@ -77,6 +68,7 @@ class AnthropicProvider(LLMProvider):
         input_cost_per_million: float = 0.0,
         output_cost_per_million: float = 0.0,
         client: httpx.Client | None = None,
+        resolver: Callable[[str], list[str]] | None = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -86,6 +78,7 @@ class AnthropicProvider(LLMProvider):
         self.input_cost_per_million = input_cost_per_million
         self.output_cost_per_million = output_cost_per_million
         self._client = client
+        self._resolver = resolver
         self.capabilities = ProviderCapabilities(
             tool_calling=False,
             json_schema=False,
@@ -110,10 +103,15 @@ class AnthropicProvider(LLMProvider):
         )
         if not model or not api_key:
             return None
+        raw_base_url = os.environ.get("SCOUT_ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+        try:
+            base_url = validate_provider_base_url(raw_base_url)
+        except ValueError as exc:
+            raise ValueError(f"invalid SCOUT_ANTHROPIC_BASE_URL: {exc}") from exc
         return cls(
             model=model,
             api_key=api_key,
-            base_url=os.environ.get("SCOUT_ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+            base_url=base_url,
             timeout=float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
             max_tokens=int(os.environ.get("SCOUT_ANTHROPIC_MAX_TOKENS", "2048")),
             input_cost_per_million=float(os.environ.get("SCOUT_LLM_INPUT_COST_PER_1M", "0")),
@@ -183,12 +181,17 @@ class AnthropicProvider(LLMProvider):
             "x-api-key": self.api_key,
         }
         started = time.monotonic()
-        client = self._client or httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=False,
-            trust_env=False,
-        )
-        owns_client = self._client is None
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.Client(
+                timeout=self.timeout,
+                follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(
+                    provider_connection_validator(resolver=self._resolver)
+                ),
+            )
         max_retries, backoff = retry_settings()
         data: Any = None
         try:

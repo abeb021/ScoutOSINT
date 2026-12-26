@@ -13,6 +13,7 @@ from scout.providers.command import CommandProvider, OpenCodeProvider
 from scout.providers.demo import DemoProvider
 from scout.providers.factory import provider_from_env
 from scout.providers.openai_compatible import OpenAICompatibleProvider
+from scout.security.pinned_http import PinnedHTTPTransport
 
 
 def test_anthropic_provider_request_and_response() -> None:
@@ -190,7 +191,8 @@ def test_anthropic_provider_owned_client_disables_env_and_redirects(
 
     def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
         captured_kwargs.append(dict(kwargs))
-        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        assert isinstance(kwargs.get("transport"), PinnedHTTPTransport)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "Client", fake_client)

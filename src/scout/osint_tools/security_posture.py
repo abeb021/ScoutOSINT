@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from ..security.url_safety import validate_url_port
 from .errors import OsintToolError
 from .http_apis import _short
 from .passive_http import (
@@ -58,8 +59,13 @@ def _normalize_domain(domain: str) -> str:
 
         try:
             parsed = urlsplit(raw)
+            port = parsed.port
         except ValueError as exc:
             raise OsintToolError(f"invalid domain: {domain!r}") from exc
+        try:
+            validate_url_port(parsed.scheme or "https", port, field="domain URL")
+        except ValueError as exc:
+            raise OsintToolError(f"invalid domain: {domain!r} ({exc})") from exc
         host = parsed.hostname or ""
     else:
         host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]

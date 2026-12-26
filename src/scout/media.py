@@ -32,6 +32,7 @@ import httpx
 
 from .domain.research_map import safe_http_url
 from .security.pinned_http import PinnedHTTPTransport
+from .security.url_safety import DEFAULT_ALLOWED_PORTS, validate_allowed_port
 
 ALLOWED_MEDIA_TYPES: frozenset[str] = frozenset(
     {
@@ -44,7 +45,7 @@ ALLOWED_MEDIA_TYPES: frozenset[str] = frozenset(
 )
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_ALLOWED_PORTS = frozenset({80, 443})
+_ALLOWED_PORTS = DEFAULT_ALLOWED_PORTS
 _BLOCKED_HOSTS = frozenset(
     {
         "localhost",
@@ -335,8 +336,10 @@ class MediaProxy:
                 raise MediaProxyError("media URL host is not allowed") from exc
         if host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
             raise MediaProxyError("media URL host is not allowed")
-        if effective_port not in _ALLOWED_PORTS:
-            raise MediaProxyError("media URL port is not allowed")
+        try:
+            validate_allowed_port(effective_port, allowed_ports=_ALLOWED_PORTS, field="media URL")
+        except ValueError as exc:
+            raise MediaProxyError(str(exc)) from exc
         return host
 
     def _resolve_validated_host(
@@ -408,8 +411,10 @@ class MediaProxy:
         effective_port = (
             port if port is not None else (443 if parts.scheme.lower() == "https" else 80)
         )
-        if effective_port not in _ALLOWED_PORTS:
-            raise MediaProxyError("media URL port is not allowed")
+        try:
+            validate_allowed_port(effective_port, allowed_ports=_ALLOWED_PORTS, field="media URL")
+        except ValueError as exc:
+            raise MediaProxyError(str(exc)) from exc
         host = self._normalize_host(raw_host, effective_port)
         literal_ip = _parse_ip(host)
         if literal_ip is not None and not _is_public_ip(literal_ip):

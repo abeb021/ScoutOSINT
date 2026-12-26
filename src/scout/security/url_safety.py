@@ -5,7 +5,9 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from collections.abc import Iterable, Mapping
+import socket
+import threading
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -119,6 +121,284 @@ _DECIMAL_LABEL_RE = re.compile(r"^[0-9]+$")
 _HEX_LABEL_RE = re.compile(r"^0[xX][0-9a-fA-F]+$")
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+type HostResolver = Callable[[str], list[str]]
+
+DEFAULT_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443})
+DEFAULT_DNS_TIMEOUT = 4.0
+MAX_RESOLVED_ADDRESSES = 16
+
+_PROVIDER_LOOPBACK_HOSTNAMES = frozenset(
+    {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+)
+_PROVIDER_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".home", ".lan", ".localdomain")
+
+
+def normalize_allowed_ports(allowed_ports: Iterable[int] | None = None) -> frozenset[int]:
+    """Validate and normalize an explicit outbound HTTP port allowlist."""
+
+    if allowed_ports is None:
+        return DEFAULT_ALLOWED_PORTS
+    if isinstance(allowed_ports, (str, bytes)):
+        raise ValueError("allowed_ports must be an iterable of integers between 1 and 65535")
+    try:
+        items = list(allowed_ports)
+    except TypeError as exc:
+        raise ValueError(
+            "allowed_ports must be an iterable of integers between 1 and 65535"
+        ) from exc
+    if not items:
+        raise ValueError("allowed_ports must not be empty")
+    resolved: set[int] = set()
+    for port in items:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("allowed_ports must contain integers between 1 and 65535")
+        resolved.add(port)
+    return frozenset(resolved)
+
+
+def validate_allowed_port(
+    port: int,
+    *,
+    allowed_ports: Iterable[int] | None = None,
+    field: str = "URL",
+) -> int:
+    """Require an effective TCP port to be in the allowed-port policy."""
+
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"{field} port must be between 1 and 65535")
+    resolved = normalize_allowed_ports(allowed_ports)
+    if port not in resolved:
+        allowed = ", ".join(str(item) for item in sorted(resolved))
+        raise ValueError(f"{field} port is not allowed: {port} (allowed ports: {allowed})")
+    return port
+
+
+def validate_url_port(
+    scheme: str,
+    port: int | None,
+    *,
+    allowed_ports: Iterable[int] | None = None,
+    field: str = "URL",
+) -> int:
+    """Validate a URL's explicit or scheme-default port against the shared policy."""
+
+    effective = port if port is not None else (443 if scheme.lower() == "https" else 80)
+    return validate_allowed_port(effective, allowed_ports=allowed_ports, field=field)
+
+
+def _unmap_ip(address: IPAddress) -> IPAddress:
+    candidate = address
+    if isinstance(candidate, ipaddress.IPv6Address) and candidate.ipv4_mapped is not None:
+        candidate = candidate.ipv4_mapped
+    return candidate
+
+
+def is_public_ip(address: IPAddress) -> bool:
+    """Return True only for globally routable unicast addresses."""
+
+    candidate = _unmap_ip(address)
+    return bool(
+        candidate.is_global
+        and not candidate.is_private
+        and not candidate.is_loopback
+        and not candidate.is_link_local
+        and not candidate.is_multicast
+        and not candidate.is_reserved
+        and not candidate.is_unspecified
+        and not getattr(candidate, "is_site_local", False)
+        and not getattr(candidate, "is_shared", False)
+    )
+
+
+def _default_host_resolver(hostname: str, *, timeout: float = DEFAULT_DNS_TIMEOUT) -> list[str]:
+    result: dict[str, Any] = {}
+
+    def resolve() -> None:
+        try:
+            result["infos"] = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except Exception as exc:  # pragma: no cover - depends on host resolver
+            result["error"] = exc
+
+    worker = threading.Thread(target=resolve, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise ValueError(f"DNS resolution timed out for {hostname} after {timeout:g}s")
+    if "error" in result:
+        raise ValueError(f"DNS resolution failed for {hostname}: {result['error']}")
+    infos = result.get("infos") or []
+    addresses: list[str] = []
+    for info in infos:
+        if not isinstance(info, tuple) or len(info) < 5:
+            continue
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        address = sockaddr[0]
+        if isinstance(address, str) and address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise ValueError(f"DNS resolution returned no addresses for {hostname}")
+    return addresses
+
+
+def validate_provider_base_url(value: str, *, field: str = "base_url") -> str:
+    """Validate an operator-configured provider/embedding base URL.
+
+    Only http(s) URLs without embedded credentials are accepted. Explicit
+    loopback hosts (localhost / 127.0.0.0/8 / ::1 / IPv4-mapped loopback) and
+    public addresses are allowed so local Ollama/vLLM endpoints and remote
+    providers keep working. Private, link-local, reserved, internal-suffix, and
+    non-canonical numeric IP targets are rejected. Hostnames are also resolved
+    and checked at connect time by :func:`provider_connection_validator`.
+    """
+
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be an absolute http or https URL")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field} must be an absolute http or https URL")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError(f"{field} must not contain whitespace or control characters")
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{field} is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"{field} must be an absolute http or https URL")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError(f"{field} must not contain embedded credentials")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError(f"{field} port must be between 1 and 65535")
+
+    host = parsed.hostname.strip().rstrip(".").lower()
+    if not host:
+        raise ValueError(f"{field} is missing a hostname")
+    if "%" in host:
+        raise ValueError(f"{field} must not contain a percent-encoded hostname")
+    if any(ord(ch) > 127 for ch in host):
+        try:
+            host = host.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError as exc:
+            raise ValueError(f"{field} has an invalid internationalized hostname") from exc
+
+    literal, noncanonical = _parse_host_ip(host)
+    if literal is not None:
+        if noncanonical:
+            raise ValueError(f"{field} must not use non-canonical numeric IP literals")
+        candidate = _unmap_ip(literal)
+        if not candidate.is_loopback and not is_public_ip(candidate):
+            raise ValueError(
+                f"{field} must not target a private, local, or non-public IP address; "
+                "use localhost/loopback for local servers"
+            )
+        return cleaned
+
+    if host in _PROVIDER_LOOPBACK_HOSTNAMES or host.endswith(".localhost"):
+        return cleaned
+    if host in {"local", "internal"} or host.endswith(_PROVIDER_BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"{field} must not target a local or internal hostname")
+    if "." not in host:
+        raise ValueError(f"{field} host must be a fully qualified domain name or localhost")
+    return cleaned
+
+
+def resolve_provider_addresses(
+    hostname: str,
+    *,
+    allow_loopback: bool = True,
+    resolver: HostResolver | None = None,
+    timeout: float = DEFAULT_DNS_TIMEOUT,
+) -> list[IPAddress]:
+    """Resolve a provider hostname, allowing only explicit loopback or public targets.
+
+    Explicit loopback hostnames/IP literals are permitted when
+    ``allow_loopback`` is true so local Ollama/vLLM endpoints work. Any other
+    hostname whose DNS answers include loopback/private/link-local/reserved
+    addresses is rejected before a TCP connection is attempted.
+    """
+
+    candidate = hostname.strip().rstrip(".").lower()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if not candidate:
+        raise ValueError("hostname must not be empty")
+    if "%" in candidate:
+        raise ValueError("blocked percent-encoded hostname")
+    if any(ord(ch) > 127 for ch in candidate):
+        try:
+            candidate = candidate.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError as exc:
+            raise ValueError("invalid internationalized hostname") from exc
+
+    literal, noncanonical = _parse_host_ip(candidate)
+    if literal is not None:
+        if noncanonical:
+            raise ValueError("non-canonical numeric IP literals are not allowed")
+        address = _unmap_ip(literal)
+        if address.is_loopback:
+            if not allow_loopback:
+                raise ValueError(f"loopback address is not allowed: {address}")
+            return [address]
+        if not is_public_ip(address):
+            raise ValueError(f"refusing non-public address: {address}")
+        return [address]
+
+    if candidate in _PROVIDER_LOOPBACK_HOSTNAMES or candidate.endswith(".localhost"):
+        if not allow_loopback:
+            raise ValueError(f"loopback hostname is not allowed: {candidate}")
+        return [
+            ipaddress.IPv4Address("127.0.0.1"),
+            ipaddress.IPv6Address("::1"),
+        ]
+    if candidate in {"local", "internal"} or candidate.endswith(_PROVIDER_BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"blocked local/internal hostname: {candidate}")
+    if "." not in candidate:
+        raise ValueError(f"host {candidate} must be a fully qualified domain name")
+
+    resolve = resolver or (lambda host: _default_host_resolver(host, timeout=timeout))
+    raw_addresses = resolve(candidate)
+    if not raw_addresses:
+        raise ValueError(f"DNS resolution returned no addresses for {candidate}")
+    addresses: list[IPAddress] = []
+    for raw in raw_addresses:
+        text = str(raw).strip()
+        if "%" in text:
+            text = text.split("%", 1)[0]
+        try:
+            parsed_address = ipaddress.ip_address(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"resolver returned invalid IP address for {candidate}: {raw!r}"
+            ) from exc
+        address = _unmap_ip(parsed_address)
+        if not is_public_ip(address):
+            raise ValueError(f"host {candidate} resolves to non-public address {address}; refusing")
+        if address not in addresses:
+            addresses.append(address)
+    return addresses[:MAX_RESOLVED_ADDRESSES]
+
+
+def provider_connection_validator(
+    *,
+    allow_loopback: bool = True,
+    resolver: HostResolver | None = None,
+    timeout: float = DEFAULT_DNS_TIMEOUT,
+) -> Callable[[str, int], list[IPAddress]]:
+    """Build a connect-time validator for provider/embedding pinned transports."""
+
+    def validate(host: str, port: int) -> list[IPAddress]:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("port must be between 1 and 65535")
+        return resolve_provider_addresses(
+            host,
+            allow_loopback=allow_loopback,
+            resolver=resolver,
+            timeout=timeout,
+        )
+
+    return validate
 
 
 def _parse_legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
