@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import json
 import math
@@ -48,7 +49,7 @@ from ..domain.research_map import (
     SameAsStatus,
     safe_http_url,
 )
-from ..dossier import build_dossier
+from ..dossier import MAX_DOSSIER_CONTENT_BYTES, build_dossier
 from ..identity import IdentityMatcher, get_identity_matcher_from_env
 from ..identity_images import dhash_from_bytes
 from ..knowledge import (
@@ -125,6 +126,10 @@ _DOMAIN_RE = re.compile(
     re.IGNORECASE,
 )
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EVIDENCE_PREVIEW_MAX_BYTES = 4096
+_EVIDENCE_PREVIEW_MAX_CHARS = 4000
+_EVIDENCE_RAW_TEXT_LIMIT = 100_000
+_EVIDENCE_RAW_TEXT_MAX_BYTES = _EVIDENCE_RAW_TEXT_LIMIT * 4 + 1
 
 
 def infer_playbook_name(selector: str, question: str = "") -> str:
@@ -832,20 +837,112 @@ class ScoutService:
     def get_map(self, case_id: str, *, branch_id: str | None = None) -> ResearchMap:
         return self.manager.get_store(case_id).get_map(case_id, branch_id=branch_id)
 
+    @staticmethod
+    def _render_revision(store: Any) -> tuple[Any, ...]:
+        """Return a cheap cache revision including DB/WAL file mutations."""
+
+        revision: list[Any] = [store.latest_seq()]
+        for suffix in ("", "-wal"):
+            path = Path(f"{store.db_path}{suffix}")
+            try:
+                stat = path.stat()
+            except OSError:
+                revision.append(None)
+            else:
+                revision.append((stat.st_mtime_ns, stat.st_size))
+        return tuple(revision)
+
+    @staticmethod
+    def _cache_get(
+        store: Any,
+        attr: str,
+        key: tuple[Any, ...],
+    ) -> dict[str, Any] | None:
+        cache = getattr(store, attr, None)
+        if not isinstance(cache, dict):
+            return None
+        value = cache.get(key)
+        if not isinstance(value, dict):
+            return None
+        return copy.deepcopy(value)
+
+    @staticmethod
+    def _cache_put(
+        store: Any,
+        attr: str,
+        key: tuple[Any, ...],
+        value: dict[str, Any],
+    ) -> None:
+        cache = getattr(store, attr, None)
+        if not isinstance(cache, dict):
+            cache = {}
+            setattr(store, attr, cache)
+        if len(cache) >= 8:
+            cache.clear()
+        cache[key] = copy.deepcopy(value)
+
     def build_dossier(self, case_id: str, *, branch_id: str | None = None) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
+        cache_key = (case_id, branch_id, self._render_revision(store))
+        cached = self._cache_get(store, "_scout_dossier_cache", cache_key)
+        if cached is not None:
+            return cached
         case = store.get_case()
         research_map = store.get_map(case_id, branch_id=branch_id)
         evidence = store.list_evidence()
         events = store.list_events()
-        content: dict[str, bytes] = {}
-        for record in evidence:
-            if store.blobs.exists(record.blob_ref):
-                try:
-                    content[record.id] = store.blobs.get(record.blob_ref)
-                except (OSError, ValueError):
-                    continue
-        return build_dossier(case, research_map, evidence, events, content)
+
+        def _load_content(record: Any) -> bytes | None:
+            try:
+                return store.blobs.read_prefix(record.blob_ref, MAX_DOSSIER_CONTENT_BYTES + 1)
+            except (FileNotFoundError, OSError, ValueError):
+                return None
+
+        dossier = build_dossier(
+            case,
+            research_map,
+            evidence,
+            events,
+            content_loader=_load_content,
+        )
+        self._cache_put(store, "_scout_dossier_cache", cache_key, dossier)
+        return dossier
+
+    @staticmethod
+    def _bytes_look_binary(raw: bytes) -> bool:
+        if not raw:
+            return False
+        if b"\x00" in raw:
+            return True
+        sample = raw[:1024]
+        control = sum(1 for byte in sample if byte < 32 and byte not in (9, 10, 13))
+        return control / len(sample) > 0.30
+
+    @staticmethod
+    def _evidence_preview(store: Any, record: Any) -> tuple[bool, str]:
+        try:
+            raw = store.blobs.read_prefix(record.blob_ref, _EVIDENCE_PREVIEW_MAX_BYTES + 1)
+        except (FileNotFoundError, OSError, ValueError):
+            return False, ""
+        truncated = len(raw) > _EVIDENCE_PREVIEW_MAX_BYTES
+        if truncated:
+            raw = raw[:_EVIDENCE_PREVIEW_MAX_BYTES]
+        content_type = str(getattr(record, "content_type", "")).lower()
+        binary_type = content_type.startswith(("image/", "audio/", "video/")) or content_type in {
+            "application/octet-stream",
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+        }
+        if binary_type or ScoutService._bytes_look_binary(raw):
+            return True, "[binary content omitted]"
+        text = raw.decode("utf-8", errors="replace")
+        if truncated and text.endswith("\ufffd"):
+            text = text[:-1]
+        if truncated or len(text) > _EVIDENCE_PREVIEW_MAX_CHARS:
+            text = text[:_EVIDENCE_PREVIEW_MAX_CHARS]
+            return True, f"{text}\n... [truncated]"
+        return True, text
 
     @staticmethod
     def _evidence_detail_payload(
@@ -853,11 +950,7 @@ class ScoutService:
         record: Any,
     ) -> dict[str, Any]:
         data = record.model_dump(mode="json")
-        exists = store.blobs.exists(record.blob_ref)
-        preview = ""
-        if exists:
-            content = store.blobs.get(record.blob_ref)
-            preview = content.decode("utf-8", errors="replace")
+        exists, preview = ScoutService._evidence_preview(store, record)
         return {**data, "blob_exists": exists, "preview": preview}
 
     def list_evidence_details(self, case_id: str) -> list[dict[str, Any]]:
@@ -902,14 +995,17 @@ class ScoutService:
         record = store.get_evidence(evidence_id)
         if record is None:
             raise KeyError(f"evidence not found: {evidence_id}")
-        exists = store.blobs.exists(record.blob_ref)
+        exists = True
         raw_text = ""
         truncated = False
-        if exists:
-            raw_bytes = store.blobs.get(record.blob_ref)
+        try:
+            raw_bytes = store.blobs.read_prefix(record.blob_ref, _EVIDENCE_RAW_TEXT_MAX_BYTES)
+        except (FileNotFoundError, OSError, ValueError):
+            exists = False
+        else:
             decoded = raw_bytes.decode("utf-8", errors="replace")
-            truncated = len(decoded) > 100_000
-            raw_text = decoded[:100_000]
+            truncated = len(decoded) > _EVIDENCE_RAW_TEXT_LIMIT
+            raw_text = decoded[:_EVIDENCE_RAW_TEXT_LIMIT]
         return {
             **record.model_dump(mode="json"),
             "blob_exists": exists,
@@ -2895,6 +2991,12 @@ class ScoutService:
         branch_id: str | None = None,
     ) -> dict[str, Any]:
         store = self.manager.get_store(case_id)
+        cache_key: tuple[Any, ...] | None = None
+        if not record_event:
+            cache_key = (case_id, branch_id, self._render_revision(store))
+            cached = self._cache_get(store, "_scout_report_cache", cache_key)
+            if cached is not None:
+                return cached
         builder = ReportBuilder(store, branch_id=branch_id)
         report = builder.build()
         if record_event:
@@ -2907,6 +3009,8 @@ class ScoutService:
                     "stop_reason": "manual",
                 },
             )
+        elif cache_key is not None:
+            self._cache_put(store, "_scout_report_cache", cache_key, report)
         return report
 
     # ---------------------------------------------------------- export/import
