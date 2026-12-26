@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -365,6 +367,87 @@ def test_compaction_summary_event_emitted_when_observations_exceed_window(
         assert "compacted" in str(payload["summary"])
         assert payload["source_run_id"] == run.id
         assert payload["retained_observation_count"] == 12
+
+
+def test_long_run_checkpoint_observations_and_json_stay_bounded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actions: list[dict[str, Any]] = [
+        {
+            "action": "call_tool",
+            "tool_id": "fixture.search_username",
+            "arguments": {"username": "demo"},
+        }
+        for _ in range(80)
+    ]
+    actions.append({"action": "finish", "summary": "Done."})
+    provider = ScriptedProvider(actions)
+    with make_service(tmp_path, provider=provider) as service:
+        case_id = create_demo_case(service)
+        store = service.manager.get_store(case_id)
+        checkpoint_sizes: list[int] = []
+        row_sizes: list[int] = []
+        save_times: list[float] = []
+        original_update = store.update_run
+
+        def instrumented_update(run_id: str, updater: Any) -> tuple[Any, bool]:
+            started = time.perf_counter()
+            result = original_update(run_id, updater)
+            save_times.append(time.perf_counter() - started)
+            updated_run = result[0]
+            if updated_run is not None:
+                checkpoint_sizes.append(len(json.dumps(updated_run.checkpoint).encode("utf-8")))
+                row = (
+                    store._connection()
+                    .execute(
+                        "SELECT length(data_json) FROM runs WHERE id = ?",
+                        (run_id,),
+                    )
+                    .fetchone()
+                )
+                if row is not None:
+                    row_sizes.append(int(row[0]))
+            return result
+
+        monkeypatch.setattr(store, "update_run", instrumented_update)
+        run = service.start_run(
+            case_id,
+            mode=AutonomyMode.RESTRICTED,
+            max_steps=90,
+            budget=RunBudget(
+                max_tool_calls=200,
+                max_tokens=1_000_000,
+                max_cost_usd=10.0,
+                max_seconds=300.0,
+            ),
+            background=False,
+        )
+        assert run.status is RunStatus.COMPLETED
+        stored = store.get_run(run.id)
+        assert stored is not None
+        observations = stored.checkpoint.get("observations")
+        assert isinstance(observations, list)
+        assert len(observations) == 12
+        assert stored.checkpoint.get("observation_count") == 80
+        assert stored.checkpoint.get("compacted_observation_count") == 68
+        assert "compacted_summary" in stored.checkpoint
+        assert checkpoint_sizes and row_sizes
+        assert max(checkpoint_sizes[-20:]) <= max(checkpoint_sizes[:40]) + 512
+        assert max(row_sizes[-20:]) <= max(row_sizes[:40]) + 4096
+        assert row_sizes[-1] <= max(row_sizes[:40]) * 1.5 + 1024
+        quarter = max(1, len(save_times) // 4)
+        early = sum(save_times[:quarter]) / quarter
+        late = sum(save_times[-quarter:]) / quarter
+        assert late <= early * 4 + 0.01
+        compacted = [
+            event
+            for event in store.list_events(run_id=run.id)
+            if event.type.value == "context_compacted"
+        ]
+        assert len(compacted) == 68
+        assert compacted[-1].payload["omitted_observations_from_prompt"] == 68
+        assert compacted[-1].payload["retained_observation_count"] == 12
 
 
 def test_branch_fork_isolates_map_and_merge_copies_new_nodes(tmp_path: Path) -> None:

@@ -66,7 +66,9 @@ MAX_NODE_TEXT = 512
 MAX_ERROR_EVIDENCE_BYTES = 16_000
 MAX_FINGERPRINT_BLOB_BYTES = 2_000_000
 FINGERPRINT_INDEX_LIMIT = 1024
+FINGERPRINT_SCAN_RECENT_LIMIT = 64
 EXISTING_EVIDENCE_LIMIT = 20
+CHECKPOINT_OBSERVATION_WINDOW = PROMPT_OBSERVATION_WINDOW
 _VOLATILE_EVIDENCE_KEYS = frozenset(
     {
         "fetched_at",
@@ -928,12 +930,28 @@ class RunEngine:
         arguments: dict[str, Any],
         fingerprint: str,
         evidence_id: str,
+        *,
+        record: EvidenceRecord | None = None,
     ) -> None:
         key = (source_url, self._inputs_key(arguments), fingerprint)
         self._fingerprint_index[key] = evidence_id
         self._fingerprint_index.move_to_end(key)
         while len(self._fingerprint_index) > FINGERPRINT_INDEX_LIMIT:
             self._fingerprint_index.popitem(last=False)
+        if record is not None:
+            signature = self._blob_file_signature(record.blob_ref)
+            self.store.cache_evidence_fingerprint(
+                record,
+                fingerprint,
+                file_signature=signature,
+            )
+
+    def _blob_file_signature(self, blob_ref: str) -> tuple[int, int, int] | None:
+        try:
+            stat = self.store.blobs.path(blob_ref).stat()
+        except (OSError, ValueError):
+            return None
+        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
     def _evidence_expired(self, record: EvidenceRecord) -> bool:
         return record.expires_at is not None and record.expires_at <= utc_now()
@@ -943,7 +961,7 @@ class RunEngine:
             return
         self._fingerprint_scanned = True
         try:
-            records = self.store.list_evidence()
+            records = self.store.list_recent_evidence(FINGERPRINT_SCAN_RECENT_LIMIT)
         except Exception:  # pragma: no cover - defensive store boundary
             return
         for record in reversed(records):
@@ -951,15 +969,34 @@ class RunEngine:
                 break
             if self._evidence_expired(record):
                 continue
-            if not record.blob_ref or not self.store.blobs.exists(record.blob_ref):
+            if not record.blob_ref:
+                continue
+            if record.size_bytes > MAX_FINGERPRINT_BLOB_BYTES:
                 continue
             try:
-                raw = self.store.blobs.get(record.blob_ref)
+                stat = self.store.blobs.path(record.blob_ref).stat()
             except (OSError, ValueError):
                 continue
-            if len(raw) > MAX_FINGERPRINT_BLOB_BYTES:
+            if stat.st_size > MAX_FINGERPRINT_BLOB_BYTES:
                 continue
-            fingerprint = evidence_content_fingerprint(raw.decode("utf-8", errors="replace"))
+            signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            fingerprint = self.store.get_cached_evidence_fingerprint(
+                record,
+                file_signature=signature,
+            )
+            if fingerprint is None:
+                try:
+                    raw = self.store.blobs.get(record.blob_ref)
+                except (OSError, ValueError):
+                    continue
+                if len(raw) > MAX_FINGERPRINT_BLOB_BYTES:
+                    continue
+                fingerprint = evidence_content_fingerprint(raw.decode("utf-8", errors="replace"))
+                self.store.cache_evidence_fingerprint(
+                    record,
+                    fingerprint,
+                    file_signature=signature,
+                )
             key = (
                 record.source_url,
                 self._inputs_key(record.tool_inputs),
@@ -1178,7 +1215,13 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
+            self._remember_fingerprint(
+                source_url,
+                redacted_arguments,
+                fingerprint,
+                evidence_id,
+                record=record,
+            )
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -1283,7 +1326,13 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
+            self._remember_fingerprint(
+                source_url,
+                redacted_arguments,
+                fingerprint,
+                evidence_id,
+                record=record,
+            )
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -1496,13 +1545,12 @@ class RunEngine:
         texts: list[str] = []
         for evidence_id in evidence_ids:
             record = self.store.get_evidence(evidence_id)
-            if record is None or not self.store.blobs.exists(record.blob_ref):
+            if record is None:
                 continue
-            try:
-                raw = self.store.blobs.get(record.blob_ref)
-            except (OSError, ValueError):
+            text = self.store.read_verified_evidence_text(record.blob_ref)
+            if text is None:
                 continue
-            texts.append(raw.decode("utf-8", errors="replace"))
+            texts.append(text)
         if not texts:
             return ClaimVerification(
                 supported=False,
@@ -2448,33 +2496,79 @@ class RunEngine:
         self._raise_if_stopped(run)
         return self._finish(run, checkpoint, summary=summary, stop_reason="max_steps")
 
+    def _trim_checkpoint_observations(self, checkpoint: dict[str, Any]) -> None:
+        raw_observations = checkpoint.get("observations")
+        if not isinstance(raw_observations, list):
+            raw_count = checkpoint.get("observation_count")
+            if not isinstance(raw_count, int) or isinstance(raw_count, bool):
+                checkpoint["observation_count"] = 0
+            return
+        observations = raw_observations
+        previous_total = checkpoint.get("observation_count")
+        if isinstance(previous_total, bool) or not isinstance(previous_total, int):
+            total_before = len(observations)
+            retained_before = len(observations)
+        else:
+            total_before = max(0, previous_total)
+            retained_before = min(total_before, CHECKPOINT_OBSERVATION_WINDOW)
+        added = max(0, len(observations) - retained_before)
+        total_after = total_before + added
+        overflow = len(observations) - CHECKPOINT_OBSERVATION_WINDOW
+        if overflow > 0:
+            omitted = list(observations[:overflow])
+            del observations[:overflow]
+            tool_counts = self._count_map(checkpoint.get("compacted_tool_counts"))
+            status_counts = self._count_map(checkpoint.get("compacted_status_counts"))
+            for item in omitted:
+                if not isinstance(item, dict):
+                    continue
+                tool_name = str(item.get("tool_name") or "unknown")
+                status = str(item.get("status") or "unknown")
+                tool_counts[tool_name] = tool_counts.get(tool_name, 0) + 1
+                status_counts[status] = status_counts.get(status, 0) + 1
+            checkpoint["compacted_tool_counts"] = cast(JsonValue, tool_counts)
+            checkpoint["compacted_status_counts"] = cast(JsonValue, status_counts)
+        checkpoint["observation_count"] = total_after
+        omitted_total = max(0, total_after - CHECKPOINT_OBSERVATION_WINDOW)
+        if omitted_total > 0:
+            tool_counts = self._count_map(checkpoint.get("compacted_tool_counts"))
+            status_counts = self._count_map(checkpoint.get("compacted_status_counts"))
+            checkpoint["compacted_summary"] = (
+                f"{omitted_total} older observation(s) compacted from planner prompt; "
+                f"tools={tool_counts}; statuses={status_counts}"
+            )
+
+    def _count_map(self, value: Any) -> dict[str, int]:
+        if not isinstance(value, dict):
+            return {}
+        counts: dict[str, int] = {}
+        for key, raw in value.items():
+            counts[str(key)] = self._int(raw)
+        return counts
+
     def _maybe_compact(
         self,
         run: RunRecord,
         checkpoint: dict[str, Any],
         observations: list[Any],
     ) -> None:
-        if len(observations) <= PROMPT_OBSERVATION_WINDOW:
+        _ = observations
+        total = self._int(checkpoint.get("observation_count"))
+        if total <= PROMPT_OBSERVATION_WINDOW:
             return
-        omitted_count = len(observations) - PROMPT_OBSERVATION_WINDOW
+        omitted_count = total - CHECKPOINT_OBSERVATION_WINDOW
         if checkpoint.get("compacted_observation_count") == omitted_count:
             return
-        omitted = observations[:-PROMPT_OBSERVATION_WINDOW]
-        tool_counts: dict[str, int] = {}
-        status_counts: dict[str, int] = {}
-        for item in omitted:
-            if not isinstance(item, dict):
-                continue
-            tool_name = str(item.get("tool_name") or "unknown")
-            status = str(item.get("status") or "unknown")
-            tool_counts[tool_name] = tool_counts.get(tool_name, 0) + 1
-            status_counts[status] = status_counts.get(status, 0) + 1
-        summary = (
-            f"{omitted_count} older observation(s) compacted from planner prompt; "
-            f"tools={tool_counts}; statuses={status_counts}"
-        )
+        tool_counts = self._count_map(checkpoint.get("compacted_tool_counts"))
+        status_counts = self._count_map(checkpoint.get("compacted_status_counts"))
+        summary = str(checkpoint.get("compacted_summary") or "")
+        if not summary:
+            summary = (
+                f"{omitted_count} older observation(s) compacted from planner prompt; "
+                f"tools={tool_counts}; statuses={status_counts}"
+            )
+            checkpoint["compacted_summary"] = summary
         checkpoint["compacted_observation_count"] = omitted_count
-        checkpoint["compacted_summary"] = summary
         self.store.append_event(
             EventType.CONTEXT_COMPACTED,
             Actor.SYSTEM,
@@ -2684,6 +2778,7 @@ class RunEngine:
         *,
         new_status: RunStatus | None = None,
     ) -> None:
+        self._trim_checkpoint_observations(checkpoint)
         self._raise_if_stopped(run)
         requested_status = new_status
 
