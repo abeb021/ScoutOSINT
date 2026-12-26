@@ -1,27 +1,49 @@
 import { TOKEN, api, esc, state, toast } from "./core.js";
 import { captureModalFocusToken, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
 
+function modalRequestToken() {
+  return Number(state._modalRequestSeq) || 0;
+}
+
+function isCurrentModalRequest(token, mode) {
+  if (state.modalMode !== mode) return false;
+  if (modalRequestToken() !== token) return false;
+  const overlay = document.getElementById("modal-overlay");
+  if (overlay && overlay.classList.contains("hidden")) return false;
+  return true;
+}
+
 async function openConfigModal() {
+  state.modalMode = "config";
   const config = state.config;
   if (!config) {
     openModal("Local configuration", `<div class="muted">Loading config failed.</div>`);
     return;
   }
+  const caseId = state.activeCaseId;
   openModal("System & diagnostics", `<div class="muted">Loading diagnostics…</div>`);
+  const token = modalRequestToken();
+  const isCurrent = () => isCurrentModalRequest(token, "config");
   let diagnostics = null;
+  let diagnosticsError = "";
   let caseDiagnostics = null;
+  let caseDiagnosticsError = "";
   try {
     diagnostics = await api("/api/diagnostics");
-  } catch (_) {
-    diagnostics = null;
+  } catch (error) {
+    if (!isCurrent()) return;
+    diagnosticsError = (error && error.message) ? String(error.message) : "Could not load diagnostics";
   }
-  if (state.activeCaseId) {
+  if (!isCurrent()) return;
+  if (caseId) {
     try {
-      caseDiagnostics = await api(`/api/cases/${state.activeCaseId}/diagnostics`);
-    } catch (_) {
-      caseDiagnostics = null;
+      caseDiagnostics = await api(`/api/cases/${caseId}/diagnostics`);
+    } catch (error) {
+      if (!isCurrent()) return;
+      caseDiagnosticsError = (error && error.message) ? String(error.message) : "Could not load case diagnostics";
     }
   }
+  if (!isCurrent()) return;
   const recentLogs = diagnostics && diagnostics.recent_logs
     ? diagnostics.recent_logs.slice(-8).map((entry) => `
         <div class="timeline-item">
@@ -43,6 +65,18 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
         <div class="stat"><div class="stat-value">${esc(caseDiagnostics.evidence.count)}</div><div class="stat-label">evidence items</div></div>
       </div>`
     : "";
+  const diagnosticsErrorBlock = diagnosticsError
+    ? `<div class="empty-note" role="alert">
+        Could not load local diagnostics: ${esc(diagnosticsError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="config-diagnostics-retry-btn">Retry</button>
+      </div>`
+    : "";
+  const caseDiagnosticsErrorBlock = caseDiagnosticsError
+    ? `<div class="empty-note" role="alert">
+        Could not load case diagnostics${caseId ? ` for ${esc(caseId)}` : ""}: ${esc(caseDiagnosticsError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="case-diagnostics-retry-btn">Retry</button>
+      </div>`
+    : "";
   const settingsBlock = diagnostics
     ? `<h3 class="mt">Local diagnostics & policy settings</h3>
       <div class="kv-table-wrapper">
@@ -56,8 +90,9 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
           <tr><td>Cases on disk</td><td>${esc(diagnostics.cases)}</td></tr>
         </table>
       </div>
-      ${caseBlock}`
-    : "";
+      ${caseBlock}
+      ${caseDiagnosticsErrorBlock}`
+    : `${diagnosticsErrorBlock}${caseBlock}${caseDiagnosticsErrorBlock}`;
   const providerRow = isFallbackProvider(config.provider)
     ? "local fallback"
     : `${esc(config.provider.name)} (${esc(config.provider.model)}, ${esc(config.provider.mode)})`;
@@ -103,10 +138,16 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
   `;
   const resultBox = document.getElementById("system-result");
   const showResult = (value) => {
-    if (!resultBox) return;
+    if (!resultBox || !isCurrent()) return;
     resultBox.classList.remove("hidden");
     resultBox.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   };
+  document.getElementById("config-diagnostics-retry-btn")?.addEventListener("click", () => {
+    if (state.modalMode === "config") openConfigModal();
+  });
+  document.getElementById("case-diagnostics-retry-btn")?.addEventListener("click", () => {
+    if (state.modalMode === "config") openConfigModal();
+  });
   const backupBtn = document.getElementById("backup-download-btn");
   if (backupBtn) {
     backupBtn.addEventListener("click", async () => {
@@ -114,6 +155,7 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
         const response = await fetch("/api/backup", { headers: { "X-Scout-Token": TOKEN } });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
+        if (!isCurrent()) return;
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement("a");
         anchor.href = url;
@@ -124,6 +166,7 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
         URL.revokeObjectURL(url);
         toast("Backup archive downloaded");
       } catch (error) {
+        if (!isCurrent()) return;
         toast(error.message, true);
       }
     });
@@ -133,9 +176,11 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
     verifyBtn.addEventListener("click", async () => {
       try {
         const result = await api("/api/verify");
+        if (!isCurrent()) return;
         showResult(result);
         toast(result.ok ? "Integrity verified" : "Verification failed", !result.ok);
       } catch (error) {
+        if (!isCurrent()) return;
         toast(error.message, true);
       }
     });
@@ -155,14 +200,19 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
           method: "POST",
           body: { dry_run: dryRun },
         });
+        if (!isCurrent()) return;
         showResult(result);
         toast(
           dryRun
             ? `Dry-run: ${result.candidate_count} expired item(s)`
             : `Pruned ${result.pruned} item(s)`
         );
-        if (!dryRun) await refreshCaseData(false);
+        if (!dryRun) {
+          await refreshCaseData(false);
+          if (!isCurrent()) return;
+        }
       } catch (error) {
+        if (!isCurrent()) return;
         toast(error.message, true);
       }
     });
@@ -176,12 +226,18 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
 }
 
 async function openMCPModal() {
+  state.modalMode = "mcp";
   openModal("MCP servers & tools", `<div class="muted">Loading MCP configuration…</div>`);
+  const token = modalRequestToken();
+  const isCurrent = () => isCurrentModalRequest(token, "mcp");
   try {
-    state.mcpConfig = await api("/api/mcp/config");
+    const config = await api("/api/mcp/config");
+    if (!isCurrent()) return;
+    state.mcpConfig = config;
     state.mcpEditingId = null;
-    renderMCPModal();
+    renderMCPModal(token);
   } catch (error) {
+    if (!isCurrent()) return;
     const box = document.getElementById("modal-content");
     if (box) {
       box.innerHTML = `
@@ -192,7 +248,9 @@ async function openMCPModal() {
           <button class="btn btn-primary btn-sm" type="button" id="mcp-retry-load-btn">Retry</button>
         </div>
       `;
-      document.getElementById("mcp-retry-load-btn")?.addEventListener("click", openMCPModal);
+      document.getElementById("mcp-retry-load-btn")?.addEventListener("click", () => {
+        if (state.modalMode === "mcp") openMCPModal();
+      });
       document.getElementById("mcp-retry-load-btn")?.focus({ preventScroll: true });
     }
     toast(error.message, true);
@@ -306,7 +364,14 @@ function mcpFormConfig() {
   };
 }
 
-function renderMCPModal() {
+function renderMCPModal(token = null) {
+  const modalToken = token === null ? modalRequestToken() : token;
+  const isMcpCurrent = () => {
+    if (state.modalMode === "mcp") return isCurrentModalRequest(modalToken, "mcp");
+    if (state.modalMode !== null) return false;
+    return modalRequestToken() === modalToken;
+  };
+  if (!isMcpCurrent()) return;
   const config = state.mcpConfig;
   if (!config) return;
   const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
@@ -418,11 +483,19 @@ function renderMCPModal() {
     resultBox.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   };
   const refreshMCPState = async (configResponse) => {
-    state.mcpConfig = configResponse || (await api("/api/mcp/config"));
+    let next = configResponse;
+    if (!next) {
+      next = await api("/api/mcp/config");
+      if (!isMcpCurrent()) return;
+    }
+    if (!isMcpCurrent()) return;
     await loadConfig();
+    if (!isMcpCurrent()) return;
     if (state.activeCaseId) await refreshCaseData(true);
+    if (!isMcpCurrent()) return;
+    state.mcpConfig = next;
     state.mcpEditingId = null;
-    renderMCPModal();
+    renderMCPModal(modalToken);
   };
   document.querySelectorAll("[data-mcp-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -431,7 +504,7 @@ function renderMCPModal() {
       if (server) {
         state.mcpEditingId = server.id;
         state.mcpConfig = { ...state.mcpConfig };
-        renderMCPModal();
+        renderMCPModal(modalToken);
         fillMCPForm(server);
       }
     });
@@ -443,9 +516,11 @@ function renderMCPModal() {
           method: "POST",
           body: { server_id: btn.dataset.mcpTestServer },
         });
+        if (!isMcpCurrent()) return;
         showResult(result);
         toast(result.ok ? `Server ok: ${result.tools.length} tool(s)` : `Server test failed: ${result.error}`, !result.ok);
       } catch (error) {
+        if (!isMcpCurrent()) return;
         toast(error.message, true);
       }
     });
@@ -458,9 +533,11 @@ function renderMCPModal() {
         const next = await api(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
           method: "DELETE",
         });
+        if (!isMcpCurrent()) return;
         toast(`Removed MCP server: ${serverId}`);
         await refreshMCPState(next);
       } catch (error) {
+        if (!isMcpCurrent()) return;
         toast(error.message, true);
       }
     });
@@ -501,15 +578,18 @@ function renderMCPModal() {
       if (!file) return;
       try {
         const raw = JSON.parse(await file.text());
+        if (!isMcpCurrent()) return;
         const items = Array.isArray(raw) ? raw : raw.servers || [];
         if (!Array.isArray(items) || !items.length) throw new Error("no server configs in file");
         let latest = null;
         for (const item of items) {
           latest = await api("/api/mcp/servers", { method: "POST", body: item });
+          if (!isMcpCurrent()) return;
         }
         toast(`Imported ${items.length} MCP server config(s)`);
         await refreshMCPState(latest);
       } catch (error) {
+        if (!isMcpCurrent()) return;
         setMcpFormError(error.message);
         toast(error.message, true);
       } finally {
@@ -535,13 +615,15 @@ function renderMCPModal() {
           method: "POST",
           body: { config },
         });
+        if (!isMcpCurrent()) return;
         showResult(result);
         toast(result.ok ? `Config ok: ${result.tools.length} tool(s)` : `Config test failed: ${result.error}`, !result.ok);
       } catch (error) {
+        if (!isMcpCurrent()) return;
         setMcpFormError(error.message);
         toast(error.message, true);
       } finally {
-        testFormBtn.disabled = false;
+        if (isMcpCurrent()) testFormBtn.disabled = false;
       }
     });
   }
@@ -565,13 +647,15 @@ function renderMCPModal() {
       saveBtn.disabled = true;
       try {
         const next = await api("/api/mcp/servers", { method: "POST", body: config });
+        if (!isMcpCurrent()) return;
         toast(`Saved MCP server: ${config.id}`);
         await refreshMCPState(next);
       } catch (error) {
+        if (!isMcpCurrent()) return;
         setMcpFormError(error.message);
         toast(error.message, true);
       } finally {
-        saveBtn.disabled = false;
+        if (isMcpCurrent()) saveBtn.disabled = false;
       }
     });
   }
@@ -580,7 +664,7 @@ function renderMCPModal() {
     resetBtn.addEventListener("click", () => {
       state.mcpEditingId = null;
       fillMCPForm(mcpFormDefaults());
-      renderMCPModal();
+      renderMCPModal(modalToken);
     });
   }
   fillMCPForm(initial);
@@ -592,4 +676,4 @@ function renderMCPModal() {
 
 // ------------------------------------------------------------------ BYO AI providers
 
-export { openConfigModal, openMCPModal, setMcpFormError, mcpFormDefaults, fillMCPForm, mcpFormConfig, renderMCPModal };
+export { modalRequestToken, isCurrentModalRequest, openConfigModal, openMCPModal, setMcpFormError, mcpFormDefaults, fillMCPForm, mcpFormConfig, renderMCPModal };

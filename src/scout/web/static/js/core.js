@@ -25,6 +25,12 @@ const state = {
   dossier: null,
   diagram: null,
   dossierLoading: false,
+  dossierError: "",
+  identityError: "",
+  diagramError: "",
+  benchmarkError: "",
+  teamError: "",
+  actorError: "",
   mcpConfig: null,
   mcpEditingId: null,
   providers: null,
@@ -105,6 +111,9 @@ const state = {
   _refreshAbort: null,
   _eventsSyncCaseId: null,
   _eventsAfterSeq: 0,
+  _dossierRequestSeq: 0,
+  _modalRequestSeq: 0,
+  _replayRequestSeq: 0,
 };
 
 const NODE_KINDS = [
@@ -244,6 +253,19 @@ function signatureHash(value) {
 }
 
 /**
+ * Convert raw status tokens such as awaiting_approval into display labels.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function humanizeStatusLabel(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const normalized = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normalized) return raw;
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+/**
  * Avoid rebuilding a renderer's DOM when its inputs have not changed.
  * Signatures are scoped by the active case id and stored as compact hashes.
  * @param {string} key
@@ -270,6 +292,8 @@ function resetRenderCache(key = "") {
   if (key) delete state._renderSignatures[key];
   else state._renderSignatures = {};
 }
+
+const SINGLE_FLIGHT_NO_MERGE = Symbol("single-flight-no-merge");
 
 /**
  * Run an async task with single-flight semantics and trailing coalescing.
@@ -305,8 +329,13 @@ function createSingleFlight(task, options = {}) {
     const waiter = { resolve, reject };
     if (queue.length) {
       const last = queue[queue.length - 1];
-      last.args = mergeArgs(last.args, args);
-      last.waiters.push(waiter);
+      const merged = mergeArgs(last.args, args);
+      if (merged === SINGLE_FLIGHT_NO_MERGE) {
+        queue.push({ args, waiters: [waiter] });
+      } else {
+        last.args = merged;
+        last.waiters.push(waiter);
+      }
     } else {
       queue.push({ args, waiters: [waiter] });
     }
@@ -857,4 +886,4 @@ function syncRoute(options = {}) {
 
 // ------------------------------------------------------------------ render core
 
-export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, isRenderUnchanged, resetRenderCache, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };
+export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, humanizeStatusLabel, isRenderUnchanged, resetRenderCache, SINGLE_FLIGHT_NO_MERGE, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };

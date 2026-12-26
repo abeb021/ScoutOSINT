@@ -1,7 +1,7 @@
 import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state } from "./core.js";
 import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
-import { switchTab } from "./shell.js";
+import { loadDossier, switchTab } from "./shell.js";
 
 function dossierValueText(value) {
   if (value === null || value === undefined) return "";
@@ -256,6 +256,7 @@ function renderDossier() {
   const dossier = state.dossier;
   const signature = renderSignature([
     state.dossierLoading,
+    state.dossierError,
     dossier,
     state.activeCase?.title,
     state.activeCase?.question,
@@ -263,8 +264,18 @@ function renderDossier() {
   ]);
   if (isRenderUnchanged("dossier", signature)) return;
   if (!dossier || typeof dossier !== "object") {
-    if (state.dossierLoading) {
+    if (state.dossierLoading && !state.dossierError) {
       container.innerHTML = `<div class="empty-note" role="status">Loading dossier…</div>`;
+      return;
+    }
+    if (state.dossierError) {
+      container.innerHTML = `
+        <div class="empty-note" role="alert">
+          Could not load dossier: ${esc(state.dossierError)}
+          <br><button type="button" class="btn btn-ghost btn-sm" id="dossier-retry-btn" data-dossier-retry>Retry</button>
+        </div>
+      `;
+      bindDossierEvents(container);
       return;
     }
     container.innerHTML = dossierEmptyMarkup();
@@ -652,8 +663,15 @@ function renderDossier() {
     </div>
   `;
 
+  const errorBanner = state.dossierError
+    ? `<div class="empty-note" role="alert">
+        Could not refresh dossier: ${esc(state.dossierError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="dossier-retry-btn" data-dossier-retry>Retry</button>
+      </div>`
+    : "";
   container.innerHTML = `
     <div class="dossier-stack">
+      ${errorBanner}
       ${hero}
       ${dossierSection("profiles", "Accounts and profiles", profiles.length, profilesBody, "No public profiles or web hits yet.")}
       ${dossierSection("findings", "Findings", findingsCount, findingsBody, "No findings yet.")}
@@ -715,6 +733,11 @@ function bindDossierEvents(container) {
   });
   container.querySelectorAll("[data-dossier-open-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.dossierOpenTab));
+  });
+  container.querySelectorAll("[data-dossier-retry]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof loadDossier === "function") loadDossier(false);
+    });
   });
 }
 

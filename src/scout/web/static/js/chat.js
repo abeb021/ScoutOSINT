@@ -1,9 +1,10 @@
 import { loadReport, resolveApproval } from "./actions.js";
-import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, state, syncRoute, toast } from "./core.js";
+import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, signatureHash, state, syncRoute, toast } from "./core.js";
 import { renderEvidenceDetail } from "./evidence.js";
 import { renderMarkdown } from "./markdown.js";
 import { composerModelOptions, providerLabelForRun, selectedComposerModel } from "./providers.js";
-import { cancelCaseRefresh, closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
+import { closeSidebarDrawer } from "./resize.js";
+import { cancelCaseRefresh, closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, updateArtifactVisibility } from "./shell.js";
 import { stopLiveUpdates } from "./stream.js";
 import { leaveWatchlistsView, updateWatchlistsNavState } from "./watchlists.js";
 
@@ -828,17 +829,34 @@ function renderChat(options = {}) {
   const runsKey = (state.runs || []).map((run) => [
     run.id,
     run.status,
+    run.mode || "",
+    run.playbook || "",
+    run.branch_id || "",
+    run.parent_run_id || "",
+    run.ended_at || "",
+    run.error || "",
     run.summary || "",
     run.provider_profile || "",
     run.provider_name || "",
     run.model_name || "",
+    typeof providerLabelForRun === "function" ? providerLabelForRun(run) : "",
   ]);
   const signature = JSON.stringify({
     caseId: state.activeCaseId,
     question: state.activeCase?.question || "",
-    events: events.map((event) => [event.seq, event.type, event.run_id]),
+    events: events.map((event) => [
+      event.seq,
+      event.type,
+      event.run_id,
+      event.payload ? signatureHash(JSON.stringify(event.payload)) : "",
+    ]),
     runs: runsKey,
-    approvals: pendingApprovals.map((item) => [item.id, item.tool_id]),
+    approvals: pendingApprovals.map((item) => [
+      item.id,
+      item.status || "",
+      item.tool_id || "",
+      item.tool_name || "",
+    ]),
     local: localMessages.map((item) => item.content),
     queued: queuedMessages.map((item) => [item.id, item.content]),
   });
@@ -943,6 +961,10 @@ function renderChat(options = {}) {
           <div class="chat-approval-head">
             <span class="chat-approval-title">Approve ${esc(toolName)}?</span>
           </div>
+          <div class="chat-approval-note">
+            <label class="sr-only" for="chat-approval-note-${esc(item.id)}">Decision note for ${esc(toolName)}</label>
+            <input id="chat-approval-note-${esc(item.id)}" type="text" placeholder="Optional decision note…" autocomplete="off">
+          </div>
           <div class="chat-approval-actions">
             <button class="btn btn-green btn-sm" type="button" data-chat-approve="${esc(item.id)}">Approve</button>
             <button class="btn btn-danger btn-sm" type="button" data-chat-deny="${esc(item.id)}">Deny</button>
@@ -1037,24 +1059,6 @@ function initChatJumpLatest() {
 }
 
 function bindChatEvents(thread) {
-  thread.querySelectorAll("[data-chat-suggestion]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const input = document.getElementById("chat-message-input");
-      if (!input) return;
-      input.value = btn.dataset.chatSuggestion || "";
-      autoResizeTextarea(input);
-      input.focus();
-    });
-  });
-  thread.querySelectorAll("[data-chat-open-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchTab(btn.dataset.chatOpenTab);
-      const artifacts = document.querySelector(".artifacts-pane");
-      if (artifacts && window.matchMedia("(max-width: 1100px)").matches) {
-        artifacts.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-      }
-    });
-  });
   thread.querySelectorAll("[data-chat-approve]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const note = document.getElementById(`chat-approval-note-${btn.dataset.chatApprove}`)?.value.trim() || "";
@@ -1172,11 +1176,19 @@ function resetToNewChat(options = {}) {
   state.report = null;
   state.dossier = null;
   state.diagram = null;
+  state.dossierLoading = false;
+  state.dossierError = "";
+  state.identityError = "";
+  state.diagramError = "";
   state.identityCandidates = [];
   state.selectedEvidenceId = null;
   state.selectedEvidenceDetail = null;
   state.selectedRunId = null;
   state.replay = null;
+  state._dossierRequestSeq = (Number(state._dossierRequestSeq) || 0) + 1;
+  state._replayRequestSeq = (Number(state._replayRequestSeq) || 0) + 1;
+  state._replayLoadingRunId = null;
+  state._replayObservedSignature = "";
   state.evidenceCompareIds = [];
   state.evidenceCompareData = {};
   state.evidenceCompareOpen = false;
@@ -1227,8 +1239,21 @@ function resetToNewChat(options = {}) {
   if (jumpBtn) jumpBtn.classList.add("hidden");
   updateComposerState();
   if (!options.skipRouteSync) syncRoute();
+  if (typeof closeSidebarDrawer === "function") closeSidebarDrawer(false);
   const newInput = document.getElementById("chat-new-input");
-  if (newInput && options.focusNew !== false) newInput.focus();
+  if (newInput && options.focusNew !== false) {
+    const focusNewInput = () => {
+      if (document.getElementById("chat-new-input") !== newInput) return;
+      const workspace = document.querySelector(".workspace");
+      if (workspace && workspace.hasAttribute("inert")) return;
+      if (typeof newInput.focus === "function") newInput.focus({ preventScroll: true });
+    };
+    if (typeof window !== "undefined" && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(focusNewInput);
+    } else {
+      focusNewInput();
+    }
+  }
 }
 
 async function sendNewChat() {

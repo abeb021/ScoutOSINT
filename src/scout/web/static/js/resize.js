@@ -214,6 +214,12 @@ function initWorkspaceResize() {
 
 let sidebarResetHandler = () => {};
 let workspaceResetHandler = () => {};
+let sidebarDrawerCloser = null;
+
+function closeSidebarDrawer(returnFocus = false) {
+  if (typeof sidebarDrawerCloser === "function") return sidebarDrawerCloser(returnFocus);
+  return false;
+}
 
 function initSidebarToggle() {
   const shell = document.querySelector(".app-shell");
@@ -242,6 +248,12 @@ function initSidebarToggle() {
     button.setAttribute("aria-expanded", "false");
     setDrawerBackgroundInert(false);
     if (returnFocus && wasOpen) button.focus({ preventScroll: true });
+  };
+  sidebarDrawerCloser = (returnFocus = false) => {
+    if (!isNarrow()) return false;
+    const wasOpen = shell.classList.contains("sidebar-open");
+    closeDrawer(Boolean(returnFocus && wasOpen));
+    return wasOpen;
   };
   const openDrawer = () => {
     shell.classList.add("sidebar-open");
@@ -389,4 +401,4 @@ function initResizableLayout() {
   initSidebarToggle();
 }
 
-export { LAYOUT_STORAGE, LAYOUT_DEFAULTS, LAYOUT_LIMITS, clampNumber, readLayoutNumber, writeLayoutNumber, initSidebarResize, initWorkspaceResize, sidebarResetHandler, workspaceResetHandler, initSidebarToggle, resetResizableLayout, initResizableLayout };
+export { LAYOUT_STORAGE, LAYOUT_DEFAULTS, LAYOUT_LIMITS, clampNumber, readLayoutNumber, writeLayoutNumber, initSidebarResize, initWorkspaceResize, sidebarResetHandler, workspaceResetHandler, closeSidebarDrawer, initSidebarToggle, resetResizableLayout, initResizableLayout };
