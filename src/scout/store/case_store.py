@@ -19,11 +19,11 @@ import sqlite3
 import threading
 import weakref
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -37,6 +37,7 @@ from ..domain.research_map import (
     ResearchMap,
     ResearchNode,
 )
+from ..runtime.redaction import Redactor, is_sensitive_argument_key
 from ..security.files import ensure_private_dir
 from .blob_store import BlobStore
 from .encryption import (
@@ -226,12 +227,136 @@ class _MapProjection:
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+_EXPORT_PROTECTED_KEYS = frozenset(
+    {
+        "id",
+        "case_id",
+        "run_id",
+        "branch_id",
+        "parent_run_id",
+        "source_run_id",
+        "watchlist_id",
+        "evidence_id",
+        "evidence_ids",
+        "node_id",
+        "tool_call_id",
+        "tool_call_ids",
+        "approval_id",
+        "edge_id",
+        "finding_id",
+        "finding_ids",
+        "gap_id",
+        "report_id",
+        "source_id",
+        "source_ids",
+        "target_id",
+        "target_ids",
+        "sha256",
+        "blob_ref",
+        "prev_hash",
+        "event_hash",
+        "seq",
+        "timestamp",
+        "retrieved_at",
+        "expires_at",
+        "created_at",
+        "updated_at",
+        "started_at",
+        "ended_at",
+        "resolved_at",
+        "parser_version",
+        "type",
+        "actor",
+        "kind",
+        "status",
+        "decision",
+        "mode",
+        "edge_kind",
+        "entity_type",
+        "confidence",
+        "created_by",
+        "resolved_by",
+    }
+)
 MAX_IMPORT_BUNDLE_BYTES = 64_000_000
 MAX_IMPORT_ENTRIES = 10_000
 MAX_IMPORT_UNCOMPRESSED_BYTES = 128_000_000
 MAX_IMPORT_MEMBER_BYTES = 64_000_000
 _IMPORT_BLOB_RE = re.compile(r"^blobs/sha256/([0-9a-f]{2})/([0-9a-f]{64})$")
 _BLOB_REF_RE = re.compile(r"^sha256/[0-9a-f]{64}$")
+
+
+def _redact_export_value(
+    redactor: Redactor,
+    value: Any,
+    matched: set[str],
+) -> Any:
+    """Recursively redact textual export metadata without truncating structure."""
+
+    if isinstance(value, dict):
+        cleaned: dict[str, JsonValue] = {}
+        for raw_key, nested in value.items():
+            key = str(raw_key)
+            if is_sensitive_argument_key(key) and nested not in (None, ""):
+                cleaned[key] = "[REDACTED:sensitive_argument]"
+                matched.add("sensitive_argument")
+                continue
+            if key in _EXPORT_PROTECTED_KEYS:
+                cleaned[key] = nested
+                continue
+            cleaned[key] = _redact_export_value(redactor, nested, matched)
+        return cleaned
+    if isinstance(value, list):
+        return [_redact_export_value(redactor, item, matched) for item in value]
+    if isinstance(value, str):
+        redacted, names = redactor.redact(value)
+        matched.update(names)
+        return redacted
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    redacted_text, names = redactor.redact(str(value))
+    matched.update(names)
+    return redacted_text
+
+
+def _redaction_notice(rule_names: list[str], matched_rules: list[str]) -> str:
+    configured = ", ".join(rule_names) if rule_names else "(none)"
+    matched = ", ".join(matched_rules) if matched_rules else "(none)"
+    return (
+        "REDACTION NOTICE\n"
+        "\n"
+        "This bundle was exported with metadata redaction enabled.\n"
+        "\n"
+        "Omitted:\n"
+        "- Raw evidence and attachment blobs under blobs/ were omitted entirely and\n"
+        "  cannot be recovered from this archive.\n"
+        "\n"
+        "Redacted:\n"
+        f"- Configured redaction rules applied: {configured}.\n"
+        f"- Rules that matched content in this bundle: {matched}.\n"
+        "- Textual metadata values in case.json, events.jsonl, evidence.json,\n"
+        "  attachments.json, runs.json, approvals.json, and map.json were rewritten\n"
+        "  in place, including claims, notes, source URLs, tool inputs, run\n"
+        "  checkpoints, and model-turn response excerpts.\n"
+        "- Values under sensitive argument keys (for example api_key, token, password,\n"
+        "  secret) were replaced with [REDACTED:sensitive_argument].\n"
+        "\n"
+        "Retained unchanged:\n"
+        "- Archive structure, case/run/evidence/approval IDs, enums, timestamps,\n"
+        "  sizes, SHA-256 hashes, blob_ref values, and event sequence/actor/type\n"
+        "  metadata.\n"
+        "- The event hash chain was recomputed over the redacted event payloads so this\n"
+        "  archive imports and verifies as a self-consistent redacted copy (hashes are\n"
+        "  unchanged where no event payload field matched a rule, but they do not\n"
+        "  authenticate the original unredacted case database).\n"
+        "- Evidence and attachment records still reference omitted blobs by design;\n"
+        "  import accepts this redacted metadata-only bundle.\n"
+        "\n"
+        "Limitations:\n"
+        "- Only matches for the configured rules and sensitive argument keys above were\n"
+        "  removed; unconfigured PII or secrets may remain. Treat this bundle as\n"
+        "  sensitive.\n"
+    )
 
 
 class CaseStore:
@@ -254,6 +379,9 @@ class CaseStore:
         self._closed = False
         self._db_files_secured = False
         self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
+        self._event_condition = threading.Condition()
+        self._event_version = 0
+        self._event_subscribers: set[Callable[[int], None]] = set()
         _LIVE_STORES.add(self)
         if migrate:
             try:
@@ -624,7 +752,50 @@ class CaseStore:
             self._secure_db_files_once()
             assert event is not None
             self._update_map_cache_for_event(event)
+            self._notify_event_appended()
             return event
+
+    def _notify_event_appended(self) -> None:
+        """Advance the in-process event version and wake local SSE waiters."""
+
+        with self._event_condition:
+            self._event_version += 1
+            version = self._event_version
+            subscribers = tuple(self._event_subscribers)
+            self._event_condition.notify_all()
+        for subscriber in subscribers:
+            try:
+                subscriber(version)
+            except Exception:
+                continue
+
+    def event_version(self) -> int:
+        """Return a monotonically increasing in-process event version."""
+
+        with self._event_condition:
+            return self._event_version
+
+    def wait_for_event_change(self, version: int, timeout: float) -> int:
+        """Wait until the event version changes or *timeout* expires (thread-safe)."""
+
+        if timeout <= 0:
+            return self.event_version()
+        with self._event_condition:
+            if self._event_version == version:
+                self._event_condition.wait(timeout)
+            return self._event_version
+
+    def subscribe_events(self, callback: Callable[[int], None]) -> Callable[[], None]:
+        """Register a thread-safe callback invoked after each appended event."""
+
+        with self._event_condition:
+            self._event_subscribers.add(callback)
+
+        def unsubscribe() -> None:
+            with self._event_condition:
+                self._event_subscribers.discard(callback)
+
+        return unsubscribe
 
     @classmethod
     def _insert_event(
@@ -739,6 +910,54 @@ class CaseStore:
                 (run_id, event_type.value),
             ).fetchone()
         return row is not None
+
+    def has_terminal_event_for_run(
+        self,
+        run_id: str,
+        event_types: Collection[EventType],
+    ) -> bool:
+        """Cheaply check whether a run's terminal event exists.
+
+        Uses the ``(run_id, type, seq)`` index for normal events and falls back to
+        the ``type`` index for legacy terminal events whose ``run_id`` column is
+        null but whose payload carries ``run_id``.
+        """
+
+        types = tuple(event_types)
+        if not types:
+            return False
+        type_values = tuple(event_type.value for event_type in types)
+        placeholders = ",".join("?" for _ in type_values)
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                f"SELECT 1 FROM events WHERE run_id = ? AND type IN ({placeholders}) LIMIT 1",
+                (run_id, *type_values),
+            ).fetchone()
+            if row is not None:
+                return True
+            try:
+                row = conn.execute(
+                    f"SELECT 1 FROM events WHERE run_id IS NULL AND type IN ({placeholders}) "
+                    "AND json_extract(payload_json, '$.run_id') = ? LIMIT 1",
+                    (*type_values, run_id),
+                ).fetchone()
+                if row is not None:
+                    return True
+            except Exception:
+                rows = conn.execute(
+                    f"SELECT payload_json FROM events WHERE run_id IS NULL "
+                    f"AND type IN ({placeholders}) ORDER BY seq DESC LIMIT 500",
+                    type_values,
+                ).fetchall()
+                for legacy_row in rows:
+                    try:
+                        payload = json.loads(legacy_row["payload_json"])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict) and payload.get("run_id") == run_id:
+                        return True
+        return False
 
     def verify_event_chain(self) -> bool:
         expected_prev: str | None = None
@@ -1142,51 +1361,101 @@ class CaseStore:
 
     # ------------------------------------------------------------------ export
 
-    def export_bundle(self, *, redact_evidence: bool = False) -> bytes:
+    def export_bundle(
+        self,
+        *,
+        redact_evidence: bool = False,
+        redactor: Redactor | None = None,
+    ) -> bytes:
         case = self.get_case()
+        events = self.list_events()
+        evidence = self.list_evidence()
+        attachments = self.list_attachments()
+        runs = self.list_runs()
+        approvals = self.list_approvals()
+        research_map = self.get_map(case.id)
+        case_json = case.model_dump_json(indent=2)
+        events_jsonl = "\n".join(event.model_dump_json() for event in events) + (
+            "\n" if events else ""
+        )
+        evidence_json = json.dumps([item.model_dump(mode="json") for item in evidence], indent=2)
+        attachments_json = json.dumps(
+            [item.model_dump(mode="json") for item in attachments], indent=2
+        )
+        runs_json = json.dumps([run.model_dump(mode="json") for run in runs], indent=2)
+        approvals_json = json.dumps(
+            [approval.model_dump(mode="json") for approval in approvals], indent=2
+        )
+        map_json = research_map.model_dump_json(indent=2)
+        notice = ""
+        if redact_evidence:
+            export_redactor = redactor or Redactor.from_env()
+            matched_rules: set[str] = set()
+            redacted_case = _redact_export_value(
+                export_redactor, case.model_dump(mode="json"), matched_rules
+            )
+            case_json = json.dumps(redacted_case, indent=2)
+            redacted_events: list[EventEnvelope] = []
+            previous_hash: str | None = None
+            for event in events:
+                redacted_payload = _redact_export_value(
+                    export_redactor, event.payload, matched_rules
+                )
+                if not isinstance(redacted_payload, dict):
+                    redacted_payload = {}
+                draft = event.model_copy(
+                    update={
+                        "payload": cast(dict[str, JsonValue], redacted_payload),
+                        "prev_hash": previous_hash,
+                    }
+                )
+                event_hash = self._event_hash(draft)
+                redacted_event = draft.model_copy(update={"event_hash": event_hash})
+                redacted_events.append(redacted_event)
+                previous_hash = event_hash
+            events_jsonl = "\n".join(event.model_dump_json() for event in redacted_events) + (
+                "\n" if redacted_events else ""
+            )
+            redacted_evidence = _redact_export_value(
+                export_redactor,
+                [item.model_dump(mode="json") for item in evidence],
+                matched_rules,
+            )
+            evidence_json = json.dumps(redacted_evidence, indent=2)
+            redacted_attachments = _redact_export_value(
+                export_redactor,
+                [item.model_dump(mode="json") for item in attachments],
+                matched_rules,
+            )
+            attachments_json = json.dumps(redacted_attachments, indent=2)
+            redacted_runs = _redact_export_value(
+                export_redactor,
+                [run.model_dump(mode="json") for run in runs],
+                matched_rules,
+            )
+            runs_json = json.dumps(redacted_runs, indent=2)
+            redacted_approvals = _redact_export_value(
+                export_redactor,
+                [approval.model_dump(mode="json") for approval in approvals],
+                matched_rules,
+            )
+            approvals_json = json.dumps(redacted_approvals, indent=2)
+            redacted_map = _redact_export_value(
+                export_redactor, research_map.model_dump(mode="json"), matched_rules
+            )
+            map_json = json.dumps(redacted_map, indent=2)
+            notice = _redaction_notice(list(export_redactor.rule_names), sorted(matched_rules))
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("case.json", case.model_dump_json(indent=2))
-            events = self.list_events()
-            archive.writestr(
-                "events.jsonl",
-                "\n".join(event.model_dump_json() for event in events) + ("\n" if events else ""),
-            )
-            evidence = self.list_evidence()
-            archive.writestr(
-                "evidence.json",
-                json.dumps([item.model_dump(mode="json") for item in evidence], indent=2),
-            )
-            attachments = self.list_attachments()
-            archive.writestr(
-                "attachments.json",
-                json.dumps([item.model_dump(mode="json") for item in attachments], indent=2),
-            )
-            archive.writestr(
-                "runs.json",
-                json.dumps(
-                    [run.model_dump(mode="json") for run in self.list_runs()],
-                    indent=2,
-                ),
-            )
-            archive.writestr(
-                "approvals.json",
-                json.dumps(
-                    [a.model_dump(mode="json") for a in self.list_approvals()],
-                    indent=2,
-                ),
-            )
-            archive.writestr(
-                "map.json",
-                self.get_map(case.id).model_dump_json(indent=2),
-            )
+            archive.writestr("case.json", case_json)
+            archive.writestr("events.jsonl", events_jsonl)
+            archive.writestr("evidence.json", evidence_json)
+            archive.writestr("attachments.json", attachments_json)
+            archive.writestr("runs.json", runs_json)
+            archive.writestr("approvals.json", approvals_json)
+            archive.writestr("map.json", map_json)
             if redact_evidence:
-                archive.writestr(
-                    "REDACTION_NOTICE.txt",
-                    "Raw evidence and attachment blobs were omitted from this bundle by "
-                    "export redaction policy. Evidence and attachment metadata, hashes, "
-                    "event log, and audit trail remain present.\n",
-                )
+                archive.writestr("REDACTION_NOTICE.txt", notice)
             else:
                 for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
                     if blob_path.is_symlink():
@@ -1236,6 +1505,25 @@ class StoreManager:
                 stores = [store] if store is not None else []
             for store in stores:
                 store.close()
+
+    def event_version(self, case_id: str) -> int:
+        """Return the in-process event version for a case store."""
+
+        return self.get_store(case_id).event_version()
+
+    def wait_for_case_event(self, case_id: str, version: int, timeout: float) -> int:
+        """Wait for a case store event version change (thread-safe)."""
+
+        return self.get_store(case_id).wait_for_event_change(version, timeout)
+
+    def subscribe_case_events(
+        self,
+        case_id: str,
+        callback: Callable[[int], None],
+    ) -> Callable[[], None]:
+        """Register an append_event callback for a case; returns unsubscribe."""
+
+        return self.get_store(case_id).subscribe_events(callback)
 
     def _validate_case_id(self, case_id: str) -> None:
         if not _SAFE_ID.match(case_id):
@@ -1380,8 +1668,16 @@ class StoreManager:
         self.last_list_errors = errors
         return cases
 
-    def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
-        return self.get_store(case_id).export_bundle(redact_evidence=redact_evidence)
+    def export_case(
+        self,
+        case_id: str,
+        *,
+        redact_evidence: bool = False,
+        redactor: Redactor | None = None,
+    ) -> bytes:
+        return self.get_store(case_id).export_bundle(
+            redact_evidence=redact_evidence, redactor=redactor
+        )
 
     @staticmethod
     def _read_import_member(archive: zipfile.ZipFile, name: str) -> bytes:

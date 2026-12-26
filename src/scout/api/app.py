@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import os
 import secrets
+import shutil
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +15,7 @@ from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
@@ -19,6 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from ..attachment_sandbox import sanitize_filename
@@ -36,6 +41,7 @@ from ..runtime.service import ScoutService
 from ..store.case_store import SCHEMA_VERSION
 from ..store.models import ApprovalStatus, RunStatus
 from ..streaming import (
+    DEFAULT_EVENT_BATCH_LIMIT,
     DEFAULT_STREAM_TIMEOUT,
     TERMINAL_EVENT_TYPES,
     sse_event_stream,
@@ -104,6 +110,10 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
         if total > limit:
             raise HTTPException(status_code=413, detail=f"request body exceeds {limit} byte limit")
         chunks.append(chunk)
+    if not chunks:
+        return b""
+    if len(chunks) == 1:
+        return chunks[0]
     return b"".join(chunks)
 
 
@@ -229,18 +239,23 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 pass
         return response
 
+    index_template: str | None = None
+    index_path = WEB_STATIC_DIR / "index.html"
+    try:
+        if index_path.exists():
+            index_template = index_path.read_text(encoding="utf-8")
+    except OSError:
+        index_template = None
+
     def render_index(request: Request) -> HTMLResponse:
-        index_path = WEB_STATIC_DIR / "index.html"
-        if not index_path.exists():
+        if index_template is None:
             return HTMLResponse(
                 "<h1>Scout AI</h1><p>Web UI assets are missing.</p>", status_code=404
             )
         token = current_service(request).token
         nonce = secrets.token_urlsafe(18)
-        content = (
-            index_path.read_text(encoding="utf-8")
-            .replace("__SCOUT_TOKEN__", html.escape(token, quote=True))
-            .replace("__SCOUT_NONCE__", nonce)
+        content = index_template.replace("__SCOUT_TOKEN__", html.escape(token, quote=True)).replace(
+            "__SCOUT_NONCE__", nonce
         )
         csp = (
             "default-src 'self'; "
@@ -763,25 +778,80 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         if run_id is not None:
             service_obj.get_run(case_id, run_id)
 
+        terminal_statuses = {
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.CANCELLED,
+        }
+        terminal_cache: dict[str, Any] = {
+            "version": -1,
+            "status": None,
+            "terminal_version": -1,
+            "has_terminal": False,
+        }
+
         def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
-            return list(store.list_events(after_seq=after, run_id=requested_run_id))
+            return store.list_events(
+                after_seq=after,
+                run_id=requested_run_id,
+                limit=DEFAULT_EVENT_BATCH_LIMIT,
+            )
 
         def terminal_check() -> bool:
             if run_id is None:
                 return False
-            run = store.get_run(run_id)
-            if run is None or run.status not in {
-                RunStatus.COMPLETED,
-                RunStatus.FAILED,
-                RunStatus.CANCELLED,
-            }:
+            version = store.event_version()
+            status = terminal_cache["status"]
+            if version != terminal_cache["version"] or status not in terminal_statuses:
+                run = store.get_run(run_id)
+                status = run.status if run is not None else None
+                if version != terminal_cache["version"]:
+                    terminal_cache["version"] = version
+                    terminal_cache["terminal_version"] = -1
+                    terminal_cache["has_terminal"] = False
+                terminal_cache["status"] = status
+            if status not in terminal_statuses:
                 return False
-            return any(
-                event.type in TERMINAL_EVENT_TYPES for event in store.list_events(run_id=run_id)
-            )
+            if terminal_cache["terminal_version"] == version:
+                return bool(terminal_cache["has_terminal"])
+            found = store.has_terminal_event_for_run(run_id, TERMINAL_EVENT_TYPES)
+            terminal_cache["terminal_version"] = version
+            terminal_cache["has_terminal"] = found
+            return found
 
         async def disconnected() -> bool:
-            return await request.is_disconnected()
+            if await request.is_disconnected():
+                return True
+            stopping = getattr(service_obj, "stopping", None)
+            if stopping is not None:
+                is_set = getattr(stopping, "is_set", None)
+                if callable(is_set) and is_set():
+                    return True
+                if stopping is True:
+                    return True
+            return False
+
+        loop = asyncio.get_running_loop()
+        event_signal = asyncio.Event()
+
+        def _on_event_appended(_version: int) -> None:
+            try:
+                loop.call_soon_threadsafe(event_signal.set)
+            except RuntimeError:
+                pass
+
+        unsubscribe = store.subscribe_events(_on_event_appended)
+
+        async def wait_for_change(version: int, wait_seconds: float) -> None:
+            if store.event_version() != version:
+                return
+            event_signal.clear()
+            if store.event_version() != version:
+                return
+            try:
+                await asyncio.wait_for(event_signal.wait(), wait_seconds)
+            except TimeoutError:
+                return
 
         generator = sse_event_stream(
             fetch_events,
@@ -789,10 +859,21 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             run_id=run_id,
             timeout_seconds=timeout_seconds,
             terminal_check=terminal_check,
+            event_version=store.event_version,
+            wait_for_change=wait_for_change,
+            batch_limit=DEFAULT_EVENT_BATCH_LIMIT,
             disconnected=disconnected,
         )
+
+        async def event_generator() -> AsyncIterator[str]:
+            try:
+                async for frame in generator:
+                    yield frame
+            finally:
+                unsubscribe()
+
         return StreamingResponse(
-            generator,
+            event_generator(),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -861,7 +942,9 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         source: str | None = None,
     ) -> dict[str, Any]:
         body = await _read_limited_body(request, _attachment_body_limit())
-        record = current_service(request).add_attachment(
+        service_obj = current_service(request)
+        record = await run_in_threadpool(
+            service_obj.add_attachment,
             case_id,
             filename,
             body,
@@ -928,11 +1011,20 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         request: Request,
         limit: int | None = None,
         cursor: str | None = None,
+        include_checkpoint: bool = True,
     ) -> Any:
         service_obj = current_service(request)
         if limit is None and cursor is None:
-            return [run.model_dump(mode="json") for run in service_obj.list_runs(case_id)]
-        return service_obj.list_runs_page(case_id, limit=limit, cursor=cursor)
+            return [
+                service_obj.serialize_run(run, include_checkpoint=include_checkpoint)
+                for run in service_obj.list_runs(case_id)
+            ]
+        return service_obj.list_runs_page(
+            case_id,
+            limit=limit,
+            cursor=cursor,
+            include_checkpoint=include_checkpoint,
+        )
 
     @app.post("/api/cases/{case_id}/runs", dependencies=[Depends(require_analyst)])
     def create_run(case_id: str, body: RunCreateRequest, request: Request) -> dict[str, Any]:
@@ -1176,50 +1268,59 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     # ------------------------------------------------------------------ report
 
     @app.get("/api/cases/{case_id}/report", dependencies=[Depends(require_token)])
-    def get_report(
+    async def get_report(
         case_id: str,
         request: Request,
         format: str = "json",
         branch_id: str | None = None,
     ) -> Response:
-        report = current_service(request).build_report(case_id, branch_id=branch_id)
-        if format == "markdown" or format == "md":
-            return PlainTextResponse(
-                ReportBuilder.to_markdown(report), media_type="text/markdown; charset=utf-8"
-            )
-        if format == "html":
-            return HTMLResponse(
-                ReportBuilder.to_html(report),
-                headers={
-                    "Content-Security-Policy": (
-                        "default-src 'none'; style-src 'unsafe-inline'; "
-                        "img-src 'none'; base-uri 'none'; form-action 'none'; "
-                        "frame-ancestors 'none'"
-                    ),
-                    "Cache-Control": "no-store",
-                },
-            )
-        if format == "pdf":
-            return Response(
-                content=ReportBuilder.to_pdf(report),
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": f'attachment; filename="{case_id}-scout-report.pdf"'
-                },
-            )
-        if format != "json":
-            raise ValueError(f"unknown report format: {format}")
-        return JSONResponse(content=report)
+        service_obj = current_service(request)
+
+        def _build_report_response() -> Response:
+            report = service_obj.build_report(case_id, branch_id=branch_id)
+            if format == "markdown" or format == "md":
+                return PlainTextResponse(
+                    ReportBuilder.to_markdown(report), media_type="text/markdown; charset=utf-8"
+                )
+            if format == "html":
+                return HTMLResponse(
+                    ReportBuilder.to_html(report),
+                    headers={
+                        "Content-Security-Policy": (
+                            "default-src 'none'; style-src 'unsafe-inline'; "
+                            "img-src 'none'; base-uri 'none'; form-action 'none'; "
+                            "frame-ancestors 'none'"
+                        ),
+                        "Cache-Control": "no-store",
+                    },
+                )
+            if format == "pdf":
+                return Response(
+                    content=ReportBuilder.to_pdf(report),
+                    media_type="application/pdf",
+                    headers={
+                        "Content-Disposition": (
+                            f'attachment; filename="{case_id}-scout-report.pdf"'
+                        )
+                    },
+                )
+            if format != "json":
+                raise ValueError(f"unknown report format: {format}")
+            return JSONResponse(content=report)
+
+        return await run_in_threadpool(_build_report_response)
 
     @app.post("/api/cases/{case_id}/report/generate", dependencies=[Depends(require_analyst)])
-    def generate_report(case_id: str, request: Request) -> dict[str, Any]:
-        return current_service(request).build_report(case_id, record_event=True)
+    async def generate_report(case_id: str, request: Request) -> dict[str, Any]:
+        service_obj = current_service(request)
+        return await run_in_threadpool(service_obj.build_report, case_id, record_event=True)
 
     # ---------------------------------------------------------- export/import
 
     @app.get("/api/cases/{case_id}/export", dependencies=[Depends(require_analyst)])
-    def export_case(case_id: str, request: Request, redact: bool = False) -> Response:
-        bundle = current_service(request).export_case(case_id, redact_evidence=redact)
+    async def export_case(case_id: str, request: Request, redact: bool = False) -> Response:
+        service_obj = current_service(request)
+        bundle = await run_in_threadpool(service_obj.export_case, case_id, redact_evidence=redact)
         suffix = "-redacted" if redact else ""
         return Response(
             content=bundle,
@@ -1248,24 +1349,27 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         request: Request,
         _: Annotated[ActorContext, Depends(require_admin)],
     ) -> Response:
-        import tempfile
-
         from ..backup import create_backup
 
         service_obj = current_service(request)
 
-        def _build_backup() -> bytes:
-            with service_obj.data_lock.maintenance():
-                with tempfile.TemporaryDirectory(prefix="scout-backup-") as tmp:
-                    archive_path = Path(tmp) / "scout-backup.zip"
+        def _build_backup_file() -> tuple[str, Path]:
+            tmp_dir = tempfile.mkdtemp(prefix="scout-backup-")
+            archive_path = Path(tmp_dir) / "scout-backup.zip"
+            try:
+                with service_obj.data_lock.maintenance():
                     create_backup(service_obj.data_dir, archive_path)
-                    return archive_path.read_bytes()
+            except BaseException:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise
+            return tmp_dir, archive_path
 
-        data = await run_in_threadpool(_build_backup)
-        return Response(
-            content=data,
+        tmp_dir, archive_path = await run_in_threadpool(_build_backup_file)
+        return FileResponse(
+            archive_path,
             media_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="scout-backup.zip"'},
+            filename="scout-backup.zip",
+            background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
         )
 
     @app.post("/api/restore")

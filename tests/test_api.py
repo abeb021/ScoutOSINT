@@ -826,3 +826,167 @@ def test_blocking_backup_and_restore_run_in_threadpool(
     finally:
         restore_release.set()
         service.close()
+
+
+def test_runs_list_compact_projection_keeps_single_run_and_default_intact(
+    tmp_path: Path,
+) -> None:
+    with make_client(tmp_path) as client:
+        case = client.post("/api/cases", headers=HEADERS, json=CASE_PAYLOAD).json()
+        case_id = case["id"]
+        started = client.post(
+            f"/api/cases/{case_id}/runs",
+            headers=HEADERS,
+            json={"mode": "restricted", "max_steps": 6},
+        )
+        assert started.status_code == 200
+        run = wait_for_run(client, case_id, started.json()["id"])
+        assert run["status"] == "completed"
+        assert "checkpoint" in run
+
+        default_runs = client.get(f"/api/cases/{case_id}/runs", headers=HEADERS)
+        assert default_runs.status_code == 200
+        default_body = default_runs.json()
+        assert default_body
+        assert all("checkpoint" in item for item in default_body)
+
+        compact_runs = client.get(
+            f"/api/cases/{case_id}/runs?include_checkpoint=false",
+            headers=HEADERS,
+        )
+        assert compact_runs.status_code == 200
+        compact_body = compact_runs.json()
+        assert [item["id"] for item in compact_body] == [item["id"] for item in default_body]
+        assert all("checkpoint" not in item for item in compact_body)
+        assert compact_body[0]["status"] == default_body[0]["status"]
+
+        default_page = client.get(
+            f"/api/cases/{case_id}/runs?limit=1",
+            headers=HEADERS,
+        ).json()
+        assert "checkpoint" in default_page["items"][0]
+        compact_page = client.get(
+            f"/api/cases/{case_id}/runs?limit=1&include_checkpoint=false",
+            headers=HEADERS,
+        ).json()
+        assert "checkpoint" not in compact_page["items"][0]
+        assert compact_page["items"][0]["id"] == default_page["items"][0]["id"]
+
+        single = client.get(
+            f"/api/cases/{case_id}/runs/{run['id']}",
+            headers=HEADERS,
+        )
+        assert single.status_code == 200
+        assert "checkpoint" in single.json()
+
+
+def test_index_template_cached_and_per_request_token_nonce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    from scout.api.app import WEB_STATIC_DIR
+
+    index_path = WEB_STATIC_DIR / "index.html"
+    reads = 0
+    original_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        if self == index_path:
+            reads += 1
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    with make_client(tmp_path) as client:
+        assert reads == 1
+        first = client.get("/")
+        second = client.get("/")
+        assert first.status_code == second.status_code == 200
+        assert reads == 1
+        assert "<title>Scout</title>" in first.text
+        assert 'name="scout-token" content="test-token"' in first.text
+        assert "__SCOUT_TOKEN__" not in first.text
+        assert "__SCOUT_NONCE__" not in first.text
+        first_nonce = re.search(r'nonce="([^"]+)"', first.text)
+        second_nonce = re.search(r'nonce="([^"]+)"', second.text)
+        assert first_nonce is not None and second_nonce is not None
+        assert first_nonce.group(1) != second_nonce.group(1)
+        assert f"'nonce-{first_nonce.group(1)}'" in first.headers["content-security-policy"]
+        assert f"'nonce-{second_nonce.group(1)}'" in second.headers["content-security-policy"]
+
+
+def test_blocking_report_and_export_run_in_threadpool_without_blocking_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ScoutService(
+        data_dir=tmp_path / f"threadpool-report-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    case = service.create_case(
+        title="Report responsiveness",
+        question="Which profiles belong to @demo?",
+        selector="@demo",
+        scope="Synthetic fixture only",
+        authorization="Synthetic fixture data",
+    )
+    original_report = service.build_report
+    original_export = service.export_case
+
+    def exercise_blocking_endpoint(
+        *,
+        monkeypatch_attr: str,
+        original: Any,
+        request_path: str,
+        assert_response: Any,
+    ) -> None:
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_call(*args: Any, **kwargs: Any) -> Any:
+            started.set()
+            assert release.wait(5.0)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(service, monkeypatch_attr, slow_call)
+
+        async def scenario() -> None:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                task = asyncio.create_task(client.get(request_path, headers=HEADERS))
+                await asyncio.wait_for(asyncio.to_thread(started.wait, 3.0), timeout=4.0)
+                health = await asyncio.wait_for(client.get("/api/health"), timeout=2.0)
+                assert health.status_code == 200
+                release.set()
+                response = await asyncio.wait_for(task, timeout=5.0)
+                assert response.status_code == 200
+                assert_response(response)
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            release.set()
+
+    try:
+        exercise_blocking_endpoint(
+            monkeypatch_attr="build_report",
+            original=original_report,
+            request_path=f"/api/cases/{case.id}/report?format=json",
+            assert_response=lambda response: (
+                response.json()["summary"]["confirmed_findings"] == 0
+                if response.status_code == 200
+                else False
+            ),
+        )
+        exercise_blocking_endpoint(
+            monkeypatch_attr="export_case",
+            original=original_export,
+            request_path=f"/api/cases/{case.id}/export",
+            assert_response=lambda response: response.content.startswith(b"PK"),
+        )
+    finally:
+        service.close()

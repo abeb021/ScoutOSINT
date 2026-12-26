@@ -217,7 +217,13 @@ restricted-mode policy/approvals) and the intel server
   review-status counts and explain the two axes; `platform_evidence` is
   exported in entity JSON/Markdown.
 - **Redaction** runs configured presets/custom regexes before evidence/log
-  retention and supports redacted case export.
+  retention and supports redacted case export: blobs are omitted, textual
+  metadata across case/events/evidence/attachments/runs/approvals/map is
+  redacted (plus sensitive argument-key values), the exported event chain is
+  recomputed for the redacted copy, and `REDACTION_NOTICE.txt` documents the
+  policy. Retention pruning deletes expired evidence rows/blobs, scrubs
+  matching run-checkpoint excerpts, and clears older media-cache entries while
+  preserving immutable hash-chained event history as derived case history.
 
 ## Identity graph and link chart
 
