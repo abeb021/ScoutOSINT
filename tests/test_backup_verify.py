@@ -428,3 +428,47 @@ def test_backup_refuses_placeholder_secret_defaults_and_keeps_safe_defaults(
         "HOST": "${HOST:-127.0.0.1}",
     }
     assert payload[0]["args"] == ["--host=${HOST:-127.0.0.1}", "--api-key=${OTHER_TOKEN:-}"]
+
+
+def test_backup_archive_is_atomic_private_and_cleans_temp_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import zipfile
+
+    source = tmp_path / "source"
+    case_dir = source / "cases" / "case_demo"
+    case_dir.mkdir(parents=True)
+    (case_dir / "evidence.txt").write_text("payload", encoding="utf-8")
+
+    previous_umask = os.umask(0)
+    try:
+        archive = tmp_path / "private" / "backup.zip"
+        report = create_backup(source, archive)
+    finally:
+        os.umask(previous_umask)
+    assert report["files"] == 1
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+    assert not list(archive.parent.glob(".*.tmp"))
+
+    original_write = zipfile.ZipFile.write
+
+    def failing_write(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise OSError("simulated archive write failure")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", failing_write)
+    existing = tmp_path / "existing" / "backup.zip"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"existing-bytes")
+    with pytest.raises(OSError, match="simulated archive write failure"):
+        create_backup(source, existing)
+    assert existing.read_bytes() == b"existing-bytes"
+    assert not list(existing.parent.glob(".*.tmp"))
+
+    missing = tmp_path / "missing" / "backup.zip"
+    with pytest.raises(OSError, match="simulated archive write failure"):
+        create_backup(source, missing)
+    assert not missing.exists()
+    assert not list(missing.parent.glob(".*.tmp"))
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", original_write)

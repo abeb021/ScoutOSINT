@@ -29,6 +29,7 @@ from pydantic import ConfigDict, Field, ValidationError
 from .domain.base import NonEmptyStr, ScoutModel, UtcDatetime, utc_now
 from .mcp_config import validate_config_for_api, validate_unique_server_ids
 from .security.data_lock import data_dir_lock
+from .security.files import secure_write_binary
 from .store.case_store import StoreManager
 from .store.encryption import is_case_encrypted, open_database, resolve_passphrase
 from .store.models import WatchlistChangeRecord, WatchlistRecord, WatchlistRunRecord
@@ -530,17 +531,19 @@ def _create_backup_locked(data_dir: Path, output: Path) -> dict[str, Any]:
                 "team.json stores only SHA-256 token hashes; MCP config is validated for secrets"
             ),
         }
-        archive_path.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("backup_manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
-            for source_path, rel, _size in staged_cases:
-                archive.write(source_path, f"{_ARCHIVE_PREFIX}{rel}")
-            for name, data in config_items:
-                archive.writestr(f"{_ARCHIVE_PREFIX}{name}", data)
-        try:
-            archive_path.chmod(0o600)
-        except OSError:
-            pass
+
+        def _write_archive(handle: Any) -> None:
+            with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(
+                    "backup_manifest.json",
+                    json.dumps(manifest, indent=2, sort_keys=True),
+                )
+                for source_path, rel, _size in staged_cases:
+                    archive.write(source_path, f"{_ARCHIVE_PREFIX}{rel}")
+                for name, data in config_items:
+                    archive.writestr(f"{_ARCHIVE_PREFIX}{name}", data)
+
+        secure_write_binary(archive_path, _write_archive, mode=0o600)
         return {
             "output": str(archive_path),
             "files": total_files,

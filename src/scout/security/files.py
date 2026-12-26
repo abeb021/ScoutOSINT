@@ -4,7 +4,57 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
+
+
+def secure_write_binary(
+    path: Path,
+    write: Callable[[BinaryIO], None],
+    *,
+    mode: int = 0o600,
+) -> None:
+    """Atomically replace ``path`` using a private temp file and a binary writer.
+
+    The temporary file is created next to the target with ``mkstemp``, forced
+    to ``mode`` (0600 by default), flushed/fsynced, and atomically renamed into
+    place. On any failure the temporary file is removed and an existing target
+    is left untouched.
+    """
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    try:
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as handle:
+            write(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temp_name, mode)
+        except OSError:
+            pass
+        os.replace(temp_name, target)
+        try:
+            target.chmod(mode)
+        except OSError:
+            pass
+        _fsync_dir(target.parent)
+    finally:
+        if os.path.exists(temp_name):
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
 
 
 def secure_write_text(path: Path, text: str, *, mode: int = 0o600) -> None:
@@ -70,4 +120,4 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-__all__ = ["ensure_private_dir", "secure_write_text"]
+__all__ = ["ensure_private_dir", "secure_write_binary", "secure_write_text"]
