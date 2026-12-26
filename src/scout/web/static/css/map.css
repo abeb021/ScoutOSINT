@@ -54,7 +54,6 @@
 .lane-title {
   font-size: 11.5px;
   font-weight: 650;
-  text-transform: capitalize;
   color: var(--muted);
 }
 .lane-count {
@@ -107,7 +106,6 @@
   font-family: var(--sans);
   font-size: 10.5px;
   font-weight: 650;
-  letter-spacing: 0.06em;
   margin-bottom: 4px;
   color: var(--faint);
 }
@@ -164,7 +162,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 11px;
-  letter-spacing: 0.05em;
   padding-top: 2px;
 }
 
@@ -224,7 +221,6 @@
   font-family: var(--mono);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.06em;
 }
 .graph-legend {
   display: flex;
@@ -238,7 +234,6 @@
   gap: 5px;
   font-size: 11.5px;
   color: var(--muted);
-  text-transform: capitalize;
 }
 .legend-dot {
   width: 7px;
@@ -303,7 +298,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 11px;
-  letter-spacing: 0.06em;
   font-weight: 600;
 }
 .data-table tbody tr:hover {

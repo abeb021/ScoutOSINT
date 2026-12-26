@@ -353,10 +353,18 @@ function mapRenderSignature(map, view = state.mapView, theme = "dark", evidence 
   ]);
 }
 
+let timelineFilterCleanup = null;
+
+function teardownTimelineFilters() {
+  if (typeof timelineFilterCleanup === "function") timelineFilterCleanup();
+  timelineFilterCleanup = null;
+}
+
 function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   if (isRenderUnchanged("map", mapRenderSignature(map, state.mapView, theme, state.evidence))) return;
+  teardownTimelineFilters();
   document.getElementById("map-stats").textContent = `${map.nodes.length} nodes, ${map.edges.length} edges`;
   document.querySelectorAll("[data-map-view]").forEach((btn) => {
     const active = btn.dataset.mapView === state.mapView;
@@ -690,12 +698,16 @@ function renderTimelineView(map, cachedEntries = null) {
 }
 
 function bindTimelineFilters(board, map, cachedEntries = null) {
+  teardownTimelineFilters();
   const entries = Array.isArray(cachedEntries) ? cachedEntries : mapTimelineEntries(map);
   const list = () => document.getElementById("timeline-list");
   const statusLine = () => document.getElementById("timeline-filter-status");
   const clearButton = () => document.getElementById("timeline-filter-clear-btn");
   let updateFrame = 0;
+  let searchTimer = 0;
+  let disposed = false;
   const update = () => {
+    if (disposed) return;
     if (updateFrame) {
       cancelAnimationFrame(updateFrame);
       updateFrame = 0;
@@ -712,56 +724,73 @@ function bindTimelineFilters(board, map, cachedEntries = null) {
     }
   };
   const scheduleUpdate = () => {
-    if (updateFrame) return;
+    if (disposed || updateFrame) return;
     updateFrame = requestAnimationFrame(() => {
       updateFrame = 0;
-      update();
+      if (!disposed) update();
     });
   };
-  const search = document.getElementById("timeline-search");
-  let searchTimer = 0;
-  if (search) {
-    search.addEventListener("input", () => {
-      state.mapTimelineFilters.query = search.value || "";
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    if (updateFrame) {
+      cancelAnimationFrame(updateFrame);
+      updateFrame = 0;
+    }
+    if (searchTimer) {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        searchTimer = 0;
-        scheduleUpdate();
-      }, 80);
-    });
-  }
+      searchTimer = 0;
+    }
+    if (search && typeof search.removeEventListener === "function") search.removeEventListener("input", onSearchInput);
+    if (typeFilter && typeof typeFilter.removeEventListener === "function") typeFilter.removeEventListener("change", onTypeChange);
+    if (fromInput && typeof fromInput.removeEventListener === "function") fromInput.removeEventListener("change", onFromChange);
+    if (toInput && typeof toInput.removeEventListener === "function") toInput.removeEventListener("change", onToChange);
+    if (clearBtn && typeof clearBtn.removeEventListener === "function") clearBtn.removeEventListener("click", onClearClick);
+  };
+  const search = document.getElementById("timeline-search");
   const typeFilter = document.getElementById("timeline-type-filter");
-  if (typeFilter) {
-    typeFilter.addEventListener("change", () => {
-      state.mapTimelineFilters.type = typeFilter.value || "all";
-      update();
-    });
-  }
   const fromInput = document.getElementById("timeline-date-from");
-  if (fromInput) {
-    fromInput.addEventListener("change", () => {
-      state.mapTimelineFilters.from = fromInput.value || "";
-      update();
-    });
-  }
   const toInput = document.getElementById("timeline-date-to");
-  if (toInput) {
-    toInput.addEventListener("change", () => {
-      state.mapTimelineFilters.to = toInput.value || "";
-      update();
-    });
-  }
   const clearBtn = document.getElementById("timeline-filter-clear-btn");
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
-      state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
-      if (search) search.value = "";
-      if (typeFilter) typeFilter.value = "all";
-      if (fromInput) fromInput.value = "";
-      if (toInput) toInput.value = "";
-      update();
-    });
+  function onSearchInput() {
+    if (disposed) return;
+    state.mapTimelineFilters.query = search.value || "";
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchTimer = 0;
+      if (!disposed) scheduleUpdate();
+    }, 80);
   }
+  function onTypeChange() {
+    if (disposed) return;
+    state.mapTimelineFilters.type = typeFilter.value || "all";
+    update();
+  }
+  function onFromChange() {
+    if (disposed) return;
+    state.mapTimelineFilters.from = fromInput.value || "";
+    update();
+  }
+  function onToChange() {
+    if (disposed) return;
+    state.mapTimelineFilters.to = toInput.value || "";
+    update();
+  }
+  function onClearClick() {
+    if (disposed) return;
+    state.mapTimelineFilters = { query: "", type: "all", from: "", to: "" };
+    if (search) search.value = "";
+    if (typeFilter) typeFilter.value = "all";
+    if (fromInput) fromInput.value = "";
+    if (toInput) toInput.value = "";
+    update();
+  }
+  if (search) search.addEventListener("input", onSearchInput);
+  if (typeFilter) typeFilter.addEventListener("change", onTypeChange);
+  if (fromInput) fromInput.addEventListener("change", onFromChange);
+  if (toInput) toInput.addEventListener("change", onToChange);
+  if (clearBtn) clearBtn.addEventListener("click", onClearClick);
+  timelineFilterCleanup = cleanup;
   void board;
 }
 
@@ -1002,4 +1031,4 @@ function handleNodeClick(nodeId) {
   `);
 }
 
-export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, bindMapNodeActivation, mapNodeRenderKey, mapEdgeRenderKey, mapEvidenceRenderKey, mapRenderSignature, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, buildEdgeAdjacency, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };
+export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, bindMapNodeActivation, mapNodeRenderKey, mapEdgeRenderKey, mapEvidenceRenderKey, mapRenderSignature, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, teardownTimelineFilters, buildEdgeAdjacency, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };

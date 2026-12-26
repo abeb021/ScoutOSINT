@@ -79,8 +79,6 @@ button, [role="button"], summary, .tab, a, input, select, textarea { touch-actio
 .chat-composer-controls,
 .chat-composer-bar { min-width: 0; }
 
-.dossier-generated { white-space: normal; text-align: right; }
-
 /* --------------------------------------------------------------------------
    Focus visibility — one clear ring everywhere, never removed without one
    -------------------------------------------------------------------------- */
@@ -435,8 +433,7 @@ a:focus-visible {
 .activity-duration,
 .activity-result,
 .activity-kind,
-.citation-domain,
-.dossier-generated { color: var(--faint); }
+.citation-domain { color: var(--faint); }
 .dossier-panel-head .hint { max-width: 70ch; }
 
 /* --------------------------------------------------------------------------

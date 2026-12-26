@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import heapq
 import re
+import threading
+import time
+import weakref
+from collections import OrderedDict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +28,16 @@ MAX_SEARCH_OFFSET = 10_000
 MAX_SNIPPET_CHARS = 240
 MAX_EVIDENCE_SCAN_BYTES = 64 * 1024
 EVENT_SCAN_BATCH_SIZE = 250
+
+# Search caches are process-local, bounded, and validated against per-case
+# revisions so repeated queries stay fast without hiding case mutations.
+MAX_CACHED_CORPORA = 64
+MAX_CACHED_CORPUS_CHARS = 4 * 1024 * 1024
+MAX_CACHED_PREFIX_ENTRIES = 512
+MAX_CACHED_PREFIX_CHARS = 4 * 1024 * 1024
+MAX_QUERY_CACHE_ENTRIES = 256
+MAX_QUERY_CACHE_CHARS = 2 * 1024 * 1024
+SEARCH_CACHE_TTL_SECONDS = 60.0
 
 KIND_ORDER = {
     "case": 0,
@@ -184,6 +201,496 @@ def _read_evidence_prefix(store: CaseStore, record: EvidenceRecord) -> str:
     return decoded
 
 
+def _path_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (int(stat.st_size), int(stat.st_mtime_ns))
+
+
+def _cached_evidence_prefix(
+    cache: _SearchCache,
+    store: CaseStore,
+    record: EvidenceRecord,
+) -> str:
+    content_type = record.content_type.lower()
+    if any(marker in content_type for marker in _SKIP_EVIDENCE_CONTENT_TYPES):
+        return ""
+    try:
+        path = store.blobs.path(record.blob_ref)
+    except ValueError:
+        return ""
+    signature = _path_signature(path)
+    if signature is None:
+        return _read_evidence_prefix(store, record)
+    key = (str(path), record.blob_ref, signature[0], signature[1])
+    cached = cache.get_prefix(key)
+    if cached is not None:
+        return cached
+    text = _read_evidence_prefix(store, record)
+    cache.put_prefix(key, text)
+    return text
+
+
+@dataclass(slots=True)
+class _SearchDoc:
+    kind: str
+    identifier: str
+    title: str
+    ref: str
+    score_title_lower: str
+    score_body_lower: str
+    match_lower: str
+    snippet_fallback: str
+    snippet_candidates: tuple[tuple[str, str], ...]
+    seq: int | None = None
+
+
+@dataclass(slots=True)
+class _CaseCorpus:
+    docs: tuple[_SearchDoc, ...]
+    chars: int
+
+
+@dataclass(slots=True)
+class _CorpusEntry:
+    revision: tuple[Any, ...]
+    store_ref: weakref.ReferenceType[CaseStore]
+    corpus: _CaseCorpus
+
+
+@dataclass(slots=True)
+class _QueryEntry:
+    expires_at: float
+    response: dict[str, Any]
+    chars: int
+
+
+def _doc_chars(doc: _SearchDoc) -> int:
+    total = (
+        len(doc.kind)
+        + len(doc.identifier)
+        + len(doc.title)
+        + len(doc.ref)
+        + len(doc.score_title_lower)
+        + len(doc.score_body_lower)
+        + len(doc.match_lower)
+        + len(doc.snippet_fallback)
+    )
+    for lower, text in doc.snippet_candidates:
+        total += len(lower) + len(text)
+    return total
+
+
+def _approx_chars(value: Any) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(len(str(key)) + _approx_chars(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return sum(_approx_chars(item) for item in value)
+    return 8
+
+
+class _SearchCache:
+    """Bounded, thread-safe caches scoped to one ``StoreManager``."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.max_corpora = MAX_CACHED_CORPORA
+        self.max_corpus_chars = MAX_CACHED_CORPUS_CHARS
+        self.max_prefix_entries = MAX_CACHED_PREFIX_ENTRIES
+        self.max_prefix_chars = MAX_CACHED_PREFIX_CHARS
+        self.max_query_entries = MAX_QUERY_CACHE_ENTRIES
+        self.max_query_chars = MAX_QUERY_CACHE_CHARS
+        self.ttl_seconds = SEARCH_CACHE_TTL_SECONDS
+        self.corpora: OrderedDict[str, _CorpusEntry] = OrderedDict()
+        self.corpus_chars = 0
+        self.prefixes: OrderedDict[tuple[str, str, int, int], str] = OrderedDict()
+        self.prefix_chars = 0
+        self.queries: OrderedDict[tuple[Any, ...], _QueryEntry] = OrderedDict()
+        self.query_chars = 0
+
+    def get_prefix(self, key: tuple[str, str, int, int]) -> str | None:
+        with self.lock:
+            value = self.prefixes.get(key)
+            if value is None:
+                return None
+            self.prefixes.move_to_end(key)
+            return value
+
+    def put_prefix(self, key: tuple[str, str, int, int], value: str) -> None:
+        if len(value) > self.max_prefix_chars:
+            return
+        with self.lock:
+            previous = self.prefixes.pop(key, None)
+            if previous is not None:
+                self.prefix_chars -= len(previous)
+            while self.prefixes and (
+                len(self.prefixes) >= self.max_prefix_entries
+                or self.prefix_chars + len(value) > self.max_prefix_chars
+            ):
+                _, evicted = self.prefixes.popitem(last=False)
+                self.prefix_chars -= len(evicted)
+            self.prefixes[key] = value
+            self.prefix_chars += len(value)
+
+    def get_corpus(
+        self,
+        case_id: str,
+        store: CaseStore,
+        revision: tuple[Any, ...],
+    ) -> _CaseCorpus | None:
+        with self.lock:
+            entry = self.corpora.get(case_id)
+            if entry is None:
+                return None
+            if entry.revision != revision or entry.store_ref() is not store:
+                self.corpora.pop(case_id, None)
+                self.corpus_chars -= entry.corpus.chars
+                return None
+            self.corpora.move_to_end(case_id)
+            return entry.corpus
+
+    def put_corpus(
+        self,
+        case_id: str,
+        store: CaseStore,
+        revision: tuple[Any, ...],
+        corpus: _CaseCorpus,
+    ) -> None:
+        if corpus.chars > self.max_corpus_chars:
+            return
+        with self.lock:
+            previous = self.corpora.pop(case_id, None)
+            if previous is not None:
+                self.corpus_chars -= previous.corpus.chars
+            while self.corpora and (
+                len(self.corpora) >= self.max_corpora
+                or self.corpus_chars + corpus.chars > self.max_corpus_chars
+            ):
+                _, evicted = self.corpora.popitem(last=False)
+                self.corpus_chars -= evicted.corpus.chars
+            self.corpora[case_id] = _CorpusEntry(
+                revision=revision,
+                store_ref=weakref.ref(store),
+                corpus=corpus,
+            )
+            self.corpus_chars += corpus.chars
+
+    def get_query(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        with self.lock:
+            entry = self.queries.get(key)
+            if entry is None:
+                return None
+            if entry.expires_at <= time.monotonic():
+                self.queries.pop(key, None)
+                self.query_chars -= entry.chars
+                return None
+            self.queries.move_to_end(key)
+            return copy.deepcopy(entry.response)
+
+    def put_query(self, key: tuple[Any, ...], response: dict[str, Any]) -> None:
+        stored = copy.deepcopy(response)
+        chars = _approx_chars(stored)
+        if chars > self.max_query_chars:
+            return
+        now = time.monotonic()
+        with self.lock:
+            previous = self.queries.pop(key, None)
+            if previous is not None:
+                self.query_chars -= previous.chars
+            while self.queries and (
+                len(self.queries) >= self.max_query_entries
+                or self.query_chars + chars > self.max_query_chars
+            ):
+                _, evicted = self.queries.popitem(last=False)
+                self.query_chars -= evicted.chars
+            self.queries[key] = _QueryEntry(
+                expires_at=now + self.ttl_seconds,
+                response=stored,
+                chars=chars,
+            )
+            self.query_chars += chars
+
+
+_MANAGER_CACHES: weakref.WeakKeyDictionary[StoreManager, _SearchCache] = weakref.WeakKeyDictionary()
+_MANAGER_CACHES_LOCK = threading.Lock()
+
+
+def _cache_for(manager: StoreManager) -> _SearchCache:
+    with _MANAGER_CACHES_LOCK:
+        cache = _MANAGER_CACHES.get(manager)
+        if cache is None:
+            cache = _SearchCache()
+            _MANAGER_CACHES[manager] = cache
+        return cache
+
+
+def clear_search_cache(manager: StoreManager) -> None:
+    """Drop all cached search corpora/results for a store manager."""
+
+    with _MANAGER_CACHES_LOCK:
+        cache = _MANAGER_CACHES.pop(manager, None)
+    if cache is not None:
+        with cache.lock:
+            cache.corpora.clear()
+            cache.corpus_chars = 0
+            cache.prefixes.clear()
+            cache.prefix_chars = 0
+            cache.queries.clear()
+            cache.query_chars = 0
+
+
+def _case_revision(store: CaseStore, case: CaseRecord) -> tuple[Any, ...]:
+    """Return a cheap fingerprint covering every input search reads."""
+
+    with store._lock:
+        latest_seq = store.latest_seq()
+        conn = store._connection()
+        evidence = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(rowid), 0), "
+            "COALESCE(SUM(LENGTH(data_json)), 0) FROM evidence"
+        ).fetchone()
+        attachments = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(rowid), 0), "
+            "COALESCE(SUM(LENGTH(data_json)), 0) FROM attachments"
+        ).fetchone()
+    return (
+        case.id,
+        case.title,
+        case.question,
+        case.selector,
+        latest_seq,
+        int(evidence[0]),
+        int(evidence[1]),
+        int(evidence[2]),
+        int(evidence[3]),
+        int(attachments[0]),
+        int(attachments[1]),
+        int(attachments[2]),
+        int(attachments[3]),
+    )
+
+
+def _iter_docs(
+    case: CaseRecord,
+    store: CaseStore,
+    cache: _SearchCache,
+) -> Iterator[_SearchDoc]:
+    case_text = "\n".join([case.title, case.question, case.selector])
+    case_text_lower = case_text.lower()
+    title_lower = case.title.lower()
+    question_lower = case.question.lower()
+    yield _SearchDoc(
+        kind="case",
+        identifier=case.id,
+        title=case.title,
+        ref=f"/api/cases/{case.id}",
+        score_title_lower=title_lower,
+        score_body_lower=case_text_lower,
+        match_lower=case_text_lower,
+        snippet_fallback=case.selector,
+        snippet_candidates=(
+            (title_lower, case.title),
+            (question_lower, case.question),
+        ),
+    )
+
+    research_map = store.get_map(case.id)
+    for node in research_map.nodes:
+        node_data = node.model_dump(mode="json")
+        node_text = _flatten_text(node_data)
+        node_text_lower = node_text.lower()
+        title = _node_title(node, node_data)
+        yield _SearchDoc(
+            kind="node",
+            identifier=node.id,
+            title=title,
+            ref=str(node_data.get("kind") or "node"),
+            score_title_lower=title.lower(),
+            score_body_lower=node_text_lower,
+            match_lower=node_text_lower,
+            snippet_fallback=node_text,
+            snippet_candidates=(),
+        )
+
+    for edge in research_map.edges:
+        edge_data = edge.model_dump(mode="json")
+        edge_text = _flatten_text(edge_data)
+        edge_text_lower = edge_text.lower()
+        title = _edge_title(edge)
+        yield _SearchDoc(
+            kind="edge",
+            identifier=edge.id,
+            title=title,
+            ref=edge.kind.value,
+            score_title_lower=title.lower(),
+            score_body_lower=edge_text_lower,
+            match_lower=edge_text_lower,
+            snippet_fallback=edge_text,
+            snippet_candidates=(),
+        )
+
+    for record in store.list_evidence():
+        metadata_text = _flatten_text(record.model_dump(mode="json"))
+        raw_text = _cached_evidence_prefix(cache, store, record)
+        raw_lower = raw_text.lower() if raw_text else ""
+        combined = f"{metadata_text}\n{raw_text}" if raw_text else metadata_text
+        combined_lower = combined.lower()
+        candidates = ((raw_lower, raw_text),) if raw_text else ()
+        yield _SearchDoc(
+            kind="evidence",
+            identifier=record.id,
+            title=record.source_url,
+            ref=record.source_url,
+            score_title_lower=record.source_url.lower(),
+            score_body_lower=combined_lower,
+            match_lower=combined_lower,
+            snippet_fallback=metadata_text,
+            snippet_candidates=candidates,
+        )
+
+    for event in store.iter_events(batch_size=EVENT_SCAN_BATCH_SIZE):
+        payload_text = _flatten_text(event.payload)
+        payload_lower = payload_text.lower()
+        if event.type is EventType.REPORT_GENERATED:
+            raw_report_id = event.payload.get("report_id")
+            report_id = str(raw_report_id) if raw_report_id else event.id
+            title = f"Report {report_id}"
+            body_text = f"{event.type.value}\n{payload_text}"
+            yield _SearchDoc(
+                kind="report",
+                identifier=report_id,
+                title=title,
+                ref=event.type.value,
+                score_title_lower=title.lower(),
+                score_body_lower=body_text.lower(),
+                match_lower=f"{title}\n{body_text}".lower(),
+                snippet_fallback=title,
+                snippet_candidates=((payload_lower, payload_text),),
+                seq=event.seq,
+            )
+            continue
+        body_text = f"{event.type.value}\n{payload_text}"
+        body_lower = body_text.lower()
+        yield _SearchDoc(
+            kind="event",
+            identifier=event.id,
+            title=event.type.value,
+            ref=event.type.value,
+            score_title_lower=event.type.value.lower(),
+            score_body_lower=body_lower,
+            match_lower=body_lower,
+            snippet_fallback=event.type.value,
+            snippet_candidates=((payload_lower, payload_text),),
+            seq=event.seq,
+        )
+
+
+def _build_corpus(
+    case: CaseRecord,
+    store: CaseStore,
+    cache: _SearchCache,
+    *,
+    max_chars: int,
+) -> _CaseCorpus | None:
+    docs: list[_SearchDoc] = []
+    chars = 0
+    for doc in _iter_docs(case, store, cache):
+        chars += _doc_chars(doc)
+        if chars > max_chars:
+            return None
+        docs.append(doc)
+    return _CaseCorpus(docs=tuple(docs), chars=chars)
+
+
+def _corpus_for_case(
+    cache: _SearchCache,
+    case: CaseRecord,
+    store: CaseStore,
+    expected_revision: tuple[Any, ...],
+) -> tuple[_CaseCorpus | None, tuple[Any, ...]]:
+    cached = cache.get_corpus(case.id, store, expected_revision)
+    if cached is not None:
+        return cached, expected_revision
+    revision = expected_revision
+    for attempt in range(2):
+        corpus = _build_corpus(
+            case,
+            store,
+            cache,
+            max_chars=cache.max_corpus_chars,
+        )
+        after = _case_revision(store, case)
+        if after == revision:
+            if corpus is not None:
+                cache.put_corpus(case.id, store, revision, corpus)
+            return corpus, revision
+        revision = after
+        if attempt == 1:
+            return corpus, revision
+    raise AssertionError("unreachable")
+
+
+def _search_doc(
+    doc: _SearchDoc,
+    case_id: str,
+    *,
+    query: str,
+    query_lower: str,
+    top: _TopResults,
+) -> None:
+    if query_lower not in doc.match_lower:
+        return
+    snippet_source = doc.snippet_fallback
+    for candidate_lower, candidate_text in doc.snippet_candidates:
+        if query_lower in candidate_lower:
+            snippet_source = candidate_text
+            break
+    score = min(doc.score_title_lower.count(query_lower), 20) * 5 + min(
+        doc.score_body_lower.count(query_lower), 50
+    )
+    top.add(
+        _base_result(
+            kind=doc.kind,
+            identifier=doc.identifier,
+            case_id=case_id,
+            title=doc.title,
+            snippet=_snippet(snippet_source, query),
+            score=score,
+            seq=doc.seq,
+            ref=doc.ref,
+        )
+    )
+
+
+def _search_corpus(
+    corpus: _CaseCorpus,
+    case_id: str,
+    *,
+    query: str,
+    query_lower: str,
+    top: _TopResults,
+) -> None:
+    for doc in corpus.docs:
+        _search_doc(doc, case_id, query=query, query_lower=query_lower, top=top)
+
+
+def _search_case_streaming(
+    case: CaseRecord,
+    store: CaseStore,
+    cache: _SearchCache,
+    *,
+    query: str,
+    query_lower: str,
+    top: _TopResults,
+) -> None:
+    for doc in _iter_docs(case, store, cache):
+        _search_doc(doc, case.id, query=query, query_lower=query_lower, top=top)
+
+
 def _base_result(
     *,
     kind: str,
@@ -208,131 +715,6 @@ def _base_result(
     if ref is not None:
         result["ref"] = ref
     return result
-
-
-def _search_case(
-    case: CaseRecord,
-    store: CaseStore,
-    *,
-    query: str,
-    query_lower: str,
-    top: _TopResults,
-) -> None:
-    case_text = "\n".join([case.title, case.question, case.selector])
-    if query_lower in case_text.lower():
-        if query_lower in case.title.lower():
-            snippet_source = case.title
-        elif query_lower in case.question.lower():
-            snippet_source = case.question
-        else:
-            snippet_source = case.selector
-        top.add(
-            _base_result(
-                kind="case",
-                identifier=case.id,
-                case_id=case.id,
-                title=case.title,
-                snippet=_snippet(snippet_source, query),
-                score=_score_text(case.title, case_text, query_lower),
-                ref=f"/api/cases/{case.id}",
-            )
-        )
-
-    research_map = store.get_map(case.id)
-    for node in research_map.nodes:
-        node_data = node.model_dump(mode="json")
-        node_text = _flatten_text(node_data)
-        if query_lower not in node_text.lower():
-            continue
-        title = _node_title(node, node_data)
-        top.add(
-            _base_result(
-                kind="node",
-                identifier=node.id,
-                case_id=case.id,
-                title=title,
-                snippet=_snippet(node_text, query),
-                score=_score_text(title, node_text, query_lower),
-                ref=str(node_data.get("kind") or "node"),
-            )
-        )
-
-    for edge in research_map.edges:
-        edge_data = edge.model_dump(mode="json")
-        edge_text = _flatten_text(edge_data)
-        if query_lower not in edge_text.lower():
-            continue
-        title = _edge_title(edge)
-        top.add(
-            _base_result(
-                kind="edge",
-                identifier=edge.id,
-                case_id=case.id,
-                title=title,
-                snippet=_snippet(edge_text, query),
-                score=_score_text(title, edge_text, query_lower),
-                ref=edge.kind.value,
-            )
-        )
-
-    for record in store.list_evidence():
-        metadata_text = _flatten_text(record.model_dump(mode="json"))
-        raw_text = _read_evidence_prefix(store, record)
-        combined = f"{metadata_text}\n{raw_text}" if raw_text else metadata_text
-        if query_lower not in combined.lower():
-            continue
-        snippet_source = raw_text if raw_text and query_lower in raw_text.lower() else metadata_text
-        top.add(
-            _base_result(
-                kind="evidence",
-                identifier=record.id,
-                case_id=case.id,
-                title=record.source_url,
-                snippet=_snippet(snippet_source, query),
-                score=_score_text(record.source_url, combined, query_lower),
-                ref=record.source_url,
-            )
-        )
-
-    for event in store.iter_events(batch_size=EVENT_SCAN_BATCH_SIZE):
-        payload_text = _flatten_text(event.payload)
-        if event.type is EventType.REPORT_GENERATED:
-            raw_report_id = event.payload.get("report_id")
-            report_id = str(raw_report_id) if raw_report_id else event.id
-            title = f"Report {report_id}"
-            body_text = f"{event.type.value}\n{payload_text}"
-            if query_lower not in f"{title}\n{body_text}".lower():
-                continue
-            snippet_source = payload_text if query_lower in payload_text.lower() else title
-            top.add(
-                _base_result(
-                    kind="report",
-                    identifier=report_id,
-                    case_id=case.id,
-                    title=title,
-                    snippet=_snippet(snippet_source, query),
-                    score=_score_text(title, body_text, query_lower),
-                    seq=event.seq,
-                    ref=EventType.REPORT_GENERATED.value,
-                )
-            )
-            continue
-        body_text = f"{event.type.value}\n{payload_text}"
-        if query_lower not in body_text.lower():
-            continue
-        snippet_source = payload_text if query_lower in payload_text.lower() else event.type.value
-        top.add(
-            _base_result(
-                kind="event",
-                identifier=event.id,
-                case_id=case.id,
-                title=event.type.value,
-                snippet=_snippet(snippet_source, query),
-                score=_score_text(event.type.value, body_text, query_lower),
-                seq=event.seq,
-                ref=event.type.value,
-            )
-        )
 
 
 def search_cases(
@@ -365,7 +747,6 @@ def search_cases(
         raise ValueError(f"offset must be <= {MAX_SEARCH_OFFSET}")
 
     query_lower = cleaned.lower()
-    top = _TopResults(keep=offset + limit)
 
     if case_id is not None:
         store = manager.get_store(case_id)
@@ -379,12 +760,55 @@ def search_cases(
                 continue
             pairs.append((case, store))
 
+    cache = _cache_for(manager)
+    scope_revisions: list[tuple[str, tuple[Any, ...]]] = []
+    resolved: list[tuple[CaseRecord, CaseStore, tuple[Any, ...]]] = []
     for case, store in pairs:
-        _search_case(case, store, query=cleaned, query_lower=query_lower, top=top)
+        revision = _case_revision(store, case)
+        scope_revisions.append((case.id, revision))
+        resolved.append((case, store, revision))
 
-    return {
+    cache_key = (
+        tuple(scope_revisions),
+        case_id,
+        cleaned,
+        limit,
+        offset,
+    )
+    cached_response = cache.get_query(cache_key)
+    if cached_response is not None:
+        return cached_response
+
+    top = _TopResults(keep=offset + limit)
+    cacheable = True
+    for case, store, revision in resolved:
+        corpus, actual_revision = _corpus_for_case(cache, case, store, revision)
+        if actual_revision != revision:
+            cacheable = False
+        if corpus is None:
+            _search_case_streaming(
+                case,
+                store,
+                cache,
+                query=cleaned,
+                query_lower=query_lower,
+                top=top,
+            )
+            continue
+        _search_corpus(
+            corpus,
+            case.id,
+            query=cleaned,
+            query_lower=query_lower,
+            top=top,
+        )
+
+    response = {
         "query": cleaned,
         "case_id": case_id,
         "total": top.total,
         "results": top.page(offset=offset, limit=limit),
     }
+    if cacheable:
+        cache.put_query(cache_key, response)
+    return response

@@ -1,15 +1,16 @@
 import { loadReport } from "./actions.js";
 import { readRunOptions, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
 import { providerLabelForRun } from "./providers.js";
 import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
 function runStatusMarkup(status) {
   const value = String(status || "");
+  const label = humanizeStatusLabel(value);
   const alert = ["failed", "awaiting_approval"].includes(value);
   return alert
-    ? `<span class="pill status-${esc(value)}">${esc(value)}</span>`
-    : `<span class="muted small status-${esc(value)}">${esc(value)}</span>`;
+    ? `<span class="pill status-${esc(value)}">${esc(label)}</span>`
+    : `<span class="muted small status-${esc(value)}">${esc(label)}</span>`;
 }
 
 function runsListRenderSignature() {
@@ -27,12 +28,39 @@ function runsListRenderSignature() {
     run?.created_at || "",
     run?.ended_at || "",
     run?.error || "",
+    typeof providerLabelForRun === "function" ? providerLabelForRun(run) : "",
   ]);
+  const profiles = Array.isArray(state.providers?.profiles) ? state.providers.profiles : [];
+  const profileFingerprint = profiles.map((profile) => [
+    profile?.id || "",
+    profile?.label || "",
+    profile?.kind || "",
+    profile?.model || "",
+    profile?.provider_label || "",
+    profile?.base_url || "",
+    profile?.available === false ? 0 : 1,
+  ]);
+  const modelFingerprint = Object.entries(state.providerModels && typeof state.providerModels === "object" ? state.providerModels : {})
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([id, entry]) => [
+      id,
+      entry?.status || "",
+      entry?.fingerprint || "",
+      Array.isArray(entry?.models)
+        ? entry.models.map((model) => {
+            if (typeof model === "string") return model;
+            return [model?.id || model?.model || "", model?.name || model?.display_name || ""];
+          })
+        : [],
+    ]);
   return JSON.stringify([
     runs,
     state.config?.provider?.name || "",
     state.config?.provider?.model || "",
     state.providersDefault || "",
+    state.providersActive || "",
+    profileFingerprint,
+    modelFingerprint,
   ]);
 }
 
@@ -108,7 +136,7 @@ function renderRuns() {
     return;
   }
   if (!state.runs.length) {
-    list.innerHTML = `<div class="empty-note">No runs yet. Start a run from the case header.</div>`;
+    list.innerHTML = `<div class="empty-note">No runs yet. Start a run from the composer.</div>`;
   } else {
     list.innerHTML = state.runs.map((run) => {
       const canPause = ["running", "awaiting_approval"].includes(run.status);
@@ -120,7 +148,7 @@ function renderRuns() {
       if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
       buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect run</button>`);
       buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
-      if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Merge branch</button>`);
+      if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Review branch changes</button>`);
       return `
         <div class="run-item">
           <div class="run-item-head">
@@ -645,24 +673,85 @@ async function mergeRun(runId, options = null) {
   }
 }
 
+function selectedRunReplaySignature(caseId = state.activeCaseId, runId = state.selectedRunId) {
+  if (!caseId || !runId) return "";
+  const run = (Array.isArray(state.runs) ? state.runs : []).find((item) => item && item.id === runId) || null;
+  let eventCount = 0;
+  let lastSeq = 0;
+  (Array.isArray(state.chatEvents) ? state.chatEvents : []).forEach((event) => {
+    if (!event || String(event.run_id || "") !== String(runId)) return;
+    eventCount += 1;
+    const seq = Number(event.seq);
+    if (Number.isFinite(seq) && seq > lastSeq) lastSeq = seq;
+  });
+  return JSON.stringify([
+    caseId,
+    runId,
+    run?.status || "",
+    run?.ended_at || "",
+    run?.summary || "",
+    eventCount,
+    lastSeq,
+  ]);
+}
+
+async function refreshSelectedReplayIfNeeded(options = {}) {
+  const caseId = state.activeCaseId;
+  const runId = state.selectedRunId;
+  if (!caseId || !runId) return false;
+  if (!state.replay || state.replay.run_id !== runId) return false;
+  if (state._replayLoadingRunId === runId) return false;
+  const signature = selectedRunReplaySignature(caseId, runId);
+  if (!options.force && signature === state._replayObservedSignature) return false;
+  await inspectRun(runId, {
+    skipRouteSync: true,
+    scroll: false,
+    silent: true,
+    keepExisting: true,
+  });
+  return true;
+}
+
 async function inspectRun(runId, options = {}) {
+  const caseId = state.activeCaseId;
+  if (!caseId || !runId) return;
+  const requestId = (Number(state._replayRequestSeq) || 0) + 1;
+  state._replayRequestSeq = requestId;
+  state.selectedRunId = runId;
+  state._replayLoadingRunId = runId;
+  const isStale = () => state.activeCaseId !== caseId || state._replayRequestSeq !== requestId;
   try {
-    state.selectedRunId = runId;
-    state.replay = await api(`/api/cases/${state.activeCaseId}/runs/${runId}/replay`, { method: "POST" });
+    const replay = await api(`/api/cases/${caseId}/runs/${runId}/replay`, { method: "POST" });
+    if (isStale()) return;
+    if (state.selectedRunId !== runId) {
+      if (state._replayLoadingRunId === runId) state._replayLoadingRunId = null;
+      return;
+    }
+    state.replay = replay;
+    if (state._replayLoadingRunId === runId) state._replayLoadingRunId = null;
+    state._replayObservedSignature = selectedRunReplaySignature(caseId, runId);
     renderReplay();
     if (!options.skipRouteSync) syncRoute();
     if (options.scroll !== false) {
-      document.getElementById("replay-panel").scrollIntoView({
+      document.getElementById("replay-panel")?.scrollIntoView({
         behavior: prefersReducedMotion() ? "auto" : "smooth",
         block: "start",
       });
     }
   } catch (error) {
+    if (isStale()) return;
+    if (state._replayLoadingRunId === runId) state._replayLoadingRunId = null;
+    if (state.selectedRunId !== runId) return;
+    if (options.keepExisting && state.replay && state.replay.run_id === runId) {
+      if (!options.silent) toast(error.message, true);
+      return;
+    }
     state.replay = null;
-    if (state.selectedRunId === runId) state.selectedRunId = null;
+    state.selectedRunId = null;
+    state._replayObservedSignature = "";
     renderReplay();
-    toast(error.message, true);
+    if (!options.silent) toast(error.message, true);
   }
 }
 
-export { runsListRenderSignature, replayRenderSignature, branchDiffRenderSignature, renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };
+export { runStatusMarkup, runsListRenderSignature, replayRenderSignature, branchDiffRenderSignature, renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, selectedRunReplaySignature, refreshSelectedReplayIfNeeded, inspectRun };
