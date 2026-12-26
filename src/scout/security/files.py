@@ -4,16 +4,23 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 
-def secure_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
-    """Atomically replace ``path`` with ``data`` using private temp permissions.
+def secure_write_binary(
+    path: Path,
+    write: Callable[[BinaryIO], None],
+    *,
+    mode: int = 0o600,
+) -> None:
+    """Atomically replace ``path`` using a private temp file and a binary writer.
 
-    The temporary file is created with ``mkstemp`` (already mode 0600 on POSIX),
-    explicitly permissioned, fsynced, and atomically renamed into place so the
-    target is never world-readable, even briefly, and never exists half-written.
-    On failure the temporary file is removed and any existing target is intact.
+    The temporary file is created next to the target with ``mkstemp``, forced
+    to ``mode`` (0600 by default), flushed/fsynced, and atomically renamed into
+    place. On any failure the temporary file is removed and an existing target
+    is left untouched.
     """
 
     target = Path(path)
@@ -31,9 +38,13 @@ def secure_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
             pass
         with os.fdopen(fd, "wb") as handle:
             fd_owned = False
-            handle.write(data)
+            write(handle)
             handle.flush()
             os.fsync(handle.fileno())
+        try:
+            os.chmod(temp_name, mode)
+        except OSError:
+            pass
         os.replace(temp_name, target)
         try:
             target.chmod(mode)
@@ -51,6 +62,19 @@ def secure_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
                 os.unlink(temp_name)
             except OSError:
                 pass
+
+
+def secure_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Atomically replace ``path`` with ``data`` using private temp permissions.
+
+    Delegates to :func:`secure_write_binary`, which creates a private temp file,
+    fsyncs, atomically replaces the target, and cleans up on failure.
+    """
+
+    def _write(handle: BinaryIO) -> None:
+        handle.write(data)
+
+    secure_write_binary(path, _write, mode=mode)
 
 
 def secure_write_text(path: Path, text: str, *, mode: int = 0o600) -> None:
@@ -84,4 +108,9 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-__all__ = ["ensure_private_dir", "secure_write_bytes", "secure_write_text"]
+__all__ = [
+    "ensure_private_dir",
+    "secure_write_binary",
+    "secure_write_bytes",
+    "secure_write_text",
+]

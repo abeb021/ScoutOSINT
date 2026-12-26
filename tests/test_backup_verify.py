@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -175,6 +176,17 @@ def test_restore_rejects_invalid_json_config_before_mutation(
     assert not list(target.glob(".restore-staging-*"))
 
 
+def _valid_sqlite_bytes(path: Path, label: str) -> bytes:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE marker (value TEXT NOT NULL)")
+        conn.execute("INSERT INTO marker(value) VALUES (?)", (label,))
+        conn.commit()
+    finally:
+        conn.close()
+    return path.read_bytes()
+
+
 def test_restore_rolls_back_midway_failure_and_removes_stale_wal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -183,7 +195,9 @@ def test_restore_rolls_back_midway_failure_and_removes_stale_wal(
     case_dir.mkdir(parents=True)
     first = case_dir / "case.sqlite"
     second = case_dir / "evidence.json"
-    first.write_bytes(b"old-db")
+    old_db = _valid_sqlite_bytes(tmp_path / "old-build.sqlite", "old-db")
+    new_db = _valid_sqlite_bytes(tmp_path / "new-build.sqlite", "new-db")
+    first.write_bytes(old_db)
     second.write_text("old-evidence", encoding="utf-8")
     wal = case_dir / "case.sqlite-wal"
     shm = case_dir / "case.sqlite-shm"
@@ -195,7 +209,7 @@ def test_restore_rolls_back_midway_failure_and_removes_stale_wal(
     _zip_files(
         archive,
         {
-            "data/cases/case_existing/case.sqlite": b"new-db",
+            "data/cases/case_existing/case.sqlite": new_db,
             "data/cases/case_existing/evidence.json": b"new-evidence",
         },
     )
@@ -212,7 +226,7 @@ def test_restore_rolls_back_midway_failure_and_removes_stale_wal(
     monkeypatch.setattr(os, "replace", flaky_replace)
     with pytest.raises(OSError, match="simulated"):
         restore_backup(archive, target, overwrite=True)
-    assert first.read_bytes() == b"old-db"
+    assert first.read_bytes() == old_db
     assert second.read_text(encoding="utf-8") == "old-evidence"
     assert wal.read_bytes() == b"stale-sidecar"
     assert shm.read_bytes() == b"stale-sidecar"
@@ -223,7 +237,7 @@ def test_restore_rolls_back_midway_failure_and_removes_stale_wal(
     monkeypatch.setattr(os, "replace", real_replace)
     restored = restore_backup(archive, target, overwrite=True)
     assert restored["restored_files"] == 2
-    assert first.read_bytes() == b"new-db"
+    assert first.read_bytes() == new_db
     assert second.read_bytes() == b"new-evidence"
     for sidecar in (wal, shm, journal):
         assert not sidecar.exists()
@@ -414,3 +428,47 @@ def test_backup_refuses_placeholder_secret_defaults_and_keeps_safe_defaults(
         "HOST": "${HOST:-127.0.0.1}",
     }
     assert payload[0]["args"] == ["--host=${HOST:-127.0.0.1}", "--api-key=${OTHER_TOKEN:-}"]
+
+
+def test_backup_archive_is_atomic_private_and_cleans_temp_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import zipfile
+
+    source = tmp_path / "source"
+    case_dir = source / "cases" / "case_demo"
+    case_dir.mkdir(parents=True)
+    (case_dir / "evidence.txt").write_text("payload", encoding="utf-8")
+
+    previous_umask = os.umask(0)
+    try:
+        archive = tmp_path / "private" / "backup.zip"
+        report = create_backup(source, archive)
+    finally:
+        os.umask(previous_umask)
+    assert report["files"] == 1
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+    assert not list(archive.parent.glob(".*.tmp"))
+
+    original_write = zipfile.ZipFile.write
+
+    def failing_write(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise OSError("simulated archive write failure")
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", failing_write)
+    existing = tmp_path / "existing" / "backup.zip"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"existing-bytes")
+    with pytest.raises(OSError, match="simulated archive write failure"):
+        create_backup(source, existing)
+    assert existing.read_bytes() == b"existing-bytes"
+    assert not list(existing.parent.glob(".*.tmp"))
+
+    missing = tmp_path / "missing" / "backup.zip"
+    with pytest.raises(OSError, match="simulated archive write failure"):
+        create_backup(source, missing)
+    assert not missing.exists()
+    assert not list(missing.parent.glob(".*.tmp"))
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", original_write)
