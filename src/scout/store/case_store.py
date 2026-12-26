@@ -19,7 +19,7 @@ import sqlite3
 import threading
 import weakref
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -254,6 +254,9 @@ class CaseStore:
         self._closed = False
         self._db_files_secured = False
         self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
+        self._event_condition = threading.Condition()
+        self._event_version = 0
+        self._event_subscribers: set[Callable[[int], None]] = set()
         _LIVE_STORES.add(self)
         if migrate:
             try:
@@ -624,7 +627,50 @@ class CaseStore:
             self._secure_db_files_once()
             assert event is not None
             self._update_map_cache_for_event(event)
+            self._notify_event_appended()
             return event
+
+    def _notify_event_appended(self) -> None:
+        """Advance the in-process event version and wake local SSE waiters."""
+
+        with self._event_condition:
+            self._event_version += 1
+            version = self._event_version
+            subscribers = tuple(self._event_subscribers)
+            self._event_condition.notify_all()
+        for subscriber in subscribers:
+            try:
+                subscriber(version)
+            except Exception:
+                continue
+
+    def event_version(self) -> int:
+        """Return a monotonically increasing in-process event version."""
+
+        with self._event_condition:
+            return self._event_version
+
+    def wait_for_event_change(self, version: int, timeout: float) -> int:
+        """Wait until the event version changes or *timeout* expires (thread-safe)."""
+
+        if timeout <= 0:
+            return self.event_version()
+        with self._event_condition:
+            if self._event_version == version:
+                self._event_condition.wait(timeout)
+            return self._event_version
+
+    def subscribe_events(self, callback: Callable[[int], None]) -> Callable[[], None]:
+        """Register a thread-safe callback invoked after each appended event."""
+
+        with self._event_condition:
+            self._event_subscribers.add(callback)
+
+        def unsubscribe() -> None:
+            with self._event_condition:
+                self._event_subscribers.discard(callback)
+
+        return unsubscribe
 
     @classmethod
     def _insert_event(
@@ -739,6 +785,54 @@ class CaseStore:
                 (run_id, event_type.value),
             ).fetchone()
         return row is not None
+
+    def has_terminal_event_for_run(
+        self,
+        run_id: str,
+        event_types: Collection[EventType],
+    ) -> bool:
+        """Cheaply check whether a run's terminal event exists.
+
+        Uses the ``(run_id, type, seq)`` index for normal events and falls back to
+        the ``type`` index for legacy terminal events whose ``run_id`` column is
+        null but whose payload carries ``run_id``.
+        """
+
+        types = tuple(event_types)
+        if not types:
+            return False
+        type_values = tuple(event_type.value for event_type in types)
+        placeholders = ",".join("?" for _ in type_values)
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                f"SELECT 1 FROM events WHERE run_id = ? AND type IN ({placeholders}) LIMIT 1",
+                (run_id, *type_values),
+            ).fetchone()
+            if row is not None:
+                return True
+            try:
+                row = conn.execute(
+                    f"SELECT 1 FROM events WHERE run_id IS NULL AND type IN ({placeholders}) "
+                    "AND json_extract(payload_json, '$.run_id') = ? LIMIT 1",
+                    (*type_values, run_id),
+                ).fetchone()
+                if row is not None:
+                    return True
+            except Exception:
+                rows = conn.execute(
+                    f"SELECT payload_json FROM events WHERE run_id IS NULL "
+                    f"AND type IN ({placeholders}) ORDER BY seq DESC LIMIT 500",
+                    type_values,
+                ).fetchall()
+                for legacy_row in rows:
+                    try:
+                        payload = json.loads(legacy_row["payload_json"])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict) and payload.get("run_id") == run_id:
+                        return True
+        return False
 
     def verify_event_chain(self) -> bool:
         expected_prev: str | None = None
@@ -1129,6 +1223,25 @@ class StoreManager:
                 stores = [store] if store is not None else []
             for store in stores:
                 store.close()
+
+    def event_version(self, case_id: str) -> int:
+        """Return the in-process event version for a case store."""
+
+        return self.get_store(case_id).event_version()
+
+    def wait_for_case_event(self, case_id: str, version: int, timeout: float) -> int:
+        """Wait for a case store event version change (thread-safe)."""
+
+        return self.get_store(case_id).wait_for_event_change(version, timeout)
+
+    def subscribe_case_events(
+        self,
+        case_id: str,
+        callback: Callable[[int], None],
+    ) -> Callable[[], None]:
+        """Register an append_event callback for a case; returns unsubscribe."""
+
+        return self.get_store(case_id).subscribe_events(callback)
 
     def _validate_case_id(self, case_id: str) -> None:
         if not _SAFE_ID.match(case_id):

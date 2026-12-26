@@ -73,6 +73,23 @@ class BlobStore:
             raise ValueError(f"blob integrity check failed for {blob_ref}")
         return data
 
+    def read_prefix(self, blob_ref: str, max_bytes: int) -> bytes:
+        """Read at most ``max_bytes`` from a blob without full hash verification.
+
+        This is intended for bounded preview/list rendering; integrity-checked
+        ``get()`` remains the path for raw downloads, exports, and verification.
+        """
+
+        digest = self._digest_from_ref(blob_ref)
+        if max_bytes < 0:
+            raise ValueError("max_bytes must be non-negative")
+        path = self._path_for_digest(digest)
+        try:
+            with path.open("rb") as handle:
+                return handle.read(max_bytes)
+        except FileNotFoundError:
+            raise FileNotFoundError(f"blob not found: {blob_ref}") from None
+
     def path(self, blob_ref: str) -> Path:
         return self._path_for_digest(self._digest_from_ref(blob_ref))
 

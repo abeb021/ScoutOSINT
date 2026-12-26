@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -46,6 +47,8 @@ _FINDING_EVENT_TYPES = {
     EventType.FINDING_REJECTED,
 }
 _TIMELINE_LIMIT = 200
+MAX_DOSSIER_CONTENT_BYTES = 512 * 1024
+_RAW_TEXT_PREVIEW_CHARS = 4096
 _MIRROR_DOMAIN_HINTS = (
     "nitter",
     "tg-archive",
@@ -124,6 +127,35 @@ def _parse_json(raw: bytes) -> tuple[dict[str, Any] | None, str]:
     if isinstance(parsed, dict):
         return parsed, raw_text
     return None, raw_text
+
+
+def _looks_binary(raw: bytes) -> bool:
+    if not raw:
+        return False
+    if b"\x00" in raw:
+        return True
+    sample = raw[:1024]
+    control = sum(1 for byte in sample if byte < 32 and byte not in (9, 10, 13))
+    return control / len(sample) > 0.30
+
+
+def _decode_dossier_content(
+    raw: bytes | None,
+    *,
+    max_content_bytes: int = MAX_DOSSIER_CONTENT_BYTES,
+) -> tuple[dict[str, Any], str]:
+    """Decode bounded content and return (parsed JSON object, preview text)."""
+
+    if raw is None:
+        return {}, ""
+    truncated = len(raw) > max_content_bytes
+    sample = raw[:max_content_bytes]
+    if not sample or _looks_binary(sample):
+        return {}, ""
+    if truncated:
+        return {}, sample.decode("utf-8", errors="replace")[:_RAW_TEXT_PREVIEW_CHARS]
+    parsed, raw_text = _parse_json(sample)
+    return parsed or {}, raw_text[:_RAW_TEXT_PREVIEW_CHARS]
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -398,16 +430,20 @@ def _extract_provider_errors(content: dict[str, Any]) -> tuple[set[str], list[st
     return providers, messages[:10]
 
 
-def _extract_profiles(
+def _build_profiles_and_sources(
     evidence: list[EvidenceRecord],
-    parsed_contents: dict[str, dict[str, Any]],
     case: CaseRecord,
-) -> tuple[list[dict[str, Any]], int]:
+    content_for: Callable[[EvidenceRecord], tuple[dict[str, Any], str]],
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]], dict[str, dict[str, Any]]]:
     profiles: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     fetched_pages: dict[str, dict[str, Any]] = {}
     needles = _target_needles(case)
     irrelevant_filtered = 0
+
+    sources: list[dict[str, Any]] = []
+    source_index: dict[str, dict[str, Any]] = {}
+    by_sha: dict[str, dict[str, Any]] = {}
 
     def _add(
         *,
@@ -477,11 +513,49 @@ def _extract_profiles(
                 existing["provider_errors"].append(message)
 
     for record in evidence:
-        content = parsed_contents.get(record.id)
-        if content is None:
-            continue
+        content, raw_text = content_for(record)
+        content = content or {}
         tool_name = _tool_name_from_parser(record.parser_version)
         retrieved_at = record.retrieved_at.isoformat()
+
+        duplicate_of = by_sha.get(record.sha256) if record.sha256 else None
+        if duplicate_of is not None:
+            duplicate_of["evidence_ids"].append(record.id)
+            duplicate_of["duplicate_evidence_ids"].append(record.id)
+            duplicate_of["duplicate_count"] = len(duplicate_of["duplicate_evidence_ids"])
+            for redaction in record.redactions:
+                if redaction not in duplicate_of["redactions"]:
+                    duplicate_of["redactions"].append(redaction)
+            source_index[record.id] = dict(duplicate_of)
+        else:
+            content_url, domain = _source_url_for_domain(record, content)
+            title = _content_title(content, record.source_url)
+            if domain == "" and content_url:
+                domain = _domain_from_url(content_url)
+            preview = _content_preview(content, raw_text)
+            source = {
+                "id": record.id,
+                "url": content_url or record.source_url,
+                "domain": domain,
+                "title": title,
+                "source_url": record.source_url,
+                "tool_call_id": record.tool_call_id,
+                "tool_name": tool_name,
+                "retrieved_at": retrieved_at,
+                "sha256": record.sha256,
+                "preview": preview,
+                "parser_version": record.parser_version,
+                "size_bytes": record.size_bytes,
+                "redactions": list(record.redactions),
+                "evidence_ids": [record.id],
+                "duplicate_evidence_ids": [],
+                "duplicate_count": 0,
+            }
+            sources.append(source)
+            if record.sha256:
+                by_sha[record.sha256] = source
+            source_index[record.id] = dict(source)
+
         page_urls = [
             value
             for key in ("url", "final_url")
@@ -679,7 +753,7 @@ def _extract_profiles(
 
     result = [profiles[url] for url in order]
     result.sort(key=lambda item: 0 if item["fetched"] else 1)
-    return result, irrelevant_filtered
+    return result, irrelevant_filtered, sources, source_index
 
 
 def _extract_queries(events: list[EventEnvelope]) -> list[dict[str, Any]]:
@@ -723,64 +797,6 @@ def _extract_queries(events: list[EventEnvelope]) -> list[dict[str, Any]]:
             }
         )
     return queries
-
-
-def _build_sources(
-    evidence: list[EvidenceRecord],
-    parsed_contents: dict[str, dict[str, Any]],
-    raw_texts: dict[str, str],
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    sources: list[dict[str, Any]] = []
-    by_id: dict[str, dict[str, Any]] = {}
-    by_sha: dict[str, dict[str, Any]] = {}
-    for record in evidence:
-        content = parsed_contents.get(record.id) or {}
-        raw_text = raw_texts.get(record.id, "")
-        duplicate_of = by_sha.get(record.sha256) if record.sha256 else None
-        if duplicate_of is not None:
-            duplicate_of["evidence_ids"].append(record.id)
-            duplicate_of["duplicate_evidence_ids"].append(record.id)
-            duplicate_of["duplicate_count"] = len(duplicate_of["duplicate_evidence_ids"])
-            for redaction in record.redactions:
-                if redaction not in duplicate_of["redactions"]:
-                    duplicate_of["redactions"].append(redaction)
-            by_id[record.id] = {
-                **duplicate_of,
-                "_content": content,
-            }
-            continue
-        content_url, domain = _source_url_for_domain(record, content)
-        title = _content_title(content, record.source_url)
-        if domain == "" and content_url:
-            domain = _domain_from_url(content_url)
-        tool_name = _tool_name_from_parser(record.parser_version)
-        preview = _content_preview(content, raw_text)
-        source = {
-            "id": record.id,
-            "url": content_url or record.source_url,
-            "domain": domain,
-            "title": title,
-            "source_url": record.source_url,
-            "tool_call_id": record.tool_call_id,
-            "tool_name": tool_name,
-            "retrieved_at": record.retrieved_at.isoformat(),
-            "sha256": record.sha256,
-            "preview": preview,
-            "parser_version": record.parser_version,
-            "size_bytes": record.size_bytes,
-            "redactions": list(record.redactions),
-            "evidence_ids": [record.id],
-            "duplicate_evidence_ids": [],
-            "duplicate_count": 0,
-        }
-        sources.append(source)
-        if record.sha256:
-            by_sha[record.sha256] = source
-        by_id[record.id] = {
-            **source,
-            "_content": content,
-        }
-    return sources, by_id
 
 
 def _build_findings(
@@ -1054,21 +1070,26 @@ def build_dossier(
     evidence: list[EvidenceRecord],
     events: list[EventEnvelope],
     evidence_content: dict[str, bytes] | None = None,
+    *,
+    content_loader: Callable[[EvidenceRecord], bytes | None] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate case data, research map, evidence, and events into a dossier."""
+    """Aggregate case data, research map, evidence, and events into a dossier.
+
+    Evidence content is decoded and parsed one record at a time; callers such as
+    the service can pass a bounded ``content_loader`` instead of preloading all
+    blobs into memory.
+    """
 
     contents = evidence_content or {}
-    parsed_contents: dict[str, dict[str, Any]] = {}
-    raw_texts: dict[str, str] = {}
-    for record in evidence:
-        raw = contents.get(record.id)
-        if raw is None:
-            parsed_contents[record.id] = {}
-            raw_texts[record.id] = ""
-            continue
-        parsed, raw_text = _parse_json(raw)
-        parsed_contents[record.id] = parsed or {}
-        raw_texts[record.id] = raw_text
+
+    def _content_for(record: EvidenceRecord) -> tuple[dict[str, Any], str]:
+        if content_loader is not None:
+            raw = content_loader(record)
+        else:
+            raw = contents.get(record.id)
+        if raw is not None and record.size_bytes > MAX_DOSSIER_CONTENT_BYTES:
+            raw = raw[: MAX_DOSSIER_CONTENT_BYTES + 1]
+        return _decode_dossier_content(raw)
 
     entities_nodes = [node for node in research_map.nodes if isinstance(node, EntityNode)]
     target_node = _resolve_target(case, entities_nodes)
@@ -1128,11 +1149,10 @@ def build_dossier(
         if edge.kind is EdgeKind.SAME_AS
         or (edge.source_id in entity_ids and edge.target_id in entity_ids)
     ]
-    profiles, irrelevant_search_results_filtered = _extract_profiles(
-        evidence, parsed_contents, case
+    profiles, irrelevant_search_results_filtered, sources, source_index = (
+        _build_profiles_and_sources(evidence, case, _content_for)
     )
     queries = _extract_queries(events)
-    sources, source_index = _build_sources(evidence, parsed_contents, raw_texts)
     findings = _build_findings(research_map, source_index)
     timeline = _build_timeline(evidence, source_index, events)
     gaps = [
