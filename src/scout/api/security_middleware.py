@@ -5,12 +5,18 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import warnings
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 DEFAULT_BODY_LIMIT = 5_000_000
 BUNDLE_BODY_LIMIT = 64_000_000
 DEFAULT_ATTACHMENT_LIMIT = 10_000_000
+BODY_SPOOL_THRESHOLD = 1_000_000
+BODY_SPOOL_REPLAY_CHUNK_SIZE = 256 * 1024
+BODY_SPOOL_SCOPE_KEY = "scout.body_spool"
 
 _DEFAULT_ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "testserver"})
 _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
@@ -22,6 +28,14 @@ _SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
 )
 _DEFAULT_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 _ATTACHMENT_PATH_RE = re.compile(r"^/api/cases/[^/]+/attachments$")
+
+
+@dataclass(frozen=True)
+class SpooledRequestBody:
+    """On-disk request body spool exposed to downstream handlers."""
+
+    path: Path
+    size: int
 
 
 def allowed_hosts_from_env() -> set[str]:
@@ -154,62 +168,121 @@ class SecurityGuardMiddleware:
                     send, 413, f"request body exceeds {limit} byte limit", path=path
                 )
                 return
-        body = b""
-        if method in {"POST", "PUT", "PATCH", "DELETE"} or (
+        expect_body = method in {"POST", "PUT", "PATCH", "DELETE"} or (
             raw_length is not None and raw_length not in {b"", b"0"}
-        ):
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                message = await receive()
-                if message.get("type") == "http.disconnect":
-                    return
-                if message.get("type") != "http.request":
-                    continue
-                chunk = message.get("body", b"")
-                if chunk:
-                    total += len(chunk)
-                    if total > limit:
-                        await self._send_error(
-                            send,
-                            413,
-                            f"request body exceeds {limit} byte limit",
-                            path=path,
-                        )
+        )
+        spool_handle: Any | None = None
+        spool_path: str | None = None
+        spool_size = 0
+        body = b""
+        try:
+            if expect_body:
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    message = await receive()
+                    if message.get("type") == "http.disconnect":
                         return
-                    chunks.append(chunk)
-                if not message.get("more_body", False):
-                    break
-            if len(chunks) == 1:
-                body = chunks[0]
-            elif chunks:
-                body = b"".join(chunks)
+                    if message.get("type") != "http.request":
+                        continue
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        total += len(chunk)
+                        if total > limit:
+                            await self._send_error(
+                                send,
+                                413,
+                                f"request body exceeds {limit} byte limit",
+                                path=path,
+                            )
+                            return
+                        if spool_handle is None and total > BODY_SPOOL_THRESHOLD:
+                            fd, spool_path = tempfile.mkstemp(prefix="scout-body-", suffix=".spool")
+                            spool_handle = os.fdopen(fd, "w+b")
+                            if chunks:
+                                spool_handle.write(b"".join(chunks))
+                                chunks.clear()
+                            spool_handle.write(chunk)
+                        elif spool_handle is not None:
+                            spool_handle.write(chunk)
+                        else:
+                            chunks.append(chunk)
+                    if not message.get("more_body", False):
+                        break
+                if spool_handle is not None:
+                    spool_handle.flush()
+                    spool_handle.seek(0)
+                    spool_size = total
+                elif len(chunks) == 1:
+                    body = chunks[0]
+                elif chunks:
+                    body = b"".join(chunks)
 
-        async def wrapped_send(message: dict[str, Any]) -> None:
-            if message.get("type") == "http.response.start":
-                headers = _inject_headers(
-                    list(message.get("headers") or []),
-                    cache_control=_cache_control_for(path),
-                )
-                message = {**message, "headers": headers}
-            await send(message)
+            async def wrapped_send(message: dict[str, Any]) -> None:
+                if message.get("type") == "http.response.start":
+                    headers = _inject_headers(
+                        list(message.get("headers") or []),
+                        cache_control=_cache_control_for(path),
+                    )
+                    message = {**message, "headers": headers}
+                await send(message)
 
-        if body == b"" and method not in {"POST", "PUT", "PATCH", "DELETE"}:
-            await self.app(scope, receive, wrapped_send)
-            return
-        replay_sent = False
+            if spool_handle is None and body == b"" and not expect_body:
+                await self.app(scope, receive, wrapped_send)
+                return
+            if spool_handle is not None and spool_path is not None:
+                app_scope = {
+                    **scope,
+                    BODY_SPOOL_SCOPE_KEY: SpooledRequestBody(
+                        path=Path(spool_path), size=spool_size
+                    ),
+                }
+            else:
+                app_scope = scope
+            replay_sent = False
+            replay_remaining = spool_size
 
-        async def replay_receive() -> dict[str, Any]:
-            nonlocal replay_sent
-            if not replay_sent:
-                replay_sent = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            message = await receive()
-            if isinstance(message, dict):
-                return message
-            return {"type": "http.request", "body": b"", "more_body": False}
+            async def replay_receive() -> dict[str, Any]:
+                nonlocal replay_sent, replay_remaining
+                if spool_handle is not None:
+                    if not replay_sent:
+                        chunk = spool_handle.read(
+                            min(BODY_SPOOL_REPLAY_CHUNK_SIZE, replay_remaining)
+                        )
+                        replay_remaining -= len(chunk)
+                        if replay_remaining <= 0:
+                            replay_sent = True
+                        return {
+                            "type": "http.request",
+                            "body": chunk,
+                            "more_body": replay_remaining > 0,
+                        }
+                    message = await receive()
+                    if isinstance(message, dict):
+                        return message
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                if not replay_sent:
+                    replay_sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                message = await receive()
+                if isinstance(message, dict):
+                    return message
+                return {"type": "http.request", "body": b"", "more_body": False}
 
-        await self.app(scope, replay_receive, wrapped_send)
+            await self.app(app_scope, replay_receive, wrapped_send)
+        finally:
+            if spool_handle is not None:
+                try:
+                    spool_handle.close()
+                except Exception:
+                    pass
+            if spool_path is not None:
+                try:
+                    os.unlink(spool_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
 
     async def _send_error(self, send: Any, status: int, detail: str, *, path: str = "") -> None:
         payload = json.dumps({"detail": detail}).encode("utf-8")
@@ -230,4 +303,11 @@ class SecurityGuardMiddleware:
         await send({"type": "http.response.body", "body": payload, "more_body": False})
 
 
-__all__ = ["SecurityGuardMiddleware", "allowed_hosts_from_env", "body_limit_for"]
+__all__ = [
+    "BODY_SPOOL_SCOPE_KEY",
+    "BODY_SPOOL_THRESHOLD",
+    "SecurityGuardMiddleware",
+    "SpooledRequestBody",
+    "allowed_hosts_from_env",
+    "body_limit_for",
+]
