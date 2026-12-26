@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -41,6 +42,19 @@ def test_ci_enforces_lockfile_and_javascript_checks() -> None:
     assert "skipping JavaScript checks" not in ci
     assert "node scripts/check_js_modules.mjs" in ci
     assert "node --test tests/js/*.test.mjs" in ci
+    setup_node_index = ci.index("actions/setup-node@")
+    pytest_index = ci.index("uv run pytest")
+    js_checks_index = ci.index("JavaScript syntax, module graph, and unit checks")
+    assert setup_node_index < pytest_index < js_checks_index
+    assert "tests/test_ui_static.py" not in ci
+
+
+def test_ci_container_smoke_opts_in_to_remote_ui() -> None:
+    ci = _read(".github/workflows/ci.yml")
+    assert re.search(
+        r"docker run[^\n]*-e\s+SCOUT_ALLOW_REMOTE_UI=1[^\n]*scout-osint:ci",
+        ci,
+    )
 
 
 def test_dockerfile_reproducible_and_hardened() -> None:
@@ -58,7 +72,12 @@ def test_dockerfile_reproducible_and_hardened() -> None:
     assert re.search(r"^HEALTHCHECK\b", dockerfile, flags=re.MULTILINE)
     assert "urllib.request" in dockerfile
     assert "/data" in dockerfile
-    assert '"--allow-remote-ui"' in dockerfile or "SCOUT_ALLOW_REMOTE_UI=1" in dockerfile
+    cmd_match = re.search(r"^CMD\s+(\[.*\])$", dockerfile, flags=re.MULTILINE)
+    assert cmd_match is not None
+    cmd = json.loads(cmd_match.group(1))
+    assert cmd == ["scout", "serve", "--host", "0.0.0.0", "--port", "8765"]
+    assert "--allow-remote-ui" not in cmd
+    assert not any("SCOUT_ALLOW_REMOTE_UI" in part for part in cmd)
 
 
 def test_compose_runs_hardened() -> None:
@@ -79,6 +98,8 @@ def test_compose_runs_hardened() -> None:
     assert re.search(r"^\s*mem_limit:\s*\S+$", compose, flags=re.MULTILINE)
     assert re.search(r"^\s*cpus:\s*[0-9.]+$", compose, flags=re.MULTILINE)
     assert "./scout-data:/data" in compose
+    assert re.search(r'^\s*SCOUT_ALLOW_REMOTE_UI:\s*"?1"?$', compose, flags=re.MULTILINE)
+    assert "local owner API token" in compose
 
 
 def test_systemd_unit_hardened_and_writable_data_path_kept() -> None:
