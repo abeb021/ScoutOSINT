@@ -117,8 +117,7 @@
 
 /* Link chart canvas and card states */
 :root[data-theme="light"] .link-chart-wrap {
-  background-color: var(--diagram-grid);
-  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background: var(--diagram-grid);
 }
 :root[data-theme="light"] .lc-node:hover .lc-card,
 :root[data-theme="light"] .lc-node.is-hovered .lc-card { fill: var(--diagram-card-hover); }

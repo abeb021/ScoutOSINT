@@ -60,8 +60,7 @@
   .dossier-hero-top,
   .dossier-card-grid,
   .dossier-two-col,
-  .dossier-nav-grid,
-  .dossier-empty-steps { grid-template-columns: 1fr; }
+  .dossier-nav-grid { grid-template-columns: 1fr; }
   .dossier-nav-card:last-child:nth-child(odd) { grid-column: auto; }
   .dossier-timeline-item { grid-template-columns: 110px 14px minmax(0, 1fr); }
   .app-shell { grid-template-columns: 1fr; }
@@ -89,7 +88,6 @@
   .ai-banner { margin: 10px 16px 0; }
   .report-summary-grid { grid-template-columns: repeat(3, 1fr); }
   .metrics-grid { grid-template-columns: repeat(2, 1fr); }
-  .empty-steps { grid-template-columns: 1fr; }
   .main { padding: 18px 16px 64px; }
   .topbar { padding: 10px 16px; flex-wrap: wrap; }
   .empty-card { padding: 26px 20px; }
@@ -109,7 +107,6 @@
   .dossier-fact { grid-template-columns: 64px minmax(0, 1fr); }
   .dossier-timeline-item { grid-template-columns: 1fr; gap: 4px; }
   .dossier-timeline-dot { display: none; }
-  .dossier-stats { grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); }
   .run-panel-head { flex-direction: column; }
   .source-actions .btn { flex: 1 1 auto; justify-content: center; }
   .ai-banner-copy { flex-direction: column; gap: 6px; }
@@ -131,16 +128,13 @@
   }
   body .artifacts-body .tab-panel.card { padding: 1px 0 10px; }
   body .evidence-detail { padding: 11px; }
-  body .empty-starters,
-  body .chat-starters-grid { grid-template-columns: 1fr; }
   body .chat-hero { padding: 20px 14px 18px; }
   body .chat-composer-hint { flex-direction: column; gap: 2px; }
   body .chat-pane .chat-msg .chat-bubble { max-width: 94%; }
   body .chat-pane .chat-msg.user .chat-msg-stack { max-width: 94%; }
   body .chat-pane .chat-msg-stack { max-width: calc(100% - 36px); }
   body .chat-activity-wrap,
-  body .chat-approval-wrap,
-  body .chat-starters { margin-left: 0; max-width: 100%; }
+  body .chat-approval-wrap { margin-left: 0; max-width: 100%; }
   body .chat-pane .composer-select { max-width: 128px; }
   body .chat-pane { padding: 12px 10px 10px; }
   body .chat-composer-controls { flex-wrap: wrap; }

@@ -107,7 +107,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 9px;
-  letter-spacing: 0.06em;
 }
 .identity-legend-item {
   display: inline-flex;
@@ -145,9 +144,7 @@
   max-height: min(72vh, 700px);
   overflow: auto;
   border-radius: 12px;
-  background-color: var(--diagram-grid, #101113);
-  background-image: radial-gradient(var(--grid-dot, rgba(255, 255, 255, 0.055)) 1px, transparent 1px);
-  background-size: 18px 18px;
+  background: var(--diagram-grid, #101113);
   border: 1px solid var(--border);
   padding: 8px;
   margin-bottom: 10px;
@@ -302,7 +299,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 9px;
-  letter-spacing: 0.05em;
   padding-top: 2px;
 }
 .identity-fact .val { color: var(--text); min-width: 0; }
@@ -315,7 +311,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 9.5px;
-  letter-spacing: 0.06em;
 }
 .identity-section-title .count {
   padding: 1px 5px;
@@ -381,7 +376,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 8.5px;
-  letter-spacing: 0.06em;
 }
 .identity-endpoint-btn .val {
   display: block;
@@ -416,7 +410,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 9px;
-  letter-spacing: 0.04em;
 }
 .identity-mini-list { display: flex; flex-direction: column; gap: 5px; }
 .identity-mini-item {
@@ -447,9 +440,9 @@
   height: 34px;
   overflow: hidden;
   border-radius: 11px;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-3));
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
-  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  color: var(--text);
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
@@ -528,7 +521,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 8.5px;
-  letter-spacing: 0.04em;
 }
 .entity-node-badges { margin-top: 1px; }
 .graph-svg .g-node-entity { cursor: pointer; }
@@ -556,7 +548,6 @@
 .graph-svg .g-entity-kind {
   font-family: var(--sans);
   font-size: 8.5px;
-  letter-spacing: 0.05em;
   pointer-events: none;
 }
 .graph-svg .g-entity-photo { pointer-events: none; }
@@ -588,7 +579,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 9px;
-  letter-spacing: 0.05em;
   padding-top: 2px;
 }
 .entity-identity-field .val { color: var(--text); min-width: 0; }

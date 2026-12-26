@@ -188,7 +188,6 @@ textarea {
 .provider-pill,
 .artifact-more-btn,
 .chip-link,
-.starter-card,
 .preset-card,
 .search-result,
 .watchlist-card,
@@ -289,9 +288,6 @@ textarea {
 }
 #case-view:not(.hidden) .chat-pane {
   animation: scout-fade-in var(--motion-slow) var(--ease-decelerate) both;
-}
-.empty-hero-mark {
-  transition: transform var(--motion-medium) var(--ease-decelerate);
 }
 
 /* Buttons & controls ------------------------------------------------------ */
@@ -460,7 +456,6 @@ textarea {
 .profile-card:hover,
 .entity-card:hover,
 .source-card:hover,
-.starter-card:hover,
 .preset-card:hover {
   border-color: var(--border-strong);
 }
@@ -598,8 +593,6 @@ textarea {
   .node-card:active,
   .preset-card:hover,
   .preset-card:active,
-  .starter-card:hover,
-  .starter-card:active,
   .provider-pill:hover,
   .provider-pill:active,
   .provider-row:hover,

@@ -89,7 +89,7 @@ def test_host_allowlist_blocks_dns_rebinding_and_headers_hardened(tmp_path: Path
     with make_api(tmp_path) as (client, _service):
         blocked = client.get("/", headers={"Host": "evil.example"})
         assert blocked.status_code == 400
-        assert "Scout — Local OSINT Harness" not in blocked.text
+        assert "<title>Scout</title>" not in blocked.text
         blocked_api = client.get("/api/health", headers={"Host": "evil.example:8765"})
         assert blocked_api.status_code == 400
         assert client.get("/api/health", headers={"Host": "[::1]evil"}).status_code == 400

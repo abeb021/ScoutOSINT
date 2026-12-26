@@ -1,7 +1,7 @@
 import { loadReport } from "./actions.js";
 import { loadBenchmark } from "./benchmark.js";
 import { closeDeliveryMenu, processQueuedMessages, renderChat, resetToNewChat, updateComposerState } from "./chat.js";
-import { api, createSingleFlight, esc, eventDataDirtyFlags, fmtTime, mergeEventLists, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
+import { SINGLE_FLIGHT_NO_MERGE, api, createSingleFlight, esc, eventDataDirtyFlags, fmtTime, humanizeStatusLabel, mergeEventLists, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
 import { renderDiagram } from "./diagram.js";
 import { renderDossier } from "./dossier.js";
 import { renderEvidenceCompare, renderEvidenceDetail, renderEvidenceList, selectEvidence } from "./evidence.js";
@@ -9,7 +9,7 @@ import { renderMap } from "./map.js";
 import { renderComposerModelSelectors } from "./providers.js";
 import { renderReport } from "./report.js";
 import { renderReview } from "./review.js";
-import { inspectRun, renderRuns } from "./runs.js";
+import { inspectRun, refreshSelectedReplayIfNeeded, renderRuns } from "./runs.js";
 import { closeSearchOverlay, openSearchOverlay } from "./search.js";
 import { ensureLiveStream, stopLiveUpdates } from "./stream.js";
 import { loadTeam } from "./team.js";
@@ -78,7 +78,7 @@ function renderHeader() {
   const latest = state.runs[0];
   const pill = document.getElementById("active-run-status");
   if (latest) {
-    pill.textContent = `Latest run: ${latest.status}`;
+    pill.textContent = `Latest run: ${humanizeStatusLabel(latest.status)}`;
     pill.className = `run-status-pill status-${latest.status}`;
   } else {
     pill.className = "run-status-pill hidden";
@@ -450,6 +450,10 @@ async function selectCase(caseId, options = {}) {
   resetDataDirty(caseId);
   state._eventsSyncCaseId = null;
   state._eventsAfterSeq = 0;
+  state._dossierRequestSeq = (Number(state._dossierRequestSeq) || 0) + 1;
+  state._replayRequestSeq = (Number(state._replayRequestSeq) || 0) + 1;
+  state._replayLoadingRunId = null;
+  state._replayObservedSignature = "";
   state.forcedArtifactsTab = null;
   resetRenderCache();
   state._chatRenderedNodes = null;
@@ -476,6 +480,9 @@ async function selectCase(caseId, options = {}) {
   state.dossier = null;
   state.diagram = null;
   state.dossierLoading = true;
+  state.dossierError = "";
+  state.identityError = "";
+  state.diagramError = "";
   state.chatEvents = [];
   state.chatSignature = "";
   state._chatSeenKeys = null;
@@ -514,12 +521,17 @@ async function selectCase(caseId, options = {}) {
   try {
     state.activeCase = await api(`/api/cases/${caseId}`);
     if (state.activeCaseId !== caseId) return false;
-    await refreshCaseData(false);
+    await refreshCaseData(false, {
+      dirtyKeys: DATA_DIRTY_KEYS.filter((key) => key !== "case"),
+      skipCase: true,
+    });
+    if (state.activeCaseId !== caseId) return false;
     state.dossierLoading = false;
     if (hasActiveRun()) schedulePoll();
     if (!options.skipRouteSync) syncRoute();
     return true;
   } catch (error) {
+    if (state.activeCaseId !== caseId) return false;
     state.dossierLoading = false;
     toast(error.message, true);
     return false;
@@ -529,26 +541,36 @@ async function selectCase(caseId, options = {}) {
 async function loadDossier(silent = true) {
   const caseId = state.activeCaseId;
   if (!caseId) return;
+  const requestSeq = (Number(state._dossierRequestSeq) || 0) + 1;
+  state._dossierRequestSeq = requestSeq;
+  const isCurrent = () => state.activeCaseId === caseId && state._dossierRequestSeq === requestSeq;
   state.dossierLoading = true;
+  state.dossierError = "";
   try {
     const dossier = await api(`/api/cases/${caseId}/dossier`);
-    if (state.activeCaseId !== caseId) return;
+    if (!isCurrent()) return;
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
+    state.dossierError = "";
     state.dossierLoading = false;
     if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
     else if (state.activeTab === "dossier") resetRenderCache("dossier");
     updateCounts();
     updateArtifactVisibility();
-  } catch (_) {
-    state.dossierLoading = false;
-    if (state.activeCaseId === caseId && state.activeTab === "dossier") {
-      if (state.artifactsOpen) renderDossier();
-      else resetRenderCache("dossier");
-      updateCounts();
-      updateArtifactVisibility();
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (isAbortError(error)) {
+      state.dossierLoading = false;
+      return;
     }
-  } finally {
+    state.dossierError = (error && error.message) ? String(error.message) : "Could not load dossier";
     state.dossierLoading = false;
+    if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
+    else if (state.activeTab === "dossier") resetRenderCache("dossier");
+    updateCounts();
+    updateArtifactVisibility();
+    if (!silent) toast(`Could not load dossier: ${state.dossierError}`, true);
+  } finally {
+    if (isCurrent()) state.dossierLoading = false;
   }
 }
 
@@ -618,20 +640,23 @@ function cancelCaseRefresh() {
   }
 }
 
-function maxEventSeq(events) {
-  let latest = 0;
-  (Array.isArray(events) ? events : []).forEach((event) => {
-    const seq = Number(event && event.seq);
-    if (Number.isFinite(seq) && seq > latest) latest = seq;
-  });
-  return latest;
+function contiguousEventCursor(startSeq, events) {
+  let cursor = Number(startSeq) || 0;
+  const seqs = (Array.isArray(events) ? events : [])
+    .map((event) => Number(event && event.seq))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  for (const seq of seqs) {
+    if (seq <= cursor) continue;
+    if (seq === cursor + 1) cursor = seq;
+    else break;
+  }
+  return cursor;
 }
 
 async function fetchCaseEventsIncremental(caseId, signal) {
   const sameCase = state._eventsSyncCaseId === caseId;
-  let afterSeq = sameCase
-    ? Math.max(Number(state._eventsAfterSeq) || 0, maxEventSeq(state.chatEvents))
-    : 0;
+  let afterSeq = sameCase ? (Number(state._eventsAfterSeq) || 0) : 0;
   const collected = [];
   let hasMore = true;
   let pageCount = 0;
@@ -642,11 +667,8 @@ async function fetchCaseEventsIncremental(caseId, signal) {
       const filtered = payload.filter((event) => (
         Number.isFinite(Number(event?.seq)) ? Number(event.seq) > afterSeq : true
       ));
-      if (filtered.length) {
-        collected.push(...filtered);
-        const lastSeq = Number(filtered[filtered.length - 1]?.seq);
-        if (Number.isFinite(lastSeq)) afterSeq = Math.max(afterSeq, lastSeq);
-      }
+      if (filtered.length) collected.push(...filtered);
+      afterSeq = contiguousEventCursor(afterSeq, filtered);
       hasMore = false;
       pageCount += 1;
       continue;
@@ -663,21 +685,20 @@ async function fetchCaseEventsIncremental(caseId, signal) {
       Number.isFinite(Number(event?.seq)) ? Number(event.seq) > afterSeq : true
     ));
     if (filtered.length) collected.push(...filtered);
-    const lastSeq = filtered.length ? Number(filtered[filtered.length - 1]?.seq) : afterSeq;
     const nextAfter = Number(payload.next_after_seq);
     const next = Number.isFinite(nextAfter)
       ? Math.max(afterSeq, nextAfter)
-      : (Number.isFinite(lastSeq) ? Math.max(afterSeq, lastSeq) : afterSeq);
+      : contiguousEventCursor(afterSeq, filtered);
     hasMore = Boolean(payload.has_more) && next > afterSeq;
     afterSeq = next;
     pageCount += 1;
   }
   if (sameCase) {
-    state._eventsAfterSeq = Math.max(afterSeq, maxEventSeq(collected), Number(state._eventsAfterSeq) || 0);
+    state._eventsAfterSeq = Math.max(afterSeq, Number(state._eventsAfterSeq) || 0);
     state.chatEvents = mergeEventLists(state.chatEvents, collected);
   } else {
     state._eventsSyncCaseId = caseId;
-    state._eventsAfterSeq = Math.max(afterSeq, maxEventSeq(collected));
+    state._eventsAfterSeq = afterSeq;
     state.chatEvents = mergeEventLists([], collected);
   }
   return collected;
@@ -687,7 +708,15 @@ function isAbortError(error) {
   return Boolean(error && (error.name === "AbortError" || error.code === 20));
 }
 
-const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
+function sliceErrorMessage(error, fallback) {
+  return error && error.message ? String(error.message) : fallback;
+}
+
+function sliceRequest(path, signal) {
+  return api(path, { signal }).then((value) => ({ ok: true, value })).catch((error) => ({ ok: false, error }));
+}
+
+const refreshCoalescer = createSingleFlight(async ({ caseId, silent, skipCase = false }) => {
   if (!caseId || state.activeCaseId !== caseId) return;
   const epoch = Number(state._refreshEpoch) || 0;
   const controller = new AbortController();
@@ -719,34 +748,60 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
     const flags = {};
     DATA_DIRTY_KEYS.forEach((key) => { flags[key] = snapshot[key] > 0; });
     const requests = [];
-    if (flags.case) requests.push(["activeCase", api(`/api/cases/${caseId}`, { signal: controller.signal })]);
+    if (flags.case && !skipCase) requests.push(["activeCase", api(`/api/cases/${caseId}`, { signal: controller.signal })]);
     if (flags.map) requests.push(["map", api(`/api/cases/${caseId}/map`, { signal: controller.signal })]);
     if (flags.evidence) requests.push(["evidence", api(`/api/cases/${caseId}/evidence`, { signal: controller.signal })]);
     if (flags.approvals) requests.push(["approvals", api(`/api/cases/${caseId}/approvals`, { signal: controller.signal })]);
     if (flags.runs) requests.push(["runs", api(`/api/cases/${caseId}/runs`, { signal: controller.signal })]);
     if (flags.identity) {
-      requests.push(["identityResult", api(`/api/cases/${caseId}/identity/candidates`, { signal: controller.signal }).catch(() => ({ candidates: [] }))]);
+      requests.push(["identityResult", sliceRequest(`/api/cases/${caseId}/identity/candidates`, controller.signal)]);
     }
     if (flags.dossier) {
-      requests.push(["dossier", api(`/api/cases/${caseId}/dossier`, { signal: controller.signal }).catch(() => null)]);
+      requests.push(["dossier", sliceRequest(`/api/cases/${caseId}/dossier`, controller.signal)]);
     }
     if (flags.diagram) {
-      requests.push(["diagram", api(`/api/cases/${caseId}/diagram`, { signal: controller.signal }).catch(() => null)]);
+      requests.push(["diagram", sliceRequest(`/api/cases/${caseId}/diagram`, controller.signal)]);
     }
     const resolved = requests.length
       ? await Promise.all(requests.map(([key, promise]) => promise.then((value) => ({ key, value }))))
       : [];
     if (controller.signal.aborted || state.activeCaseId !== caseId || (Number(state._refreshEpoch) || 0) !== epoch) return;
     const wasActive = hasActiveRun();
+    const failedDirtyKeys = new Set();
     resolved.forEach(({ key, value }) => {
       if (key === "activeCase") state.activeCase = value;
       else if (key === "map") state.map = value;
       else if (key === "evidence") state.evidence = value;
       else if (key === "approvals") state.approvals = value;
       else if (key === "runs") state.runs = value;
-      else if (key === "identityResult") state.identityCandidates = (value && value.candidates) || [];
-      else if (key === "dossier") state.dossier = value && typeof value === "object" ? value : null;
-      else if (key === "diagram") state.diagram = value && typeof value === "object" ? value : null;
+      else if (key === "identityResult") {
+        if (value && value.ok) {
+          state.identityCandidates = (value.value && value.value.candidates) || [];
+          state.identityError = "";
+        } else {
+          state.identityError = sliceErrorMessage(value && value.error, "Could not load identity candidates");
+          failedDirtyKeys.add("identity");
+          if (!silent) toast(`Could not load identity candidates: ${state.identityError}`, true);
+        }
+      } else if (key === "dossier") {
+        if (value && value.ok) {
+          state.dossier = value.value && typeof value.value === "object" ? value.value : null;
+          state.dossierError = "";
+        } else {
+          state.dossierError = sliceErrorMessage(value && value.error, "Could not load dossier");
+          failedDirtyKeys.add("dossier");
+          if (!silent) toast(`Could not load dossier: ${state.dossierError}`, true);
+        }
+      } else if (key === "diagram") {
+        if (value && value.ok) {
+          state.diagram = value.value && typeof value.value === "object" ? value.value : null;
+          state.diagramError = "";
+        } else {
+          state.diagramError = sliceErrorMessage(value && value.error, "Could not load diagram");
+          failedDirtyKeys.add("diagram");
+          if (!silent) toast(`Could not load diagram: ${state.diagramError}`, true);
+        }
+      }
     });
     if (flags.evidence && Array.isArray(state.evidence) && state.selectedEvidenceId
       && !state.evidence.some((item) => item.id === state.selectedEvidenceId)) {
@@ -760,6 +815,10 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
         const applied = Number(snapshot[key]) || 0;
         counters[key] = Math.max(0, (Number(counters[key]) || 0) - applied);
       });
+      failedDirtyKeys.forEach((key) => {
+        const applied = Number(snapshot[key]) || 0;
+        if (applied) counters[key] = (Number(counters[key]) || 0) + applied;
+      });
     }
     if (!silent || !isEditing()) {
       renderCaseData();
@@ -767,10 +826,13 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
       renderChat();
       updateComposerState();
     }
+    await refreshSelectedReplayIfNeeded();
+    if (controller.signal.aborted || state.activeCaseId !== caseId || (Number(state._refreshEpoch) || 0) !== epoch) return;
     const nowActive = hasActiveRun();
     if (wasActive && !nowActive) {
       await loadCases();
-      if (state.activeTab === "report" && state.artifactsOpen) await loadReport(true);
+      if (state.activeCaseId !== caseId) return;
+      if (state.activeTab === "report") await loadReport(true);
       if (state.activeTab === "review") {
         if (state.artifactsOpen) renderReview();
         else resetRenderCache("review");
@@ -793,8 +855,12 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
 }, {
   mergeArgs: (previous, next) => {
     if (!previous || !next) return next;
-    if (previous.caseId !== next.caseId) return next;
-    return { caseId: next.caseId, silent: Boolean(previous.silent && next.silent) };
+    if (previous.caseId !== next.caseId) return SINGLE_FLIGHT_NO_MERGE;
+    return {
+      caseId: next.caseId,
+      silent: Boolean(previous.silent && next.silent),
+      skipCase: Boolean(previous.skipCase && next.skipCase),
+    };
   },
 });
 
@@ -802,9 +868,14 @@ function refreshCaseData(silent = false, options = {}) {
   const caseId = state.activeCaseId;
   if (!caseId) return Promise.resolve();
   if (!options.eventDirty) {
-    markCaseDataDirty(DATA_DIRTY_KEYS, caseId);
+    const dirtyKeys = Array.isArray(options.dirtyKeys) ? options.dirtyKeys : DATA_DIRTY_KEYS;
+    markCaseDataDirty(dirtyKeys, caseId);
   }
-  return refreshCoalescer.run({ caseId, silent });
+  return refreshCoalescer.run({
+    caseId,
+    silent: Boolean(silent),
+    skipCase: Boolean(options.skipCase),
+  });
 }
 
 function schedulePoll() {
@@ -831,16 +902,21 @@ function stopPollTimer() {
 }
 
 async function pollTick() {
-  if (!state.activeCaseId) {
+  const caseId = state.activeCaseId;
+  if (!caseId) {
     stopPollTimer();
     return;
   }
   await refreshCaseData(true, { eventDirty: true });
+  if (state.activeCaseId !== caseId) return;
   if (!hasActiveRun()) {
     stopPollTimer();
     await refreshCaseData(false);
+    if (state.activeCaseId !== caseId) return;
     await loadCases();
-    if (state.activeTab === "report" && state.artifactsOpen) await loadReport(true);
+    if (state.activeCaseId !== caseId) return;
+    if (state.activeTab === "report") await loadReport(true);
+    if (state.activeCaseId !== caseId) return;
     if (state.activeTab === "dossier") {
       if (state.artifactsOpen) renderDossier();
       else resetRenderCache("dossier");
@@ -1041,6 +1117,7 @@ function openModal(title, html, legacyHtml) {
     title = html;
     html = legacyHtml;
   }
+  state._modalRequestSeq = (Number(state._modalRequestSeq) || 0) + 1;
   const active = document.activeElement;
   const overlay = document.getElementById("modal-overlay");
   const topbarMenu = document.getElementById("topbar-menu");
@@ -1083,6 +1160,7 @@ function closeModal() {
   clearTimeout(modalCloseTimer);
   modalCloseTimer = null;
   state.modalMode = null;
+  state._modalRequestSeq = (Number(state._modalRequestSeq) || 0) + 1;
 
   const restoreFocus = () => {
     if (modalLastFocused && modalLastFocused.isConnected && modalLastFocused.offsetParent !== null) {
@@ -1175,4 +1253,4 @@ function openNewCaseModal() {
   });
 }
 
-export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };
+export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, contiguousEventCursor, fetchCaseEventsIncremental, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };

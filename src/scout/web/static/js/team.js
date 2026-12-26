@@ -20,11 +20,13 @@ function teamRoleOptionLabel(role) {
 async function loadMe() {
   try {
     state.actor = await api("/api/me");
+    state.actorError = "";
     const badge = document.getElementById("actor-badge");
-    badge.textContent = `actor: ${state.actor.name}, ${teamRoleLabel(state.actor.role)}`;
+    if (badge) badge.textContent = `actor: ${state.actor.name}, ${teamRoleLabel(state.actor.role)}`;
     renderTeam();
-  } catch (_) {
-    // ignore; auth errors handled elsewhere
+  } catch (error) {
+    state.actorError = (error && error.message) ? String(error.message) : "Could not load current actor";
+    renderTeam();
   }
 }
 
@@ -32,20 +34,13 @@ async function loadTeam() {
   try {
     const data = await api("/api/team");
     state.team = data.members || [];
+    state.teamError = "";
     const counter = document.getElementById("tab-count-team");
     if (counter) counter.textContent = state.team.length;
     renderTeam();
   } catch (error) {
-    const box = document.getElementById("team-body");
-    if (box) {
-      box.innerHTML = `
-        <div class="empty-note" role="alert">
-          Could not load team members: ${esc(error.message)}
-          <br><button type="button" class="btn btn-ghost btn-sm" id="retry-team-btn">Retry</button>
-        </div>
-      `;
-      box.querySelector("#retry-team-btn")?.addEventListener("click", () => loadTeam());
-    }
+    state.teamError = (error && error.message) ? String(error.message) : "Could not load team members";
+    renderTeam();
     toast(error.message, true);
   }
 }
@@ -53,8 +48,24 @@ async function loadTeam() {
 function renderTeam() {
   const box = document.getElementById("team-body");
   if (!box) return;
-  if (isRenderUnchanged("team", JSON.stringify([state.team, state.actor, state.newMemberToken]))) return;
+  if (isRenderUnchanged("team", JSON.stringify([
+    state.team,
+    state.actor,
+    state.newMemberToken,
+    state.teamError || "",
+    state.actorError || "",
+  ]))) return;
   if (!state.team) {
+    if (state.teamError) {
+      box.innerHTML = `
+        <div class="empty-note" role="alert">
+          Could not load team members: ${esc(state.teamError)}
+          <br><button type="button" class="btn btn-ghost btn-sm" id="retry-team-btn">Retry</button>
+        </div>
+      `;
+      box.querySelector("#retry-team-btn")?.addEventListener("click", () => loadTeam());
+      return;
+    }
     box.innerHTML = `<div class="empty-note" role="status">Loading team…</div>`;
     return;
   }
@@ -95,7 +106,7 @@ function renderTeam() {
         </div>
       </div>`
     : "";
-  const addForm = canManage
+  const addForm = actor && canManage
     ? `<div class="item-card">
         <h3>Add local member</h3>
         <div class="form-grid">
@@ -112,8 +123,26 @@ function renderTeam() {
           <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member and token</button>
         </div>
       </div>`
-    : `<div class="empty-note">Admin role required to manage team members.</div>`;
+    : state.actorError
+      ? `<div class="empty-note">Actor information unavailable. Resolve the error above to manage team members.</div>`
+      : !actor
+        ? `<div class="empty-note" role="status">Loading actor information…</div>`
+        : `<div class="empty-note">Admin role required to manage team members.</div>`;
+  const teamErrorNotice = state.teamError
+    ? `<div class="empty-note" role="alert" style="margin-bottom:14px">
+        Could not refresh team members: ${esc(state.teamError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="retry-team-btn">Retry</button>
+      </div>`
+    : "";
+  const actorErrorNotice = state.actorError
+    ? `<div class="empty-note" role="alert" style="margin-bottom:14px">
+        Could not load current actor: ${esc(state.actorError)}
+        <br><button type="button" class="btn btn-ghost btn-sm" id="retry-actor-btn">Retry</button>
+      </div>`
+    : "";
   box.innerHTML = `
+    ${teamErrorNotice}
+    ${actorErrorNotice}
     <div class="kv-table-wrapper" style="margin-bottom:14px">
       <table class="kv-table">
         <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "None")}</td></tr>
@@ -130,6 +159,8 @@ function renderTeam() {
       <div>${addForm}</div>
     </div>
   `;
+  box.querySelector("#retry-team-btn")?.addEventListener("click", () => loadTeam());
+  box.querySelector("#retry-actor-btn")?.addEventListener("click", () => loadMe());
   box.querySelectorAll("[data-team-role]").forEach((select) => {
     select.addEventListener("change", () => updateTeamMember(select.dataset.teamRole, select.value));
   });

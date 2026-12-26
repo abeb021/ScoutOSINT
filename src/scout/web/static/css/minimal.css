@@ -128,14 +128,10 @@
 .topbar-badges,
 .ai-banner,
 .chat-pane-head,
-.artifact-discovery,
 .sidebar-foot,
 .chat-avatar,
 .chat-msg-meta,
-.chat-run-chips,
-.chat-bubble-actions,
-.chat-starters,
-.chat-steps { display: none !important; }
+.chat-bubble-actions { display: none !important; }
 
 /* Sidebar — quiet, collapsible, resizable on desktop; drawer on narrow screens. */
 .sidebar { padding: 10px 8px; gap: 8px; background: var(--sidebar); }
@@ -401,7 +397,6 @@
 .activity-kind {
   font-family: var(--sans);
   font-size: 10.5px;
-  letter-spacing: 0.04em;
   color: var(--faint);
   flex-shrink: 0;
 }
@@ -468,7 +463,6 @@
   color: var(--muted);
   font-family: var(--sans);
   font-size: 9.5px;
-  letter-spacing: 0.05em;
   vertical-align: middle;
 }
 .chat-bubble.queued-bubble {

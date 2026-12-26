@@ -344,7 +344,6 @@ textarea::placeholder { color: var(--faint); }
   font-family: var(--sans);
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
   color: var(--muted);
 }
 .field textarea { min-height: 68px; resize: vertical; }
