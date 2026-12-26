@@ -20,7 +20,14 @@ These scripts are templates with placeholder values; they contain no credentials
 1. Install Scout and ensure `scout` is on `PATH` (or pass `-ScoutExe` with the
    full path to `scout.exe` / your virtual environment wrapper).
 2. Optionally create `.env` next to `serve-scout.ps1`. Restrict permissions so
-   only your Windows account can read it (for example with `icacls`). Example:
+   only your Windows account can read or write it, for example:
+
+   ```powershell
+   icacls .env /inheritance:r /grant:r "$($env:USERNAME):(R,W)"
+   ```
+
+   Restrict the data directory similarly (`icacls "$env:LOCALAPPDATA\ScoutOSINT" /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F"`).
+   Example:
 
    ```dotenv
    SCOUT_DATA_DIR=C:\Users\YOU\AppData\Local\ScoutOSINT\data
