@@ -415,9 +415,7 @@ def test_media_proxy_cache_hit_skips_dns_metadata_rewrite_and_content_hash(
         meta_before = meta_path.read_bytes()
         meta_stat_before = meta_path.stat()
 
-        import scout.media as media_module
-
-        original_sha256 = media_module.hashlib.sha256
+        original_sha256 = hashlib.sha256
         content_hashes: list[bytes] = []
 
         def counting_sha256(data: bytes = b"") -> object:
@@ -425,7 +423,7 @@ def test_media_proxy_cache_hit_skips_dns_metadata_rewrite_and_content_hash(
                 content_hashes.append(data)
             return original_sha256(data)
 
-        monkeypatch.setattr(media_module.hashlib, "sha256", counting_sha256)
+        monkeypatch.setattr(hashlib, "sha256", counting_sha256)
         second = proxy.fetch(url)
         assert second.from_cache is True
         assert second.content == PNG
