@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import zipfile
@@ -31,6 +32,9 @@ from scout.store.models import (
     ApprovalStatus,
     RunRecord,
     RunStatus,
+    WatchlistChangeRecord,
+    WatchlistRecord,
+    WatchlistRunRecord,
 )
 
 
@@ -562,3 +566,471 @@ def test_prune_scrubs_checkpoints_and_media_cache_without_mutating_events(
     finally:
         service.close()
         http_client.close()
+
+
+def test_prune_scrubs_watchlist_snapshots_diffs_caches_and_media(tmp_path: Path) -> None:
+    expired_marker = "EXPIREDRESIDUALMARKER"
+    active_marker = "ACTIVERESIDUALMARKER"
+    expired_png = b"\x89PNG\r\n\x1a\n" + b"\x02" * 48
+    active_png = b"\x89PNG\r\n\x1a\n" + b"\x03" * 48
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = active_png if "active" in request.url.path else expired_png
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    data_dir = tmp_path / "residual-data"
+    proxy = MediaProxy(
+        data_dir,
+        client=http_client,
+        resolver=lambda host, port: ["93.184.216.34"],
+    )
+    service = ScoutService(
+        data_dir=data_dir,
+        provider=DemoProvider(),
+        token="test-token",
+        media_proxy=proxy,
+    )
+    try:
+        expired_case = service.create_case(
+            title=f"Expired {expired_marker}",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        active_case = service.create_case(
+            title=f"Active {active_marker}",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        expired_url = f"https://cdn.example.org/expired.png?marker={expired_marker}"
+        active_url = f"https://cdn.example.org/active.png?marker={active_marker}"
+        assert service.fetch_media(expired_url).content == expired_png
+        assert service.fetch_media(active_url).content == active_png
+
+        def seed_case(
+            case_id: str,
+            *,
+            marker: str,
+            source_url: str,
+            expires_at: datetime,
+        ) -> tuple[str, str, str, str]:
+            store = service.manager.get_store(case_id)
+            raw = f"raw evidence {marker}".encode()
+            digest, size, ref = store.blobs.put(raw)
+            evidence = EvidenceRecord(
+                id=f"evi_{marker.lower()}",
+                case_id=case_id,
+                source_url=source_url,
+                retrieved_at=datetime.now(UTC),
+                content_type="text/plain",
+                sha256=digest,
+                size_bytes=size,
+                blob_ref=ref,
+                tool_call_id=f"call_{marker.lower()}",
+                tool_inputs={"query": marker},
+                parser_version="test@0.1.0",
+                expires_at=expires_at,
+            )
+            store.append_event(
+                EventType.EVIDENCE_STORED,
+                Actor.SYSTEM,
+                {"record": evidence.model_dump(mode="json")},
+            )
+            evidence_node = EvidenceNode(
+                id=evidence.id,
+                case_id=case_id,
+                created_by=Actor.SYSTEM,
+                kind="evidence",
+                evidence_id=evidence.id,
+                summary=f"evidence {marker}",
+            )
+            finding = FindingNode(
+                id=f"fnd_{marker.lower()}",
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="finding",
+                claim=f"claim {marker}",
+                evidence_ids=[evidence.id],
+                status=FindingStatus.NEEDS_REVIEW,
+            )
+            entity = EntityNode(
+                id=f"ent_{marker.lower()}",
+                case_id=case_id,
+                created_by=Actor.ANALYST,
+                kind="entity",
+                entity_type=EntityType.PERSON,
+                name=f"Entity {marker}",
+                identifiers=[f"identifier-{marker}"],
+                attributes={f"{marker.lower()}@example.test": marker},
+                evidence_ids=[evidence.id],
+            )
+            for node in (evidence_node, finding, entity):
+                store.append_event(
+                    EventType.NODE_ADDED,
+                    Actor.ANALYST,
+                    {"node": node.model_dump(mode="json")},
+                )
+            return evidence.id, finding.id, entity.id, ref
+
+        expired_eid, expired_fid, expired_ent, expired_ref = seed_case(
+            expired_case.id,
+            marker=expired_marker,
+            source_url=expired_url,
+            expires_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        active_eid, active_fid, active_ent, _ = seed_case(
+            active_case.id,
+            marker=active_marker,
+            source_url=active_url,
+            expires_at=datetime.now(UTC) + timedelta(days=30),
+        )
+        expired_store = service.manager.get_store(expired_case.id)
+        active_store = service.manager.get_store(active_case.id)
+
+        # Warm dossier/report/search/map/fingerprint/verified-evidence caches.
+        assert expired_marker in json.dumps(service.build_dossier(expired_case.id))
+        assert expired_marker in json.dumps(service.build_report(expired_case.id))
+        assert any(
+            item["kind"] == "evidence"
+            for item in service.search(query=expired_marker, case_id=expired_case.id)["results"]
+        )
+        expired_store.get_map(expired_case.id)
+        assert expired_store.read_verified_evidence_text(expired_ref) is not None
+        assert expired_store._verified_evidence_text_cache
+        assert expired_store.__dict__.get("_scout_dossier_cache")
+        assert expired_store.__dict__.get("_scout_report_cache")
+
+        watchlist_id = "watch_residual"
+        service.watchlist_store.save_batch(
+            watchlists=[
+                WatchlistRecord(
+                    id=watchlist_id,
+                    name="Residual monitor",
+                    selector="@demo",
+                    question="Which profiles belong to @demo?",
+                )
+            ],
+            runs=[
+                WatchlistRunRecord(
+                    id="wrun_expired",
+                    watchlist_id=watchlist_id,
+                    case_id=expired_case.id,
+                    run_id="run_expired_watch",
+                    status=RunStatus.COMPLETED,
+                    fingerprint="a" * 64,
+                    snapshot={
+                        "case_id": expired_case.id,
+                        "case_status": "active",
+                        "evidence": [
+                            {
+                                "id": expired_eid,
+                                "source_url": expired_url,
+                                "sha256": "b" * 64,
+                            }
+                        ],
+                        "findings": [
+                            {
+                                "id": expired_fid,
+                                "status": "needs_review",
+                                "claim": f"claim {expired_marker}",
+                                "evidence_ids": [expired_eid],
+                            }
+                        ],
+                        "entities": [
+                            {
+                                "id": expired_ent,
+                                "name": f"Entity {expired_marker}",
+                                "identifiers": [f"identifier-{expired_marker}"],
+                                "evidence_ids": [expired_eid],
+                            }
+                        ],
+                        "counts": {"evidence": 1, "findings": 1, "entities": 1},
+                    },
+                ),
+                WatchlistRunRecord(
+                    id="wrun_active",
+                    watchlist_id=watchlist_id,
+                    case_id=active_case.id,
+                    run_id="run_active_watch",
+                    status=RunStatus.COMPLETED,
+                    fingerprint="c" * 64,
+                    snapshot={
+                        "case_id": active_case.id,
+                        "case_status": "active",
+                        "evidence": [{"id": active_eid, "source_url": active_url}],
+                        "findings": [
+                            {
+                                "id": active_fid,
+                                "claim": f"claim {active_marker}",
+                                "evidence_ids": [active_eid],
+                            }
+                        ],
+                        "entities": [
+                            {
+                                "id": active_ent,
+                                "name": f"Entity {active_marker}",
+                                "evidence_ids": [active_eid],
+                            }
+                        ],
+                        "counts": {"evidence": 1, "findings": 1, "entities": 1},
+                    },
+                ),
+            ],
+            changes=[
+                WatchlistChangeRecord(
+                    id="wchg_expired",
+                    watchlist_id=watchlist_id,
+                    run_id="run_expired_watch",
+                    case_id=expired_case.id,
+                    fingerprint="d" * 64,
+                    added_evidence=[{"id": expired_eid, "source_url": expired_url}],
+                    added_findings=[
+                        {
+                            "id": expired_fid,
+                            "claim": f"claim {expired_marker}",
+                            "evidence_ids": [expired_eid],
+                        }
+                    ],
+                    added_entities=[
+                        {
+                            "id": expired_ent,
+                            "name": f"Entity {expired_marker}",
+                            "evidence_ids": [expired_eid],
+                        }
+                    ],
+                    summary="Added expired items",
+                ),
+                WatchlistChangeRecord(
+                    id="wchg_active",
+                    watchlist_id=watchlist_id,
+                    run_id="run_active_watch",
+                    case_id=active_case.id,
+                    fingerprint="e" * 64,
+                    added_evidence=[{"id": active_eid, "source_url": active_url}],
+                    summary=f"Added {active_marker}",
+                ),
+            ],
+        )
+
+        prune_now = datetime.now(UTC) + timedelta(minutes=1)
+        result = service.prune_expired(now=prune_now, dry_run=False, operator="tester")
+        assert result["pruned"] == 1
+        assert result["watchlist_runs_scrubbed"] == 1
+        assert result["watchlist_changes_scrubbed"] == 1
+        assert result["search_cache_cleared"] is True
+        assert result["media_cache_entries_cleared"] >= 1
+
+        # Expired evidence and derived caches are gone.
+        assert [record.id for record in expired_store.list_evidence()] == []
+        assert [record.id for record in active_store.list_evidence()] == [active_eid]
+        assert not getattr(expired_store, "_scout_dossier_cache", {})
+        assert not getattr(expired_store, "_scout_report_cache", {})
+        assert not expired_store._verified_evidence_text_cache
+        assert not expired_store._map_cache
+        import scout.search as search_module
+
+        assert service.manager not in search_module._MANAGER_CACHES
+        after_search = service.search(query=expired_marker, case_id=expired_case.id)
+        assert not any(item["kind"] == "evidence" for item in after_search["results"])
+        assert expired_url not in json.dumps(service.build_dossier(expired_case.id))
+        assert expired_url not in json.dumps(service.build_report(expired_case.id))
+        assert active_url in json.dumps(service.build_dossier(active_case.id))
+
+        # Watchlist snapshots/change diffs no longer retain expired values.
+        watchlist_text = (data_dir / "watchlists.json").read_text(encoding="utf-8")
+        for leaked in (expired_marker, expired_url, expired_eid, expired_fid, expired_ent):
+            assert leaked not in watchlist_text
+        runs = service.list_watchlist_runs(watchlist_id)
+        changes = service.list_watchlist_changes(watchlist_id)
+        assert active_marker in json.dumps([item.model_dump(mode="json") for item in runs])
+        assert active_marker in json.dumps([item.model_dump(mode="json") for item in changes])
+        assert expired_marker not in json.dumps([item.model_dump(mode="json") for item in runs])
+        assert expired_marker not in json.dumps([item.model_dump(mode="json") for item in changes])
+
+        # Only the expired media cache entry is removed; active media stays usable.
+        cache_dir = data_dir / "media_cache"
+        meta_names = {path.name for path in (cache_dir / "meta").glob("*.json")}
+        assert proxy._meta_key(expired_url) not in {
+            name.removesuffix(".json") for name in meta_names
+        }
+        assert proxy._meta_key(active_url) in {name.removesuffix(".json") for name in meta_names}
+        object_names = {path.name for path in (cache_dir / "objects").iterdir()}
+        assert hashlib.sha256(expired_png).hexdigest() not in object_names
+        assert hashlib.sha256(active_png).hexdigest() in object_names
+    finally:
+        service.close()
+        http_client.close()
+
+
+def test_redacted_export_redacts_keys_and_operator_fields_and_round_trips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCOUT_REDACTION_PRESETS", "secret,pii_email")
+    monkeypatch.delenv("SCOUT_REDACTION_PATTERNS", raising=False)
+    key_one = "attribute.one@example.test"
+    key_two = "attribute.two@example.test"
+    operator_email = "operator.analyst@example.test"
+    service = _service(tmp_path)
+    try:
+        case = service.create_case(
+            title="Redacted key export",
+            question="What is public?",
+            selector="example",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        store = service.manager.get_store(case.id)
+        raw = b"raw evidence"
+        digest, size, ref = store.blobs.put(raw)
+        evidence = EvidenceRecord(
+            id="evi_key_export",
+            case_id=case.id,
+            source_url=f"https://source.example.test/report?email={key_one}",
+            retrieved_at=datetime.now(UTC),
+            content_type="text/plain",
+            sha256=digest,
+            size_bytes=size,
+            blob_ref=ref,
+            tool_call_id="call_key_export",
+            tool_inputs={key_one: "input-one", key_two: "input-two", "query": key_one},
+            parser_version="test@0.1.0",
+        )
+        store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": evidence.model_dump(mode="json")},
+        )
+        evidence_node = EvidenceNode(
+            id=evidence.id,
+            case_id=case.id,
+            created_by=Actor.SYSTEM,
+            kind="evidence",
+            evidence_id=evidence.id,
+            summary="key export evidence",
+        )
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.ANALYST,
+            {"node": evidence_node.model_dump(mode="json")},
+        )
+        entity = EntityNode(
+            id="ent_key_export",
+            case_id=case.id,
+            created_by=Actor.ANALYST,
+            kind="entity",
+            entity_type=EntityType.PERSON,
+            name=f"Entity {key_one}",
+            identifiers=[key_two],
+            attributes={
+                key_one: "value-one",
+                key_two: {"nested": f"nested {key_one}"},
+                "safe_key": "safe-value",
+            },
+            platform_evidence={key_one: [evidence.id]},
+            evidence_ids=[evidence.id],
+        )
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.ANALYST,
+            {"node": entity.model_dump(mode="json")},
+        )
+        run = RunRecord(
+            id="run_key_export",
+            case_id=case.id,
+            playbook="person_username",
+            mode=AutonomyMode.RESTRICTED,
+            status=RunStatus.COMPLETED,
+            checkpoint={"user_message": f"Contact {operator_email}"},
+            error=f"failed for {operator_email}",
+        )
+        store.save_run(run)
+        approval = ApprovalRecord(
+            id="appr_key_export",
+            case_id=case.id,
+            run_id=run.id,
+            tool_id="fixture.active",
+            tool_name="active",
+            arguments={key_one: "argument-one", "api_key": "supersecret123"},
+            rationale=f"approved with {key_one}",
+            status=ApprovalStatus.APPROVED,
+            resolved_by=operator_email,
+            resolution_note=f"note {key_two}",
+        )
+        store.save_approval(approval)
+        store.append_event(
+            EventType.APPROVAL_RESOLVED,
+            Actor.ANALYST,
+            {
+                "id": "evt_opaque_id",
+                "operator": operator_email,
+                "resolved_by": operator_email,
+                "source_ids": [key_one, {"note": key_two}],
+                "evidence_ids": [evidence.id],
+                "status": "approved",
+            },
+            run_id=run.id,
+        )
+
+        unredacted = service.export_case(case.id)
+        with zipfile.ZipFile(io.BytesIO(unredacted)) as archive:
+            assert key_one.encode() in archive.read("map.json")
+            assert operator_email.encode() in archive.read("approvals.json")
+
+        redacted = service.export_case(case.id, redact_evidence=True)
+        sensitive_values = (key_one, key_two, operator_email, "supersecret123")
+        with zipfile.ZipFile(io.BytesIO(redacted)) as archive:
+            names = archive.namelist()
+            for name in names:
+                text = archive.read(name).decode("utf-8", errors="replace")
+                for sensitive in sensitive_values:
+                    assert sensitive not in text, (name, sensitive)
+
+            exported_map = json.loads(archive.read("map.json"))
+            exported_entity = next(
+                node for node in exported_map["nodes"] if node["id"] == entity.id
+            )
+            exported_attrs = exported_entity["attributes"]
+            assert len(exported_attrs) == 3
+            assert "safe_key" in exported_attrs
+            redacted_keys = sorted(key for key in exported_attrs if key != "safe_key")
+            assert redacted_keys[0] == "[REDACTED:email]"
+            assert redacted_keys[1] == "[REDACTED:email]__2"
+            assert list(exported_entity["platform_evidence"]) == ["[REDACTED:email]"]
+
+            exported_approval = json.loads(archive.read("approvals.json"))[0]
+            assert exported_approval["resolved_by"] == "[REDACTED:email]"
+            assert exported_approval["id"] == approval.id
+            assert exported_approval["status"] == "approved"
+
+            exported_events = [
+                json.loads(line)
+                for line in archive.read("events.jsonl").decode("utf-8").splitlines()
+                if line.strip()
+            ]
+            resolved_event = next(
+                event for event in exported_events if event["payload"].get("id") == "evt_opaque_id"
+            )
+            payload = resolved_event["payload"]
+            assert payload["operator"] == "[REDACTED:email]"
+            assert payload["resolved_by"] == "[REDACTED:email]"
+            assert payload["evidence_ids"] == [evidence.id]
+            assert payload["status"] == "approved"
+            assert key_one not in json.dumps(payload)
+
+        target = StoreManager(tmp_path / "redacted-key-target")
+        try:
+            imported = target.import_case(redacted)
+            imported_store = target.get_store(imported.id)
+            assert imported_store.verify_event_chain() is True
+            imported_map = imported_store.get_map(imported.id)
+            imported_entity = next(node for node in imported_map.nodes if node.id == entity.id)
+            assert isinstance(imported_entity, EntityNode)
+            assert "[REDACTED:email]" in imported_entity.attributes
+        finally:
+            target.close()
+    finally:
+        service.close()

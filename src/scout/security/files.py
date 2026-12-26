@@ -30,12 +30,14 @@ def secure_write_binary(
         prefix=f".{target.name}.",
         suffix=".tmp",
     )
+    fd_owned = True
     try:
         try:
             os.fchmod(fd, mode)
         except OSError:
             pass
         with os.fdopen(fd, "wb") as handle:
+            fd_owned = False
             write(handle)
             handle.flush()
             os.fsync(handle.fileno())
@@ -50,49 +52,35 @@ def secure_write_binary(
             pass
         _fsync_dir(target.parent)
     finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if os.path.exists(temp_name):
             try:
                 os.unlink(temp_name)
             except OSError:
                 pass
+
+
+def secure_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Atomically replace ``path`` with ``data`` using private temp permissions.
+
+    Delegates to :func:`secure_write_binary`, which creates a private temp file,
+    fsyncs, atomically replaces the target, and cleans up on failure.
+    """
+
+    def _write(handle: BinaryIO) -> None:
+        handle.write(data)
+
+    secure_write_binary(path, _write, mode=mode)
 
 
 def secure_write_text(path: Path, text: str, *, mode: int = 0o600) -> None:
-    """Atomically replace ``path`` with ``text`` using private temp-file permissions.
+    """Atomically replace ``path`` with UTF-8 ``text`` using private permissions."""
 
-    The temporary file is created with ``mkstemp`` (already mode 0600 on POSIX),
-    explicitly permissioned, fsynced, and atomically renamed into place so the
-    target is never world-readable, even briefly, and never exists half-written.
-    """
-
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(
-        dir=str(target.parent),
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-    )
-    try:
-        try:
-            os.fchmod(fd, mode)
-        except OSError:
-            pass
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, target)
-        try:
-            target.chmod(mode)
-        except OSError:
-            pass
-        _fsync_dir(target.parent)
-    finally:
-        if os.path.exists(temp_name):
-            try:
-                os.unlink(temp_name)
-            except OSError:
-                pass
+    secure_write_bytes(path, text.encode("utf-8"), mode=mode)
 
 
 def ensure_private_dir(path: Path, *, mode: int = 0o700) -> Path:
@@ -120,4 +108,9 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-__all__ = ["ensure_private_dir", "secure_write_binary", "secure_write_text"]
+__all__ = [
+    "ensure_private_dir",
+    "secure_write_binary",
+    "secure_write_bytes",
+    "secure_write_text",
+]

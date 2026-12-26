@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,8 +16,10 @@ from scout.domain.policy import AutonomyMode
 from scout.domain.tools import NoiseLevel, ToolClass, ToolManifest
 from scout.providers.base import LLMProvider
 from scout.providers.scripted import ScriptedProvider
+from scout.runtime import engine as engine_module
 from scout.runtime.engine import RunEngine
 from scout.runtime.service import ScoutService
+from scout.store.case_store import StoreManager
 from scout.store.models import ApprovalRecord, ApprovalStatus, RunStatus
 from scout.tools.gateway import (
     MCPGateway,
@@ -380,3 +383,155 @@ def test_legacy_checkpoint_argument_keys_and_pending_action_are_migrated(
         pending = stored.checkpoint.get("pending_action")
         assert pending is None
         _assert_no_secrets(stored.checkpoint)
+
+
+def _pending_cache_contains(secret: str) -> bool:
+    return any(
+        secret in json.dumps(entry[1], default=str)
+        for cache in engine_module._PENDING_ARGUMENT_CACHE.values()
+        for entry in cache.values()
+    )
+
+
+def _approval_provider(secret: str) -> ScriptedProvider:
+    return ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "alice", "api_key": secret},
+                "rationale": "Needs approval",
+            },
+            {"action": "finish", "summary": "done"},
+        ]
+    )
+
+
+def test_pending_argument_cache_scoped_bounded_ttl_and_cross_restore(
+    tmp_path: Path,
+) -> None:
+    provider = ScriptedProvider([])
+    gateway = _Gateway(_manifest(active=True))
+    with _service(tmp_path, provider, gateway) as service:
+        case_a = service.create_case(
+            title="Cache case A",
+            question="q",
+            selector="@a",
+            scope="s",
+            authorization="a",
+        )
+        case_b = service.create_case(
+            title="Cache case B",
+            question="q",
+            selector="@b",
+            scope="s",
+            authorization="a",
+        )
+        store_a = service.manager.get_store(case_a.id)
+        store_b = service.manager.get_store(case_b.id)
+        pending = {"tool_call_id": "call_shared", "approval_id": "appr_shared"}
+        engine_module._remember_pending_arguments(
+            store_a, "run_shared", pending, {"api_key": "caseargsecret"}
+        )
+        assert _pending_cache_contains("caseargsecret")
+        # Same identifiers in another case cannot retrieve another case's args.
+        assert engine_module._take_pending_arguments(store_b, "run_shared", pending) is None
+        assert engine_module._take_pending_arguments(store_a, "run_shared", pending) == {
+            "api_key": "caseargsecret"
+        }
+        assert not _pending_cache_contains("caseargsecret")
+
+        # A restored/reopened store with the same case/run/approval IDs cannot
+        # retrieve the previous process/store's raw arguments.
+        engine_module._remember_pending_arguments(
+            store_a, "run_shared", pending, {"api_key": "restoresecret"}
+        )
+        target = StoreManager(tmp_path / "restore-target")
+        try:
+            imported = target.import_case(service.export_case(case_a.id))
+            restored_store = target.get_store(imported.id)
+            assert (
+                engine_module._take_pending_arguments(restored_store, "run_shared", pending) is None
+            )
+        finally:
+            target.close()
+        engine_module.clear_pending_argument_cache(store_a)
+
+        old_ttl = engine_module._PENDING_ARGUMENT_CACHE_TTL_SECONDS
+        old_limit = engine_module._PENDING_ARGUMENT_CACHE_LIMIT
+        try:
+            engine_module._PENDING_ARGUMENT_CACHE_TTL_SECONDS = 0.01
+            engine_module._remember_pending_arguments(
+                store_a, "run_ttl", pending, {"api_key": "ttlsecret"}
+            )
+            time.sleep(0.03)
+            assert engine_module._take_pending_arguments(store_a, "run_ttl", pending) is None
+
+            engine_module._PENDING_ARGUMENT_CACHE_TTL_SECONDS = 60.0
+            engine_module._PENDING_ARGUMENT_CACHE_LIMIT = 2
+            for index in range(4):
+                engine_module._remember_pending_arguments(
+                    store_a,
+                    f"run_{index}",
+                    {
+                        "tool_call_id": f"call_{index}",
+                        "approval_id": f"appr_{index}",
+                    },
+                    {"api_key": f"bounded-{index}"},
+                )
+            cache = engine_module._PENDING_ARGUMENT_CACHE.get(store_a)
+            assert cache is not None
+            assert len(cache) <= 2
+        finally:
+            engine_module._PENDING_ARGUMENT_CACHE_TTL_SECONDS = old_ttl
+            engine_module._PENDING_ARGUMENT_CACHE_LIMIT = old_limit
+            engine_module.clear_pending_argument_cache(store_a)
+
+
+def test_pending_argument_cache_clears_on_cancel_deny_and_close(tmp_path: Path) -> None:
+    # Cancel clears the raw arguments immediately.
+    provider = _approval_provider("cancelsecret123")
+    gateway = _Gateway(_manifest(active=True))
+    with _service(tmp_path, provider, gateway) as service:
+        case_id = _case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=6, background=False
+        )
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        assert _pending_cache_contains("cancelsecret123")
+        service.cancel_run(case_id, run.id)
+        assert not _pending_cache_contains("cancelsecret123")
+        pending = service.manager.get_store(case_id).get_run(run.id)
+        assert pending is not None and pending.status is RunStatus.CANCELLED
+
+    # Denied approvals discard the cached raw arguments.
+    provider = _approval_provider("denysecret123")
+    gateway = _Gateway(_manifest(active=True))
+    with _service(tmp_path, provider, gateway) as service:
+        case_id = _case(service)
+        run = service.start_run(
+            case_id, mode=AutonomyMode.RESTRICTED, max_steps=6, background=False
+        )
+        assert run.status is RunStatus.AWAITING_APPROVAL
+        approval = service.list_approvals(case_id, status=ApprovalStatus.PENDING)[0]
+        assert _pending_cache_contains("denysecret123")
+        service.resolve_approval(
+            case_id, approval.id, approved=False, note="deny", background=False
+        )
+        assert not _pending_cache_contains("denysecret123")
+
+    # Closing the service releases paused pending secrets too.
+    provider = _approval_provider("closesecret123")
+    gateway = _Gateway(_manifest(active=True))
+    service = ScoutService(
+        data_dir=tmp_path / f"close-{uuid4().hex}",
+        provider=provider,
+        gateway=cast(MCPGateway, gateway),
+        token="test-token",
+    )
+    case_id = _case(service)
+    run = service.start_run(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6, background=False)
+    assert run.status is RunStatus.AWAITING_APPROVAL
+    assert _pending_cache_contains("closesecret123")
+    service.close()
+    assert not _pending_cache_contains("closesecret123")

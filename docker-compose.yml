@@ -7,6 +7,11 @@ services:
       - ./scout-data:/data
     environment:
       SCOUT_DATA_DIR: /data
+      # Non-loopback binding (0.0.0.0 inside the container) is an explicit opt-in
+      # because the UI embeds the local owner API token. This Compose file publishes
+      # the port only on 127.0.0.1:8765, so only local host processes can reach it;
+      # do not change the port mapping to expose it without access controls.
+      SCOUT_ALLOW_REMOTE_UI: "1"
       # Optional OpenAI-compatible provider configuration:
       # SCOUT_LLM_PROVIDER: openai
       # SCOUT_LLM_BASE_URL: https://api.deepseek.com/v1

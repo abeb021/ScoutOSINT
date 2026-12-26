@@ -239,7 +239,7 @@ class _MapProjection:
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
-_EXPORT_PROTECTED_KEYS = frozenset(
+_EXPORT_ID_KEYS = frozenset(
     {
         "id",
         "case_id",
@@ -260,14 +260,12 @@ _EXPORT_PROTECTED_KEYS = frozenset(
         "gap_id",
         "report_id",
         "source_id",
-        "source_ids",
         "target_id",
-        "target_ids",
-        "sha256",
-        "blob_ref",
-        "prev_hash",
-        "event_hash",
-        "seq",
+    }
+)
+_EXPORT_HASH_KEYS = frozenset({"sha256", "blob_ref", "prev_hash", "event_hash"})
+_EXPORT_TIMESTAMP_KEYS = frozenset(
+    {
         "timestamp",
         "retrieved_at",
         "expires_at",
@@ -276,7 +274,10 @@ _EXPORT_PROTECTED_KEYS = frozenset(
         "started_at",
         "ended_at",
         "resolved_at",
-        "parser_version",
+    }
+)
+_EXPORT_ENUM_KEYS = frozenset(
+    {
         "type",
         "actor",
         "kind",
@@ -285,11 +286,23 @@ _EXPORT_PROTECTED_KEYS = frozenset(
         "mode",
         "edge_kind",
         "entity_type",
-        "confidence",
         "created_by",
-        "resolved_by",
     }
 )
+_EXPORT_NUMERIC_KEYS = frozenset({"seq", "confidence"})
+# Only strictly structural/enum/numeric/hash fields bypass textual redaction.
+# Free-form operator fields (for example resolved_by) are intentionally absent.
+_EXPORT_PROTECTED_KEYS = (
+    _EXPORT_ID_KEYS
+    | _EXPORT_HASH_KEYS
+    | _EXPORT_TIMESTAMP_KEYS
+    | _EXPORT_ENUM_KEYS
+    | _EXPORT_NUMERIC_KEYS
+)
+_SAFE_EXPORT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+_SAFE_EXPORT_HASH_RE = re.compile(r"^(?:[0-9a-f]{64}|sha256/[0-9a-f]{64})$")
+_SAFE_EXPORT_ENUM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+
 MAX_IMPORT_BUNDLE_BYTES = 64_000_000
 MAX_IMPORT_ENTRIES = 10_000
 MAX_IMPORT_UNCOMPRESSED_BYTES = 128_000_000
@@ -298,27 +311,83 @@ _IMPORT_BLOB_RE = re.compile(r"^blobs/sha256/([0-9a-f]{2})/([0-9a-f]{64})$")
 _BLOB_REF_RE = re.compile(r"^sha256/[0-9a-f]{64}$")
 
 
+def _export_iso_timestamp(value: str) -> bool:
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def _export_protected_copy_allowed(key: str, value: Any) -> bool:
+    if value is None:
+        return True
+    if key in _EXPORT_ID_KEYS:
+        if isinstance(value, str):
+            return _SAFE_EXPORT_ID_RE.fullmatch(value) is not None
+        if isinstance(value, list):
+            return all(
+                isinstance(item, str) and _SAFE_EXPORT_ID_RE.fullmatch(item) is not None
+                for item in value
+            )
+        return False
+    if key in _EXPORT_HASH_KEYS:
+        return isinstance(value, str) and _SAFE_EXPORT_HASH_RE.fullmatch(value) is not None
+    if key in _EXPORT_TIMESTAMP_KEYS:
+        return isinstance(value, str) and _export_iso_timestamp(value)
+    if key in _EXPORT_ENUM_KEYS:
+        return isinstance(value, str) and _SAFE_EXPORT_ENUM_RE.fullmatch(value) is not None
+    if key in _EXPORT_NUMERIC_KEYS:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return False
+
+
+def _unique_export_key(cleaned: dict[str, JsonValue], key: str) -> str:
+    if key not in cleaned:
+        return key
+    suffix = 2
+    while f"{key}__{suffix}" in cleaned:
+        suffix += 1
+    return f"{key}__{suffix}"
+
+
 def _redact_export_value(
     redactor: Redactor,
     value: Any,
     matched: set[str],
 ) -> Any:
-    """Recursively redact textual export metadata without truncating structure."""
+    """Recursively redact textual export metadata keys and values.
+
+    Structural fields (IDs, hashes, timestamps, enums, numbers) are preserved
+    only when their value has the expected shape; anything else is recursively
+    redacted. Map keys are redacted too, with deterministic suffixes on
+    collisions so no entries are overwritten.
+    """
 
     if isinstance(value, dict):
         cleaned: dict[str, JsonValue] = {}
+        pending: list[tuple[str, Any]] = []
         for raw_key, nested in value.items():
             key = str(raw_key)
+            redacted_key, key_names = redactor.redact(key)
+            matched.update(key_names)
+            unique_key = _unique_export_key(cleaned, redacted_key)
             if is_sensitive_argument_key(key) and nested not in (None, ""):
-                cleaned[key] = "[REDACTED:sensitive_argument]"
+                cleaned[unique_key] = "[REDACTED:sensitive_argument]"
                 matched.add("sensitive_argument")
                 continue
-            if key in _EXPORT_PROTECTED_KEYS:
-                cleaned[key] = nested
+            if key in _EXPORT_PROTECTED_KEYS and _export_protected_copy_allowed(key, nested):
+                cleaned[unique_key] = list(nested) if isinstance(nested, list) else nested
                 continue
-            cleaned[key] = _redact_export_value(redactor, nested, matched)
+            # Reserve the key before recursing so collision suffixes stay stable.
+            cleaned[unique_key] = None
+            pending.append((unique_key, nested))
+        for unique_key, nested in pending:
+            cleaned[unique_key] = _redact_export_value(redactor, nested, matched)
         return cleaned
     if isinstance(value, list):
+        return [_redact_export_value(redactor, item, matched) for item in value]
+    if isinstance(value, tuple):
         return [_redact_export_value(redactor, item, matched) for item in value]
     if isinstance(value, str):
         redacted, names = redactor.redact(value)
@@ -346,9 +415,9 @@ def _redaction_notice(rule_names: list[str], matched_rules: list[str]) -> str:
         "Redacted:\n"
         f"- Configured redaction rules applied: {configured}.\n"
         f"- Rules that matched content in this bundle: {matched}.\n"
-        "- Textual metadata values in case.json, events.jsonl, evidence.json,\n"
+        "- Textual metadata keys and values in case.json, events.jsonl, evidence.json,\n"
         "  attachments.json, runs.json, approvals.json, and map.json were rewritten\n"
-        "  in place, including claims, notes, source URLs, tool inputs, run\n"
+        "  in place, including claims, notes, source URLs, attribute/input keys, run\n"
         "  checkpoints, and model-turn response excerpts.\n"
         "- Values under sensitive argument keys (for example api_key, token, password,\n"
         "  secret) were replaced with [REDACTED:sensitive_argument].\n"

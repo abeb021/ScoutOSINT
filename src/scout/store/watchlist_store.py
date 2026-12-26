@@ -235,6 +235,58 @@ class WatchlistStore:
                 self._change_index = old_change_index
                 raise
 
+    def scrub_pruned_content(
+        self,
+        *,
+        case_id: str,
+        evidence_ids: Sequence[str] = (),
+        evidence_urls: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+        entity_ids: Sequence[str] = (),
+    ) -> dict[str, int]:
+        """Scrub expired evidence/derived content from run snapshots and changes."""
+
+        if not (evidence_ids or evidence_urls or finding_ids or entity_ids):
+            return {"runs_scrubbed": 0, "changes_scrubbed": 0}
+        from ..runtime.watchlists import (
+            scrub_watchlist_change_record,
+            scrub_watchlist_snapshot,
+        )
+
+        with self._lock:
+            updated_runs: list[WatchlistRunRecord] = []
+            updated_changes: list[WatchlistChangeRecord] = []
+            for watchlist_run in self._runs:
+                if watchlist_run.case_id != case_id:
+                    continue
+                snapshot, snapshot_changed = scrub_watchlist_snapshot(
+                    watchlist_run.snapshot,
+                    evidence_ids=evidence_ids,
+                    evidence_urls=evidence_urls,
+                    finding_ids=finding_ids,
+                    entity_ids=entity_ids,
+                )
+                if snapshot_changed:
+                    updated_runs.append(watchlist_run.model_copy(update={"snapshot": snapshot}))
+            for change in self._changes:
+                if change.case_id != case_id:
+                    continue
+                scrubbed, changed = scrub_watchlist_change_record(
+                    change,
+                    evidence_ids=evidence_ids,
+                    evidence_urls=evidence_urls,
+                    finding_ids=finding_ids,
+                    entity_ids=entity_ids,
+                )
+                if changed:
+                    updated_changes.append(scrubbed)
+            if updated_runs or updated_changes:
+                self.save_batch(runs=updated_runs, changes=updated_changes)
+            return {
+                "runs_scrubbed": len(updated_runs),
+                "changes_scrubbed": len(updated_changes),
+            }
+
     # ------------------------------------------------------------- watchlists
 
     def list_watchlists(self) -> list[WatchlistRecord]:

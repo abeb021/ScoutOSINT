@@ -43,16 +43,13 @@ jobs:
       - name: Mypy
         run: uv run mypy src tests
 
-      - name: Pytest
-        run: uv run pytest
-
-      - name: Static asset and forbidden-substring check
-        run: uv run pytest -q tests/test_ui_static.py
-
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+
+      - name: Pytest
+        run: uv run pytest
 
       - name: JavaScript syntax, module graph, and unit checks
         shell: bash
@@ -91,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          container_id="$(docker run --rm -d -p 127.0.0.1:18765:8765 scout-osint:ci)"
+          container_id="$(docker run --rm -d -e SCOUT_ALLOW_REMOTE_UI=1 -p 127.0.0.1:18765:8765 scout-osint:ci)"
           cleanup() {
             docker stop "$container_id" >/dev/null 2>&1 || true
           }
