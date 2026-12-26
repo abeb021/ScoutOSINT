@@ -154,3 +154,27 @@ def test_sdk_waits_for_approval_flow(tmp_path: Path) -> None:
     finally:
         test_client.close()
         service.close()
+
+
+def test_sdk_default_token_path_honors_scout_data_dir_and_home_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from pathlib import Path as _Path
+
+    monkeypatch.delenv("SCOUT_API_TOKEN", raising=False)
+    data_dir = tmp_path / "custom-data"
+    data_dir.mkdir()
+    (data_dir / "api_token").write_text("custom-data-token\n", encoding="utf-8")
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(data_dir))
+    with ScoutClient() as client:
+        assert client.token == "custom-data-token"
+
+    home_dir = tmp_path / "home"
+    fallback_dir = home_dir / ".local" / "share" / "scout"
+    fallback_dir.mkdir(parents=True)
+    (fallback_dir / "api_token").write_text("home-fallback-token\n", encoding="utf-8")
+    monkeypatch.delenv("SCOUT_DATA_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.setattr(_Path, "home", classmethod(lambda cls: home_dir))
+    with ScoutClient() as client:
+        assert client.token == "home-fallback-token"

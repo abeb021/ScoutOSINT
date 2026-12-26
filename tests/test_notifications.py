@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import smtplib
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -66,12 +67,28 @@ class _FakeTelegramResponse:
 
 
 class _FakeSmtpServer:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_starttls: bool = False) -> None:
         self.logins: list[tuple[str, str]] = []
         self.sent: list[tuple[Any, str, list[str]]] = []
+        self.events: list[str] = []
+        self.starttls_contexts: list[Any] = []
         self.quit_called = False
+        self.closed = False
+        self._fail_starttls = fail_starttls
+
+    def ehlo(self) -> tuple[int, bytes]:
+        self.events.append("ehlo")
+        return (250, b"fake")
+
+    def starttls(self, *, context: Any = None) -> tuple[int, bytes]:
+        self.events.append("starttls")
+        self.starttls_contexts.append(context)
+        if self._fail_starttls:
+            raise OSError("TLS handshake failed")
+        return (220, b"ready")
 
     def login(self, user: str, password: str) -> None:
+        self.events.append("login")
         self.logins.append((user, password))
 
     def send_message(
@@ -80,9 +97,14 @@ class _FakeSmtpServer:
         from_addr: str,
         to_addrs: list[str],
     ) -> None:
+        self.events.append("send")
         self.sent.append((message, from_addr, to_addrs))
 
+    def close(self) -> None:
+        self.closed = True
+
     def quit(self) -> None:
+        self.events.append("quit")
         self.quit_called = True
 
 
@@ -226,6 +248,11 @@ def test_email_notifier_uses_stdlib_message_and_swallows_errors() -> None:
     server = servers[0]
     assert server.logins == [("mailer", "smtp-secret-password")]
     assert server.quit_called is True
+    assert server.events[:4] == ["ehlo", "starttls", "ehlo", "login"]
+    assert server.events.index("starttls") < server.events.index("login")
+    assert server.events.index("starttls") < server.events.index("send")
+    assert len(server.starttls_contexts) == 1
+    assert server.starttls_contexts[0] is not None
     assert len(server.sent) == 1
     message, from_addr, to_addrs = server.sent[0]
     assert from_addr == "scout@example.invalid"
@@ -248,6 +275,98 @@ def test_email_notifier_uses_stdlib_message_and_swallows_errors() -> None:
         smtp_factory=broken_factory,
     )
     assert failing.notify_change("@demo") is False
+
+
+def test_email_notifier_port_465_uses_implicit_tls_without_starttls() -> None:
+    servers: list[_FakeSmtpServer] = []
+
+    def smtp_factory(host: str, port: int, timeout: float = 10.0) -> _FakeSmtpServer:
+        server = _FakeSmtpServer()
+        servers.append(server)
+        return server
+
+    notifier = EmailNotifier(
+        host="smtp.example.invalid",
+        user="mailer",
+        password="smtp-secret-password",
+        sender="scout@example.invalid",
+        to="analyst@example.invalid",
+        smtp_factory=smtp_factory,
+        port=465,
+    )
+    assert notifier.notify_change("@demo") is True
+    server = servers[0]
+    assert "starttls" not in server.events
+    assert "ehlo" not in server.events
+    assert server.events == ["login", "send", "quit"]
+    assert server.logins == [("mailer", "smtp-secret-password")]
+    assert len(server.sent) == 1
+
+
+def test_email_notifier_default_factory_uses_smtp_ssl_only_for_465(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str, int, Any]] = []
+
+    class FakeServer(_FakeSmtpServer):
+        pass
+
+    def make_factory(kind: str) -> Any:
+        def factory(host: str, port: int, timeout: float = 10.0) -> FakeServer:
+            calls.append((kind, host, port, timeout))
+            return FakeServer()
+
+        return factory
+
+    monkeypatch.setattr(smtplib, "SMTP", make_factory("smtp"))
+    monkeypatch.setattr(smtplib, "SMTP_SSL", make_factory("ssl"))
+    ssl_notifier = EmailNotifier(
+        host="smtp.example.invalid",
+        user="",
+        password="",
+        sender="scout@example.invalid",
+        to="analyst@example.invalid",
+        port=465,
+    )
+    assert ssl_notifier.notify_change("@demo") is True
+    starttls_notifier = EmailNotifier(
+        host="smtp.example.invalid",
+        user="",
+        password="",
+        sender="scout@example.invalid",
+        to="analyst@example.invalid",
+        port=587,
+    )
+    assert starttls_notifier.notify_change("@demo") is True
+    assert [(kind, port) for kind, _host, port, _timeout in calls] == [
+        ("ssl", 465),
+        ("smtp", 587),
+    ]
+
+
+def test_email_notifier_starttls_failure_does_not_send_credentials_or_content() -> None:
+    servers: list[_FakeSmtpServer] = []
+
+    def smtp_factory(host: str, port: int, timeout: float = 10.0) -> _FakeSmtpServer:
+        server = _FakeSmtpServer(fail_starttls=True)
+        servers.append(server)
+        return server
+
+    notifier = EmailNotifier(
+        host="smtp.example.invalid",
+        user="mailer",
+        password="smtp-secret-password",
+        sender="scout@example.invalid",
+        to="analyst@example.invalid",
+        smtp_factory=smtp_factory,
+        port=587,
+    )
+    assert notifier.notify_change("@demo") is False
+    server = servers[0]
+    assert server.events == ["ehlo", "starttls"]
+    assert server.logins == []
+    assert server.sent == []
+    assert server.closed is True
 
 
 def test_build_notifier_from_env_priority_and_defaults(

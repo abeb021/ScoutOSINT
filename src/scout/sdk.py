@@ -39,11 +39,16 @@ class ScoutClient:
     ) -> None:
         resolved_token = token or os.environ.get("SCOUT_API_TOKEN", "").strip()
         if not resolved_token:
-            path = (
-                Path(token_path).expanduser()
-                if token_path is not None
-                else Path.home() / ".local" / "share" / "scout" / "api_token"
-            )
+            if token_path is not None:
+                path = Path(token_path).expanduser()
+            else:
+                configured_dir = os.environ.get("SCOUT_DATA_DIR", "").strip()
+                data_dir = (
+                    Path(configured_dir).expanduser()
+                    if configured_dir
+                    else Path.home() / ".local" / "share" / "scout"
+                )
+                path = data_dir / "api_token"
             if not path.exists():
                 raise ValueError(f"Scout API token not provided and token file missing: {path}")
             resolved_token = path.read_text(encoding="utf-8").strip()

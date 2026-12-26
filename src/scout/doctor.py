@@ -234,8 +234,15 @@ def run_doctor(
             checks.append(_check("cases", "ok", f"{len(cases)} case(s), chains/blobs valid"))
         else:
             checks.append(_check("cases", "ok", "no local cases yet"))
+    except RuntimeError as exc:
+        detail = str(exc)
+        if "SCOUT_DB_PASSPHRASE" not in detail:
+            detail = f"{detail} (check SCOUT_DB_PASSPHRASE)"
+        checks.append(_check("cases", "fail", detail))
+        cases_info["error"] = detail
     except (ValueError, OSError, sqlite3.Error) as exc:
         checks.append(_check("cases", "fail", str(exc)))
+        cases_info["error"] = str(exc)
 
     failed_checks = [item for item in checks if item["status"] == "fail"]
     warned_checks = [item for item in checks if item["status"] == "warn"]
