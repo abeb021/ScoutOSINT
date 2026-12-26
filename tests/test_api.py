@@ -980,8 +980,14 @@ def test_api_restore_maps_lock_and_runtime_errors(
     import scout.backup as backup_module
     from scout.security.data_lock import DataDirectoryLockedError
 
-    with make_client(tmp_path) as client:
-        service = client.app.state.service
+    service = ScoutService(
+        data_dir=tmp_path / f"api-restore-errors-{uuid4().hex}",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    app = create_app(service)
+    client = TestClient(app)
+    try:
 
         def locked_restore(*args: Any, **kwargs: Any) -> dict[str, Any]:
             raise DataDirectoryLockedError(tmp_path / "locked-data")
@@ -1006,6 +1012,9 @@ def test_api_restore_maps_lock_and_runtime_errors(
         unavailable = client.post("/api/restore", headers=HEADERS, content=b"PK-restore")
         assert unavailable.status_code == 503
         assert unavailable.json()["detail"] == "Scout service is shutting down"
+    finally:
+        client.close()
+        service.close()
 
 
 def test_blocking_report_and_export_run_in_threadpool_without_blocking_health(
