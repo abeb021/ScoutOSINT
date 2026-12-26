@@ -25,11 +25,6 @@
   margin: 1px 0 0;
   color: var(--text);
 }
-.artifacts-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
-}
 .artifacts-head .muted.small {
   font-size: 12px;
   line-height: 1.4;
@@ -220,14 +215,6 @@
   line-height: 1.25;
   margin-top: 2px;
   color: var(--text);
-}
-.artifacts-body .panel-head .eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.07em;
-  color: var(--faint);
-}
-.artifacts-body .panel-head .eyebrow.accent {
-  color: color-mix(in srgb, var(--accent) 55%, var(--muted));
 }
 .artifacts-body .panel-head .hint {
   max-width: 680px;

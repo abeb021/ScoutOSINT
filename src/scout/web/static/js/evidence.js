@@ -1,4 +1,56 @@
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
+
+function evidenceShortSha(value, length = 24) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  return `${text.slice(0, Math.max(0, length))}…`;
+}
+
+function evidenceSizeLabel(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const size = Number(value);
+  if (!Number.isFinite(size)) return "—";
+  return `${Math.max(0, Math.trunc(size))} bytes`;
+}
+
+function evidenceListRenderSignature() {
+  const evidence = Array.isArray(state.evidence) ? state.evidence : [];
+  return JSON.stringify([
+    state.selectedEvidenceId || "",
+    state.evidenceCompareIds || [],
+    evidence.map((item) => [
+      item?.id || "",
+      item?.source_url || "",
+      item?.sha256 || "",
+      item?.size_bytes ?? "",
+    ]),
+  ]);
+}
+
+function evidenceCompareRenderSignature() {
+  const data = state.evidenceCompareData && typeof state.evidenceCompareData === "object"
+    ? state.evidenceCompareData
+    : {};
+  const ids = [...(state.evidenceCompareIds || [])];
+  const detailKeys = [...new Set([...ids, ...Object.keys(data)])].sort();
+  return JSON.stringify([
+    Boolean(state.evidenceCompareOpen),
+    ids,
+    Boolean(state.evidenceCompareLoading),
+    state.evidenceCompareError || "",
+    detailKeys.map((id) => {
+      const detail = data[id];
+      if (!detail || typeof detail !== "object") return [id, detail ?? null];
+      return [
+        id,
+        detail.__error || "",
+        EVIDENCE_COMPARE_FIELDS.map(([key]) => detail[key] ?? null),
+        detail.raw_text ? signatureHash(detail.raw_text) : "",
+        Boolean(detail.truncated),
+      ];
+    }),
+  ]);
+}
 
 function renderEvidenceList() {
   const container = document.getElementById("evidence-list");
@@ -11,11 +63,7 @@ function renderEvidenceList() {
     });
     if (state.evidenceCompareIds.length < 2) state.evidenceCompareOpen = false;
   }
-  if (isRenderUnchanged("evidence-list", JSON.stringify([
-    state.evidence,
-    state.selectedEvidenceId,
-    state.evidenceCompareIds,
-  ]))) return;
+  if (isRenderUnchanged("evidence-list", evidenceListRenderSignature())) return;
   if (!state.evidence.length) {
     container.innerHTML = `<div class="empty-note">No evidence retained yet. Start a run with a passive tool.</div>`;
     updateEvidenceCompareBar();
@@ -24,12 +72,17 @@ function renderEvidenceList() {
   }
   container.innerHTML = state.evidence.map((item) => {
     const selectedForCompare = state.evidenceCompareIds.includes(item.id);
+    const shaText = evidenceShortSha(item.sha256);
+    const sizeText = evidenceSizeLabel(item.size_bytes);
+    const metaBits = [];
+    if (shaText) metaBits.push(shaText);
+    if (sizeText !== "—") metaBits.push(sizeText);
     return `
       <div class="evidence-row">
         <button type="button" class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}" aria-pressed="${item.id === state.selectedEvidenceId ? "true" : "false"}">
           <div class="evidence-id">${esc(item.id)}</div>
           <div class="evidence-url">${esc(item.source_url)}</div>
-          <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}… · ${item.size_bytes} bytes</div>
+          <div class="evidence-sha">${esc(metaBits.join(", ") || "—")}</div>
         </button>
         <label class="evidence-compare-toggle ${selectedForCompare ? "is-selected" : ""}" title="Select for side-by-side comparison">
           <input type="checkbox" data-evidence-compare="${esc(item.id)}" ${selectedForCompare ? "checked" : ""} aria-label="Select evidence ${esc(item.id)} for comparison">
@@ -57,7 +110,7 @@ function updateEvidenceCompareBar() {
   const clearBtn = document.getElementById("evidence-compare-clear-btn");
   if (status) {
     status.textContent = count
-      ? `${count} evidence item${count === 1 ? "" : "s"} selected${count < 2 ? " · select at least 2 to compare" : ""}`
+      ? `${count} evidence item${count === 1 ? "" : "s"} selected${count < 2 ? ", select at least 2 to compare" : ""}`
       : "Select two or more evidence items to compare side by side.";
   }
   if (openBtn) openBtn.disabled = count < 2;
@@ -168,8 +221,8 @@ function evidenceCompareFieldValue(detail, key) {
   if (!detail) return "";
   const value = detail[key];
   if (key === "retrieved_at") return fmtTime(value);
-  if (key === "size_bytes") return `${value ?? 0} bytes`;
-  if (key === "blob_exists") return value ? "yes" : "NO";
+  if (key === "size_bytes") return evidenceSizeLabel(value);
+  if (key === "blob_exists") return value ? "yes" : "no";
   if (key === "redactions") return Array.isArray(value) ? (value.join(", ") || "—") : "—";
   if (value === null || value === undefined || value === "") return "—";
   return String(value);
@@ -179,13 +232,7 @@ function renderEvidenceCompare() {
   const panel = document.getElementById("evidence-compare-panel");
   if (!panel) return;
   const ids = state.evidenceCompareIds;
-  if (isRenderUnchanged("evidence-compare", JSON.stringify([
-    state.evidenceCompareOpen,
-    ids,
-    state.evidenceCompareLoading,
-    state.evidenceCompareError,
-    state.evidenceCompareData,
-  ]))) return;
+  if (isRenderUnchanged("evidence-compare", evidenceCompareRenderSignature())) return;
   if (!state.evidenceCompareOpen || ids.length < 2) {
     panel.classList.add("hidden");
     panel.innerHTML = "";
@@ -204,9 +251,7 @@ function renderEvidenceCompare() {
   const header = `
     <div class="evidence-compare-head">
       <div>
-        <div class="eyebrow accent">EVIDENCE COMPARISON</div>
         <h3>Compare ${ids.length} evidence snapshots</h3>
-        <p class="muted small">Metadata differences are highlighted; raw snapshots scroll side by side.</p>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" id="evidence-compare-close-btn">Close comparison</button>
     </div>
@@ -238,7 +283,7 @@ function renderEvidenceCompare() {
       const differs = differing.has(key);
       return `
         <div class="evidence-compare-row${differs ? " is-different" : ""}">
-          <span class="lbl">${esc(label)}${differs ? `<span class="diff-flag" aria-hidden="true">≠</span><span class="sr-only"> differs between snapshots</span>` : ""}</span>
+          <span class="lbl">${esc(label)}${differs ? `<span class="diff-flag">differs</span>` : ""}</span>
           <span class="val${["sha256", "source_url", "run_id", "branch_id", "tool_call_id"].includes(key) ? " mono" : ""}">${esc(value)}</span>
         </div>
       `;
@@ -316,7 +361,7 @@ function renderEvidenceDetail() {
   const box = document.getElementById("evidence-detail");
   const detail = state.selectedEvidenceDetail;
   if (!detail) {
-    swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect raw snapshot and provenance.</div>`, "empty");
+    swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect its raw snapshot and provenance.</div>`, "empty");
     return;
   }
   const renderKey = [
@@ -335,20 +380,20 @@ function renderEvidenceDetail() {
       <tr><td>Source URL</td><td class="mono">${esc(detail.source_url)}</td></tr>
       <tr><td>Retrieved</td><td>${esc(fmtTime(detail.retrieved_at))}</td></tr>
       <tr><td>Content type</td><td class="mono">${esc(detail.content_type)}</td></tr>
-      <tr><td>SHA-256</td><td class="mono">${esc(detail.sha256)}</td></tr>
-      <tr><td>Size</td><td>${detail.size_bytes} bytes</td></tr>
+      <tr><td>SHA-256</td><td class="mono">${esc(detail.sha256 || "—")}</td></tr>
+      <tr><td>Size</td><td>${esc(evidenceSizeLabel(detail.size_bytes))}</td></tr>
       <tr><td>Blob ref</td><td class="mono">${esc(detail.blob_ref)}</td></tr>
-      <tr><td>Blob present</td><td>${detail.blob_exists ? "yes" : "NO"}</td></tr>
+      <tr><td>Blob present</td><td>${detail.blob_exists ? "yes" : "no"}</td></tr>
       <tr><td>Tool call</td><td class="mono">${esc(detail.tool_call_id)}</td></tr>
       <tr><td>Tool inputs</td><td class="mono">${esc(JSON.stringify(detail.tool_inputs))}</td></tr>
       <tr><td>Parser</td><td class="mono">${esc(detail.parser_version)}</td></tr>
-      <tr><td>Run / branch</td><td class="mono">${esc(detail.run_id || "—")} / ${esc(detail.branch_id || "—")}</td></tr>
+      <tr><td>Run and branch</td><td class="mono">${esc(detail.run_id || "—")}, ${esc(detail.branch_id || "—")}</td></tr>
       <tr><td>Retention</td><td>${esc(detail.retention_policy || "—")}</td></tr>
-      <tr><td>Redactions</td><td>${(detail.redactions || []).map(esc).join(", ") || "—"}</td></tr>
+      <tr><td>Redactions</td><td>${(Array.isArray(detail.redactions) ? detail.redactions : []).map(esc).join(", ") || "—"}</td></tr>
     </table>
     <h3>Raw snapshot ${detail.truncated ? "(truncated for display)" : ""}</h3>
     <pre class="raw">${esc(detail.raw_text)}</pre>
   `, renderKey);
 }
 
-export { renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };
+export { evidenceListRenderSignature, evidenceCompareRenderSignature, renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };

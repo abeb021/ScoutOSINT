@@ -71,10 +71,17 @@ from .security_middleware import (
     BUNDLE_BODY_LIMIT,
     SecurityGuardMiddleware,
     _attachment_body_limit,
+    allowed_hosts_from_env,
 )
 
 WEB_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 _OPTIONAL_BODY: Any = Body(default=None)
+API_DOCS_ENV = "SCOUT_ENABLE_API_DOCS"
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _api_docs_enabled() -> bool:
+    return os.environ.get(API_DOCS_ENV, "").strip().lower() in _TRUE_VALUES
 
 
 async def _read_limited_body(request: Request, limit: int) -> bytes:
@@ -154,11 +161,16 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             if owns_service:
                 svc.close()
 
+    allowed_hosts_from_env()
+    docs_enabled = _api_docs_enabled()
     app = FastAPI(
         title="Scout AI Local API",
         version="0.1.0",
         description="Local-first, auditable agentic OSINT harness API.",
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.service = svc
     app.add_middleware(SecurityGuardMiddleware)
@@ -1385,6 +1397,12 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         if clean == "api" or clean.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not Found")
         if clean == "static" or clean.startswith("static/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if (
+            clean in {"docs", "redoc", "openapi.json"}
+            or clean.startswith("docs/")
+            or clean.startswith("redoc/")
+        ):
             raise HTTPException(status_code=404, detail="Not Found")
         last_segment = clean.rsplit("/", 1)[-1] if clean else ""
         if "." in last_segment:

@@ -39,10 +39,55 @@ priority over SMTP when completely configured):
 - SMTP: `SCOUT_NOTIFY_SMTP_HOST`, `SCOUT_NOTIFY_SMTP_FROM`,
   `SCOUT_NOTIFY_SMTP_TO`, and optional `SCOUT_NOTIFY_SMTP_USER`,
   `SCOUT_NOTIFY_SMTP_PASSWORD`, `SCOUT_NOTIFY_SMTP_PORT` (default `25`).
+  Port `465` uses implicit TLS (`SMTP_SSL`); all other ports (including `25`
+  and `587`) require a successful STARTTLS handshake before credentials or
+  message content are sent. Failed STARTTLS aborts the notification safely.
+  Port `465` uses implicit TLS (`SMTP_SSL`); all other ports (including `25`
+  and `587`) require a successful STARTTLS handshake before credentials or
+  message content are sent. Failed STARTTLS aborts the notification safely.
 
 Notification text is always limited to `<target> changed — open Scout to review`;
 no questions, findings, evidence, reports, or watchlist content are sent. Never
 commit credentials or `.env` files.
+
+## File permissions and secrets
+
+The systemd unit reads `~/.config/scout/env` via `EnvironmentFile=`. Restrict the
+directory and file before putting any token or password in it:
+
+```bash
+mkdir -p ~/.config/scout
+chmod 700 ~/.config/scout
+install -m 600 /dev/null ~/.config/scout/env
+# edit ~/.config/scout/env with owner-only permissions
+```
+
+Keep the containing directory `0700` and the env file `0600`; the service unit
+also sets `UMask=0077` so runtime data, logs, and token files stay owner-only.
+Never commit env files or credentials. On Windows, restrict `.env` with `icacls`
+as shown in `deploy/windows/README.md`.
+
+## Docker hardening and reproducibility
+
+- `Dockerfile` pins the `python:3.12-slim` base image and the `uv` build image to
+  registry digests, installs dependencies from `uv.lock` via
+  `uv sync --frozen --no-dev`, separates the dependency layer from the source
+  copy, runs as non-root UID `10001`, and defines a `HEALTHCHECK` against
+  `/api/health`. The container command binds `0.0.0.0` inside the container and
+  explicitly opts in with `--allow-remote-ui` (keep host publishing restricted
+  to loopback via the Compose port mapping, or place remote access behind SSH
+  tunneling/Tailscale/an authenticated reverse proxy).
+- `docker-compose.yml` binds only `127.0.0.1:8765`, runs with a read-only root
+  filesystem, a `noexec,nosuid,nodev` `/tmp` tmpfs, `cap_drop: ["ALL"]`,
+  `no-new-privileges:true`, PID/memory/CPU limits, and bounded `json-file` log
+  rotation (`10m` x 3). Keep model/provider secrets in environment variables or
+  an untracked env file, never in the compose file.
+- The bind-mounted `./scout-data` directory must be writable by UID `10001` in
+  the container (for example `sudo chown -R 10001:10001 ./scout-data`) or use a
+  named volume instead.
+- CI pins every GitHub Action `uses:` reference to a full 40-character commit
+  SHA, verifies `uv.lock` with `uv lock --check`, and installs Node.js for the
+  JavaScript syntax/module/unit checks instead of silently skipping them.
 
 ## Platform guides
 

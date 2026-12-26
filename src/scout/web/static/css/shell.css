@@ -118,7 +118,7 @@
   background: var(--sidebar-3);
   border-color: var(--border-strong);
   color: var(--sidebar-text);
-  box-shadow: inset 2px 0 0 var(--accent);
+  font-weight: 600;
 }
 
 .sidebar-section-head {
@@ -127,8 +127,8 @@
   align-items: center;
   padding: 4px 6px 0;
 }
-.sidebar .eyebrow { color: var(--sidebar-muted); font-size: 11px; }
-.sidebar-count { font-family: var(--mono); font-size: 11px; color: var(--sidebar-muted); }
+.sidebar-section-label { color: var(--sidebar-muted); font-size: 11px; }
+.sidebar-count { font-family: var(--sans); font-size: 11px; color: var(--sidebar-muted); }
 
 .case-search-wrap { padding: 0; position: relative; }
 .case-search-wrap .search-icon {
@@ -182,7 +182,6 @@
 .case-item:hover { background: var(--sidebar-2); }
 .case-item.active {
   background: var(--sidebar-2);
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 .case-item-title {
   font-weight: 500;
@@ -196,7 +195,7 @@
 .case-item-meta {
   color: var(--sidebar-muted);
   font-size: 11px;
-  font-family: var(--mono);
+  font-family: var(--sans);
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
@@ -247,7 +246,6 @@
   border-bottom: 1px solid var(--border);
 }
 .topbar-current-wrap { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; gap: 1px; }
-.topbar-current-wrap .eyebrow { font-size: 10.5px; }
 .topbar-current {
   font-weight: 550;
   font-size: 13px;
@@ -464,7 +462,7 @@
 .run-budget summary { cursor: pointer; list-style: none; }
 .run-budget summary::-webkit-details-marker { display: none; }
 .run-budget summary::after { content: " +"; color: var(--faint); }
-.run-budget[open] summary::after { content: " −"; }
+.run-budget[open] summary::after { content: " -"; }
 .budget-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .budget-fields .field-inline input { min-width: 84px; width: 84px; }
 
@@ -504,7 +502,7 @@
 .tab:hover { color: var(--text); background: var(--surface-2); }
 .tab.active { color: var(--accent); background: var(--accent-soft); }
 .count {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
   padding: 1px 5px;
   border-radius: 999px;

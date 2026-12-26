@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import sqlcipher3
 
 from scout.backup import create_backup, restore_backup, verify_data_dir
 from scout.cli import main as cli_main
@@ -23,11 +25,71 @@ from scout.store.case_store import (
     encrypt_data_dir,
     is_case_encrypted,
 )
+from scout.store.encryption import open_database
 
 SQLITE_HEADER = b"SQLite format 3\x00"
 SECRET_TITLE = "Encrypted secret title"
 SECRET_PAYLOAD = "confidential-run-payload"
 SECRET_BLOB = b"raw evidence secret bytes"
+
+
+def _standard_key_literal(passphrase: str) -> str:
+    return "'" + passphrase.replace("'", "''") + "'"
+
+
+def _legacy_raw_key_literal(passphrase: str) -> str:
+    return "\"x'" + passphrase.encode("utf-8").hex() + "'\""
+
+
+def _direct_key_fails(db_path: Path, key_literal: str) -> None:
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {key_literal}")
+        with pytest.raises(sqlcipher3.DatabaseError):
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+
+def _convert_db_to_legacy_raw_key(db_path: Path, passphrase: str) -> None:
+    """Rewrite a plaintext database using the pre-KDF raw-key format."""
+
+    plain = sqlite3.connect(db_path)
+    try:
+        plain.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        plain.close()
+    tmp = db_path.with_name(f".{db_path.name}.legacy.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    try:
+        conn = sqlcipher3.connect(str(tmp), timeout=10)
+        try:
+            conn.execute(f"PRAGMA key = {_legacy_raw_key_literal(passphrase)}")
+            escaped_path = _standard_key_literal(str(db_path))
+            conn.execute(f"ATTACH DATABASE {escaped_path} AS plaintext KEY ''")
+            conn.execute("SELECT sqlcipher_export('main', 'plaintext')").fetchone()
+            conn.execute("DETACH DATABASE plaintext")
+        finally:
+            conn.close()
+        tmp.chmod(0o600)
+        os.replace(tmp, db_path)
+    finally:
+        for candidate in (
+            tmp,
+            Path(f"{tmp}-wal"),
+            Path(f"{tmp}-shm"),
+            Path(f"{tmp}-journal"),
+        ):
+            candidate.unlink(missing_ok=True)
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+    db_path.chmod(0o600)
+
+
+def _case_db_path(data_dir: Path, case_id: str) -> Path:
+    return data_dir / "cases" / case_id / "case.sqlite"
 
 
 def _create_case(manager: StoreManager) -> CaseRecord:
@@ -419,3 +481,149 @@ def test_blob_store_accepts_passphrase_but_is_plaintext_scope(tmp_path: Path) ->
     raw_path = store.path(ref)
     assert raw_path.stat().st_mode & 0o777 == 0o600
     assert raw_path.read_bytes() == b"hello evidence"
+
+
+def test_new_encrypted_db_uses_standard_sqlcipher_passphrase_kdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_DB_PASSPHRASE", raising=False)
+    passphrase = "correct-pass"
+    data_dir = tmp_path / "standard"
+    manager = StoreManager(data_dir, passphrase=passphrase)
+    case = _create_case(manager)
+    db_path = _case_db_path(data_dir, case.id)
+    assert is_case_encrypted(db_path) is True
+
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute("PRAGMA key = 'correct-pass'")
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master").fetchall()}
+        assert "case_info" in names
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+
+    _direct_key_fails(db_path, _standard_key_literal("wrong-pass"))
+    _direct_key_fails(db_path, _legacy_raw_key_literal(passphrase))
+
+
+def test_legacy_raw_key_database_opens_and_migrates_to_standard_kdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_DB_PASSPHRASE", raising=False)
+    passphrase = "legacy-ü-pass"
+    data_dir = tmp_path / "legacy"
+    manager = StoreManager(data_dir)
+    case = _create_case(manager)
+    db_path = _case_db_path(data_dir, case.id)
+    _convert_db_to_legacy_raw_key(db_path, passphrase)
+
+    # The legacy database is readable with the old raw-key literal only.
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {_legacy_raw_key_literal(passphrase)}")
+        assert conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+
+    # Wrong passphrase must reject before any migration or mutation.
+    before = db_path.read_bytes()
+    with pytest.raises(RuntimeError):
+        open_database(db_path, "wrong-legacy-pass")
+    assert db_path.read_bytes() == before
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {_legacy_raw_key_literal(passphrase)}")
+        assert conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+
+    # Opening with the correct passphrase transparently migrates in place.
+    migrated = open_database(db_path, passphrase)
+    try:
+        row = migrated.execute(
+            "SELECT data_json FROM case_info WHERE id = ?", (case.id,)
+        ).fetchone()
+        assert row is not None and SECRET_TITLE in row[0]
+    finally:
+        migrated.close()
+
+    assert db_path.stat().st_mode & 0o777 == 0o600
+    assert not list(db_path.parent.glob(".case.sqlite.*.tmp"))
+    assert not list(db_path.parent.glob("*.legacy.tmp*"))
+
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {_standard_key_literal(passphrase)}")
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master").fetchall()}
+        assert "case_info" in names
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+    _direct_key_fails(db_path, _legacy_raw_key_literal(passphrase))
+    _direct_key_fails(db_path, _standard_key_literal("wrong-pass"))
+
+    reopened = StoreManager(data_dir, passphrase=passphrase).get_store(case.id)
+    assert reopened.verify_event_chain() is True
+    assert reopened.get_case() == case
+
+
+def test_encrypt_data_dir_preflight_migrates_legacy_raw_key_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_DB_PASSPHRASE", raising=False)
+    passphrase = "preflight-pass"
+    data_dir = tmp_path / "preflight"
+    manager = StoreManager(data_dir)
+    case = _create_case(manager)
+    db_path = _case_db_path(data_dir, case.id)
+    _convert_db_to_legacy_raw_key(db_path, passphrase)
+
+    result = encrypt_data_dir(data_dir, passphrase)
+    assert result["cases"] == 1
+    assert result["encrypted"] == 0
+    assert result["skipped"] == 1
+    assert is_case_encrypted(db_path) is True
+
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {_standard_key_literal(passphrase)}")
+        assert conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+    _direct_key_fails(db_path, _legacy_raw_key_literal(passphrase))
+
+
+def test_odd_length_non_ascii_passphrase_round_trips_with_standard_kdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_DB_PASSPHRASE", raising=False)
+    passphrase = "päss-密码-🔑-'"
+    assert len(passphrase) % 2 == 1
+    assert len(passphrase.encode("utf-8")) % 2 == 1
+    data_dir = tmp_path / "unicode"
+    manager = StoreManager(data_dir)
+    case = _create_case(manager)
+    db_path = _case_db_path(data_dir, case.id)
+
+    result = encrypt_data_dir(data_dir, passphrase)
+    assert result["encrypted"] == 1
+
+    conn = sqlcipher3.connect(str(db_path), timeout=10)
+    try:
+        conn.execute(f"PRAGMA key = {_standard_key_literal(passphrase)}")
+        row = conn.execute("SELECT data_json FROM case_info WHERE id = ?", (case.id,)).fetchone()
+        assert row is not None and SECRET_TITLE in row[0]
+    finally:
+        conn.close()
+
+    reopened = open_database(db_path, passphrase)
+    try:
+        row = reopened.execute(
+            "SELECT data_json FROM case_info WHERE id = ?", (case.id,)
+        ).fetchone()
+        assert row is not None and SECRET_TITLE in row[0]
+    finally:
+        reopened.close()
+    with pytest.raises(RuntimeError):
+        open_database(db_path, "wrong-" + passphrase)

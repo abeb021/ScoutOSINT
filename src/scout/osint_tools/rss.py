@@ -1,10 +1,11 @@
 """Bounded public RSS 2.0 / Atom feed fetching and safe XML parsing.
 
 Fetches one public feed URL with SSRF-safe pinned HTTP, manual redirect
-validation, a 10s timeout, and a 2MB byte cap. XML is parsed with the standard
-library only after rejecting ``<!DOCTYPE``/``<!ENTITY``/``<!ELEMENT``/
-``<!ATTLIST`` declarations (case-insensitive) to avoid DTD/entity tricks.
-Item counts are bounded to 1-20 and non-http(s) links are dropped.
+validation, a 10s timeout, and a 2MB byte cap. XML is parsed through the shared
+:func:`scout.security.safe_xml.parse_xml_bytes` helper, which rejects
+``<!DOCTYPE``/``<!ENTITY``/``<!ELEMENT``/``<!ATTLIST`` declarations at both
+the decoded-text and expat parser layers regardless of UTF-8/UTF-16/UTF-32
+encoding. Item counts are bounded to 1-20 and non-http(s) links are dropped.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from ..security.safe_xml import SafeXMLError, parse_xml_bytes
 from .errors import OsintToolError
 from .http_apis import _collapse
 from .passive_http import DEFAULT_TIMEOUT, MAX_RESPONSE_BYTES, fetch_public_url
@@ -27,7 +29,6 @@ DEFAULT_LIMIT = 10
 MAX_ENTRIES_SCAN = 1000
 MAX_TITLE_CHARS = 500
 MAX_DESCRIPTION_CHARS = 2000
-_DTD_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -186,18 +187,13 @@ def rss_feed(
     if not isinstance(body, (bytes, bytearray)) or not body:
         raise OsintToolError("feed returned an empty response")
     raw_bytes = bytes(body)
-    decoded = raw_bytes.decode("utf-8", "replace")
-    for marker in ("<!DOCTYPE", "<!ENTITY", "<!ELEMENT", "<!ATTLIST"):
-        if re.search(re.escape(marker), decoded, re.IGNORECASE):
-            raise OsintToolError(
-                f"feed XML rejected: {marker}> declarations/entities are not allowed"
-            )
-    if _DTD_RE.search(decoded):
-        raise OsintToolError("feed XML rejected: DTD/entity declarations are not allowed")
     try:
-        root = ET.fromstring(raw_bytes)
-    except ET.ParseError as exc:
-        raise OsintToolError(f"failed to parse feed XML: {exc}") from exc
+        root = parse_xml_bytes(raw_bytes)
+    except SafeXMLError as exc:
+        message = str(exc)
+        if "unsafe XML declaration rejected" in message:
+            raise OsintToolError(f"feed XML rejected: {message}") from exc
+        raise OsintToolError(f"failed to parse feed XML: {message}") from exc
 
     root_name = _local_name(root.tag)
     final_url = str(fetched["final_url"])

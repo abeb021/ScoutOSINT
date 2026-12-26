@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -154,17 +154,49 @@ def _fetch_chainabuse(
     return reports
 
 
+def _validate_configured_endpoint(url: str, env_name: str) -> str:
+    """Validate an operator-configured ScamSniffer http(s) endpoint URL.
+
+    These URLs come from trusted operator environment variables rather than
+    untrusted tool arguments, so localhost/private self-hosted gateways are
+    allowed; only malformed/non-http(s)/userinfo-bearing values are rejected.
+    """
+
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 2048:
+        raise IntelToolError(f"{env_name} must be an http(s) URL between 1 and 2048 characters")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise IntelToolError(f"{env_name} must not contain whitespace or control characters")
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise IntelToolError(f"{env_name} URL is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise IntelToolError(f"{env_name} must use an http or https URL")
+    if not parsed.hostname:
+        raise IntelToolError(f"{env_name} URL is missing a hostname")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise IntelToolError(f"{env_name} URL must not include embedded credentials")
+    if port == 0:
+        raise IntelToolError(f"{env_name} URL port must be between 1 and 65535")
+    return cleaned
+
+
 def _scamsniffer_url(address: str) -> str | None:
     template = os.environ.get(SCAMSNIFFER_API_URL_ENV, "").strip()
     if template:
         encoded = quote(address, safe="")
         if "{address}" in template:
-            return template.replace("{address}", encoded)
-        separator = "&" if "?" in template else "?"
-        return f"{template}{separator}address={encoded}"
+            candidate = template.replace("{address}", encoded)
+        else:
+            separator = "&" if "?" in template else "?"
+            candidate = f"{template}{separator}address={encoded}"
+        return _validate_configured_endpoint(candidate, SCAMSNIFFER_API_URL_ENV)
     base = os.environ.get(SCAMSNIFFER_BASE_URL_ENV, "").strip()
     if base:
-        return f"{base.rstrip('/')}/v1/address/{quote(address, safe='')}"
+        candidate = f"{base.rstrip('/')}/v1/address/{quote(address, safe='')}"
+        return _validate_configured_endpoint(candidate, SCAMSNIFFER_BASE_URL_ENV)
     return None
 
 
@@ -271,17 +303,26 @@ def onchain_scam_reports(
             }
         )
 
+    scamsniffer_endpoint: str | None = None
     if scamsniffer_key:
-        if _scamsniffer_url(normalized) is None:
-            missing_sources.append(
-                {
-                    "source": "scamsniffer",
-                    "reason": (
-                        "endpoint URL is not configured; set SCAMSNIFFER_API_URL or "
-                        "SCAMSNIFFER_BASE_URL to the documented API endpoint"
-                    ),
-                }
-            )
+        scamsniffer_config_error: str | None = None
+        try:
+            scamsniffer_endpoint = _scamsniffer_url(normalized)
+        except IntelToolError as exc:
+            scamsniffer_config_error = str(exc)
+        if scamsniffer_endpoint is None:
+            if scamsniffer_config_error is not None:
+                source_errors.append({"source": "scamsniffer", "error": scamsniffer_config_error})
+            else:
+                missing_sources.append(
+                    {
+                        "source": "scamsniffer",
+                        "reason": (
+                            "endpoint URL is not configured; set SCAMSNIFFER_API_URL or "
+                            "SCAMSNIFFER_BASE_URL to the documented API endpoint"
+                        ),
+                    }
+                )
         else:
             try:
                 fetched = _fetch_scamsniffer(client, normalized, scamsniffer_key, timeout=timeout)
@@ -326,7 +367,7 @@ def onchain_scam_reports(
         "Report descriptions are bounded and normalized; API keys are sent only in "
         "headers and are redacted from errors.",
     ]
-    if scamsniffer_key and _scamsniffer_url(normalized) is not None:
+    if scamsniffer_key and scamsniffer_endpoint is not None:
         notes.append(
             "ScamSniffer's endpoint is operator-configurable via SCAMSNIFFER_API_URL/"
             "SCAMSNIFFER_BASE_URL because its public API route is not assumed stable."

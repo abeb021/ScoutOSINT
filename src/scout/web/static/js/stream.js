@@ -1,8 +1,7 @@
 import { loadReport } from "./actions.js";
-import { TOKEN, api, state } from "./core.js";
+import { TOKEN, mergeEventLists, state } from "./core.js";
 import { renderDossier } from "./dossier.js";
-import { renderReplay } from "./runs.js";
-import { hasActiveRun, loadCases, refreshCaseData, startPollTimer, stopPollTimer } from "./shell.js";
+import { hasActiveRun, loadCases, markCaseDataDirtyFromEvent, refreshCaseData, startPollTimer, stopPollTimer } from "./shell.js";
 
 // Live updates: authenticated fetch SSE stream with automatic reconnect and
 // graceful fallback to the existing polling loop when streaming is unavailable.
@@ -264,6 +263,12 @@ function handleSseFrame(frame, caseId, generation) {
 
 function onStreamEvent(caseId, eventData) {
   if (!eventData || state.activeCaseId !== caseId) return;
+  if (Number.isFinite(Number(eventData.seq))) {
+    state.chatEvents = mergeEventLists(state.chatEvents, [eventData]);
+  }
+  if (typeof markCaseDataDirtyFromEvent === "function") {
+    markCaseDataDirtyFromEvent(eventData, caseId);
+  }
   scheduleStreamRefresh(caseId);
 }
 
@@ -273,25 +278,14 @@ function scheduleStreamRefresh(caseId) {
     state.streamRefreshTimer = null;
     if (state.activeCaseId !== caseId) return;
     const wasActive = typeof hasActiveRun === "function" ? hasActiveRun() : false;
-    await refreshCaseData(true);
+    await refreshCaseData(true, { eventDirty: true });
     if (state.activeCaseId !== caseId) return;
-    if (state.selectedRunId && state.replay) {
-      try {
-        const replay = await api(`/api/cases/${encodeURIComponent(caseId)}/runs/${encodeURIComponent(state.selectedRunId)}/replay`, { method: "POST" });
-        if (state.activeCaseId === caseId && state.selectedRunId) {
-          state.replay = replay;
-          renderReplay();
-        }
-      } catch (_) {
-        // replay refresh is best-effort
-      }
-    }
     if (wasActive && typeof hasActiveRun === "function" && !hasActiveRun()) {
       stopLiveUpdates();
       await refreshCaseData(false);
       await loadCases();
       if (state.activeTab === "report") await loadReport(true);
-      if (state.activeTab === "dossier") renderDossier();
+      if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
     }
   }, 120);
 }

@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .domain.base import NonEmptyStr, ScoutModel, UtcDatetime, new_id, utc_now
 from .security.files import secure_write_text
@@ -49,8 +49,21 @@ class TeamMember(ScoutModel):
     created_at: UtcDatetime = Field(default_factory=utc_now)
 
 
+MAX_TOKEN_LENGTH = 4096
+
+
 def _hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _tokens_equal(supplied: str, expected: str) -> bool:
+    """Compare tokens safely for arbitrary Unicode and oversized input."""
+    if not supplied or not expected or len(supplied) > MAX_TOKEN_LENGTH:
+        return False
+    return secrets.compare_digest(
+        supplied.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"),
+    )
 
 
 class TeamManager:
@@ -68,11 +81,23 @@ class TeamManager:
             self.path.chmod(0o600)
         except OSError:
             pass
-        raw = json.loads(self.path.read_text(encoding="utf-8"))
-        items = raw.get("members", []) if isinstance(raw, dict) else []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid team store {self.path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ValueError(f"invalid team store {self.path}: expected a JSON object")
+        items = raw.get("members", [])
         if not isinstance(items, list):
-            return
-        self._members = [TeamMember.model_validate(item) for item in items]
+            raise ValueError(f"invalid team store {self.path}: expected members to be a list")
+        if any(not isinstance(item, dict) for item in items):
+            raise ValueError(f"invalid team store {self.path}: every member must be a JSON object")
+        try:
+            self._members = [TeamMember.model_validate(item) for item in items]
+        except ValidationError as exc:
+            raise ValueError(
+                f"invalid team store {self.path}: corrupt member record ({exc})"
+            ) from exc
 
     def _save(self) -> None:
         payload = {
@@ -86,21 +111,21 @@ class TeamManager:
         )
 
     def authenticate(self, token: str) -> ActorContext | None:
-        if not token:
+        if not _tokens_equal(token, self.owner_token):
+            if not token or len(token) > MAX_TOKEN_LENGTH:
+                return None
+            digest = _hash_token(token)
+            with self._lock:
+                for member in self._members:
+                    if member.token_sha256 and _tokens_equal(digest, member.token_sha256):
+                        return ActorContext(
+                            id=member.id,
+                            name=member.name,
+                            role=member.role,
+                            owner=False,
+                        )
             return None
-        if secrets.compare_digest(token, self.owner_token):
-            return ActorContext(id="owner", name="Local Owner", role=Role.ADMIN, owner=True)
-        digest = _hash_token(token)
-        with self._lock:
-            for member in self._members:
-                if member.token_sha256 and secrets.compare_digest(digest, member.token_sha256):
-                    return ActorContext(
-                        id=member.id,
-                        name=member.name,
-                        role=member.role,
-                        owner=False,
-                    )
-        return None
+        return ActorContext(id="owner", name="Local Owner", role=Role.ADMIN, owner=True)
 
     @staticmethod
     def _public(member: TeamMember, *, owner: bool = False) -> dict[str, Any]:

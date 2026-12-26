@@ -56,3 +56,16 @@ def test_team_manager_lifecycle_and_file_permissions(tmp_path: Path) -> None:
     assert auth is not None
     assert auth.id == member2["id"]
     assert manager2.authenticate(token) is None
+
+
+def test_team_manager_handles_non_ascii_empty_and_oversized_tokens(tmp_path: Path) -> None:
+    manager = TeamManager(tmp_path, "owner-token")
+    member, token = manager.add_member("Analyst", Role.ANALYST)
+
+    assert manager.authenticate("é") is None
+    assert manager.authenticate("x" * 10_000) is None
+    assert manager.authenticate("") is None
+    assert manager.authenticate("owner-token") is not None
+    actor = manager.authenticate(token)
+    assert actor is not None
+    assert actor.id == member["id"]

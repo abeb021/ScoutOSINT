@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -17,6 +19,7 @@ from pydantic import Field, field_validator
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..security.files import secure_write_text
+from ..security.http_bounds import bounded_client_scope
 from .anthropic import AnthropicProvider
 from .base import SCOUT_PROVIDER_USER_AGENT, LLMProvider, ProviderError
 from .command import OpenCodeProvider
@@ -26,6 +29,121 @@ from .openai_compatible import OpenAICompatibleProvider
 
 _BUILTIN_PROFILE_IDS = frozenset({"default"})
 _SMOKE_PROMPT = 'Return exactly the JSON object {"action":"finish","summary":"ok"}.'
+_PROVIDER_MODELS_MAX_BYTES = 2_000_000
+_LOOPBACK_HOSTNAMES = frozenset(
+    {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+)
+_BLOCKED_PROVIDER_HOST_SUFFIXES = (
+    ".local",
+    ".internal",
+    ".home",
+    ".lan",
+    ".localdomain",
+)
+_DECIMAL_LABEL_RE = re.compile(r"^[0-9]+$")
+_HEX_LABEL_RE = re.compile(r"^0[xX][0-9a-fA-F]+$")
+
+
+def _parse_legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """Parse inet_aton-style decimal/hex/octal IPv4 literals if present."""
+
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        if _HEX_LABEL_RE.fullmatch(part):
+            values.append(int(part, 16))
+        elif len(part) > 1 and part.startswith("0"):
+            if not all(ch in "01234567" for ch in part):
+                return None
+            values.append(int(part, 8))
+        elif _DECIMAL_LABEL_RE.fullmatch(part):
+            values.append(int(part, 10))
+        else:
+            return None
+    if len(values) == 1:
+        number = values[0]
+    elif len(values) == 2:
+        if values[0] > 0xFF or values[1] > 0xFFFFFF:
+            return None
+        number = (values[0] << 24) | values[1]
+    elif len(values) == 3:
+        if values[0] > 0xFF or values[1] > 0xFF or values[2] > 0xFFFF:
+            return None
+        number = (values[0] << 24) | (values[1] << 16) | values[2]
+    else:
+        if any(value > 0xFF for value in values):
+            return None
+        number = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3]
+    if number > 0xFFFFFFFF:
+        return None
+    return ipaddress.IPv4Address(number)
+
+
+def validate_provider_base_url(value: str) -> str:
+    """Validate an operator-configured provider base URL.
+
+    Only http(s) URLs without embedded credentials are accepted. Loopback
+    hosts (localhost / 127.0.0.0/8 / ::1 / IPv4-mapped loopback) are allowed
+    so local Ollama/vLLM endpoints keep working; private, link-local, reserved,
+    internal-suffix, and non-canonical numeric IP targets are rejected.
+    """
+
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("base_url must be an absolute http or https URL")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("base_url must not contain whitespace or control characters")
+    try:
+        parsed = urlparse(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"base_url is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("base_url must be an absolute http or https URL")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("base_url must not contain embedded credentials")
+
+    host = parsed.hostname.strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("base_url is missing a hostname")
+    if "%" in host:
+        raise ValueError("base_url must not contain a percent-encoded hostname")
+    if any(ord(ch) > 127 for ch in host):
+        try:
+            host = host.encode("idna").decode("ascii").lower().rstrip(".")
+        except UnicodeError as exc:
+            raise ValueError("base_url has an invalid internationalized hostname") from exc
+
+    literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        legacy = _parse_legacy_ipv4(host)
+        if legacy is not None:
+            raise ValueError("base_url must not use non-canonical numeric IP literals") from None
+        literal = None
+    if literal is not None:
+        candidate: ipaddress.IPv4Address | ipaddress.IPv6Address = literal
+        if isinstance(candidate, ipaddress.IPv6Address) and candidate.ipv4_mapped is not None:
+            candidate = candidate.ipv4_mapped
+        if not candidate.is_loopback:
+            raise ValueError(
+                "base_url must not target a private, local, or non-public IP address; "
+                "use localhost/loopback for local servers"
+            )
+        return cleaned
+
+    if host in _LOOPBACK_HOSTNAMES or host.endswith(".localhost"):
+        return cleaned
+    if host.endswith(_BLOCKED_PROVIDER_HOST_SUFFIXES):
+        raise ValueError("base_url must not target a local or internal hostname")
+    if "." not in host:
+        raise ValueError("base_url host must be a fully qualified domain name or localhost")
+    return cleaned
 
 
 class ProviderProfile(ScoutModel):
@@ -49,18 +167,7 @@ class ProviderProfile(ScoutModel):
         cleaned = value.strip()
         if not cleaned:
             return cleaned
-        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-            raise ValueError("base_url must not contain whitespace or control characters")
-        try:
-            parsed = urlparse(cleaned)
-            _ = parsed.port
-        except ValueError as exc:
-            raise ValueError(f"base_url is invalid: {exc}") from exc
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("base_url must be an absolute http or https URL")
-        if parsed.username is not None or parsed.password is not None:
-            raise ValueError("base_url must not contain embedded credentials")
-        return cleaned
+        return validate_provider_base_url(cleaned)
 
 
 def _default_profiles() -> list[ProviderProfile]:
@@ -281,7 +388,12 @@ def fetch_provider_models(
         return result
     if not raw_base.lower().startswith(("http://", "https://")):
         raw_base = f"https://{raw_base}"
-    url = _models_endpoint(kind, raw_base)
+    try:
+        raw_base = validate_provider_base_url(raw_base)
+        url = validate_provider_base_url(_models_endpoint(kind, raw_base))
+    except ValueError as exc:
+        result["error"] = f"invalid provider base_url: {exc}"
+        return result
     key = (api_key or "").strip()
     headers: dict[str, str] = {
         "Accept": "application/json",
@@ -294,19 +406,27 @@ def fetch_provider_models(
     elif key:
         headers["Authorization"] = f"Bearer {key}"
 
-    owns_client = client is None
-    http_client = client or httpx.Client(timeout=timeout, follow_redirects=True)
     try:
-        response = http_client.get(url, headers=headers)
-    except httpx.HTTPError as exc:
+        with bounded_client_scope(
+            client,
+            timeout=timeout,
+            follow_redirects=False,
+            max_bytes=_PROVIDER_MODELS_MAX_BYTES,
+            error_factory=ValueError,
+        ) as http_client:
+            response = http_client.get(url, headers=headers, timeout=timeout)
+    except (httpx.HTTPError, ValueError) as exc:
         detail = str(exc)
         if key:
             detail = detail.replace(key, "[redacted]")
         result["error"] = f"provider models request failed: {detail[:200]}"
         return result
-    finally:
-        if owns_client:
-            http_client.close()
+    if 300 <= response.status_code < 400:
+        result["error"] = (
+            f"provider models endpoint returned unexpected redirect "
+            f"(HTTP {response.status_code}); redirects are not followed"
+        )
+        return result
     if response.status_code >= 400:
         snippet = response.text[:200]
         if key:

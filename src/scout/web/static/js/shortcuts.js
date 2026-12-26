@@ -5,7 +5,7 @@ import { openModal } from "./shell.js";
 
 function openShortcutsHelp() {
   if (typeof openModal !== "function") return;
-  openModal("KEYBOARD", "Keyboard shortcuts", `
+  openModal("Keyboard shortcuts", `
     <table class="shortcut-table">
       <tbody>
         <tr><td><kbd>/</kbd></td><td>Open global search across cases and artifacts</td></tr>

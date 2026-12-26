@@ -7,6 +7,7 @@ import json
 import socket
 import stat
 import sys
+import warnings
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -665,3 +666,164 @@ if (
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_serve_rejects_non_loopback_host_without_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.cli import main
+
+    monkeypatch.delenv("SCOUT_ALLOW_REMOTE_UI", raising=False)
+    called = False
+
+    def fail_run(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr("uvicorn.run", fail_run)
+    code = main(
+        [
+            "serve",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8765",
+            "--data-dir",
+            str(tmp_path / "serve-denied"),
+        ]
+    )
+    assert code == 2
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    ("flag_present", "env_value"),
+    [(True, None), (False, "1")],
+)
+def test_serve_allows_remote_ui_with_explicit_opt_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flag_present: bool,
+    env_value: str | None,
+) -> None:
+    from scout.cli import main
+
+    if env_value is None:
+        monkeypatch.delenv("SCOUT_ALLOW_REMOTE_UI", raising=False)
+    else:
+        monkeypatch.setenv("SCOUT_ALLOW_REMOTE_UI", env_value)
+    captured: dict[str, Any] = {}
+
+    def fake_run(app: Any, *, host: str, port: int, log_level: str) -> None:
+        captured.update(app=app, host=host, port=port, log_level=log_level)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    argv = [
+        "serve",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8765",
+        "--data-dir",
+        str(tmp_path / f"serve-remote-{flag_present}-{env_value}"),
+    ]
+    if flag_present:
+        argv.insert(3, "--allow-remote-ui")
+    assert main(argv) == 0
+    assert captured["host"] == "0.0.0.0"
+    assert captured["port"] == 8765
+
+
+def test_wildcard_allowed_hosts_is_rejected_and_warned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.api.security_middleware import allowed_hosts_from_env
+
+    monkeypatch.setenv("SCOUT_ALLOWED_HOSTS", "*")
+    with pytest.warns(RuntimeWarning, match="wildcard"):
+        assert "*" not in allowed_hosts_from_env()
+    with pytest.warns(RuntimeWarning, match="wildcard"):
+        with make_api(tmp_path) as (client, _service):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                assert client.get("/", headers={"Host": "evil.example"}).status_code == 400
+                assert client.get("/", headers={"Host": "localhost:8765"}).status_code == 200
+
+
+def test_non_ascii_and_malformed_tokens_return_401(tmp_path: Path) -> None:
+    with make_api(tmp_path) as (client, service):
+        _member, viewer_token = service.team.add_member("Viewer", Role.VIEWER)
+        raw_header_cases: list[list[tuple[bytes, bytes]]] = [
+            [(b"x-scout-token", "é".encode())],
+            [(b"x-scout-token", "é".encode("latin-1"))],
+            [(b"authorization", b"Bearer " + "é".encode())],
+            [(b"authorization", b"Bearer " + "é".encode("latin-1"))],
+            [(b"x-scout-token", b"x" * 10_000)],
+            [(b"authorization", b"Bearer " + b"x" * 10_000)],
+            [(b"x-scout-token", b"")],
+            [(b"authorization", b"Bearer ")],
+        ]
+        for headers in raw_header_cases:
+            response = client.get("/api/me", headers=headers)
+            assert response.status_code == 401, headers
+
+        assert client.get("/api/me").status_code == 401
+        assert client.get("/api/me", headers=HEADERS).json()["owner"] is True
+        assert (
+            client.get("/api/me", headers={"Authorization": "Bearer test-token"}).json()["owner"]
+            is True
+        )
+        member = client.get("/api/me", headers={"X-Scout-Token": viewer_token})
+        assert member.status_code == 200
+        assert member.json()["role"] == "viewer"
+
+        index = client.get("/")
+        assert index.status_code == 200
+        assert 'name="scout-token" content="test-token"' in index.text
+
+
+def test_api_docs_disabled_by_default_and_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_ENABLE_API_DOCS", raising=False)
+    with make_api(tmp_path) as (client, _service):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path
+
+    monkeypatch.setenv("SCOUT_ENABLE_API_DOCS", "1")
+    with make_api(tmp_path) as (client, _service):
+        assert client.get("/docs").status_code == 200
+        assert client.get("/redoc").status_code == 200
+        assert client.get("/openapi.json").status_code == 200
+
+
+def test_api_responses_disable_caching_except_media(tmp_path: Path) -> None:
+    with make_api(tmp_path) as (client, _service):
+        unauthenticated = client.get("/api/config")
+        assert unauthenticated.status_code == 401
+        assert unauthenticated.headers["cache-control"] == "no-store"
+
+        config = client.get("/api/config", headers=HEADERS)
+        assert config.status_code == 200
+        assert config.headers["cache-control"] == "no-store"
+
+        listing = client.get("/api/cases", headers=HEADERS)
+        assert listing.status_code == 200
+        assert listing.headers["cache-control"] == "no-store"
+
+        case_id = _create_case(client)
+        case = client.get(f"/api/cases/{case_id}", headers=HEADERS)
+        assert case.status_code == 200
+        assert case.headers["cache-control"] == "no-store"
+
+        evidence = client.get(f"/api/cases/{case_id}/evidence", headers=HEADERS)
+        assert evidence.status_code == 200
+        assert evidence.headers["cache-control"] == "no-store"
+
+        missing = client.get("/api/cases/case_missing", headers=HEADERS)
+        assert missing.status_code == 404
+        assert missing.headers["cache-control"] == "no-store"
+
+        invalid_host = client.get("/api/config", headers={"Host": "evil.example"})
+        assert invalid_host.status_code == 400
+        assert invalid_host.headers["cache-control"] == "no-store"

@@ -10,5 +10,9 @@
 # needed, and watch_REPLACE_ME. Do not put secrets directly in this file; the CLI
 # reads the local API token from the Scout data directory or --token-file.
 #
+# Each command sets umask 077 so log/state files are created owner-only
+# (cron itself has no portable crontab-level umask directive).
+SHELL=/bin/sh
+#
 # m h dom mon dow command
-*/15 * * * * /home/YOU/.local/bin/scout --url http://127.0.0.1:8765 watchlist run watch_REPLACE_ME >> /home/YOU/.local/state/scout/cron-watchlist.log 2>&1
+*/15 * * * * umask 077; exec /home/YOU/.local/bin/scout --url http://127.0.0.1:8765 watchlist run watch_REPLACE_ME >> /home/YOU/.local/state/scout/cron-watchlist.log 2>&1

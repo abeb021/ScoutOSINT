@@ -56,7 +56,7 @@ def _client_scope(client: httpx.Client | None, timeout: float) -> Iterator[httpx
     if client is not None:
         yield client
         return
-    with httpx.Client(timeout=timeout, follow_redirects=False) as owned:
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as owned:
         yield owned
 
 
@@ -176,6 +176,7 @@ def _request_json(
                 headers=headers,
                 json=json_body,
                 timeout=timeout,
+                follow_redirects=False,
             ) as response:
                 status = response.status_code
                 chunks: list[bytes] = []
@@ -198,6 +199,8 @@ def _request_json(
                 f"{provider} request failed: {detail or type(exc).__name__}"
             ) from exc
 
+    if 300 <= status < 400:
+        raise OsintToolError(f"{provider} returned unexpected redirect (HTTP {status})")
     if status == 404 and allow_not_found:
         try:
             payload: Any = json.loads(body.decode("utf-8")) if body else None

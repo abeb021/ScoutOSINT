@@ -92,10 +92,7 @@
 
 :root[data-theme="light"] body { background: var(--bg); color: var(--ink); }
 :root[data-theme="light"] .workspace {
-  background:
-    radial-gradient(900px 420px at 82% -10%, rgba(168, 72, 6, 0.045), transparent 62%),
-    radial-gradient(720px 360px at 8% 112%, rgba(29, 95, 184, 0.03), transparent 64%),
-    var(--bg);
+  background: var(--bg);
 }
 :root[data-theme="light"] .modal-overlay { background: var(--overlay); }
 :root[data-theme="light"] body .app-shell.sidebar-open .sidebar-backdrop {

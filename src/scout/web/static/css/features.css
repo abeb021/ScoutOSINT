@@ -108,11 +108,10 @@
   border-bottom: 1px solid var(--border);
 }
 .search-group-title {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10.5px;
   font-weight: 650;
   letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .search-result {
@@ -177,7 +176,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.search-foot { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .search-empty { padding: 18px 10px; text-align: center; }
 
 /* ------------------------------------------------------------- Evidence compare */
@@ -213,8 +211,7 @@
   background: transparent;
   color: var(--faint);
   font-size: 9.5px;
-  font-family: var(--mono);
-  text-transform: uppercase;
+  font-family: var(--sans);
   letter-spacing: 0.04em;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
@@ -288,9 +285,8 @@
   color: var(--text);
 }
 .evidence-compare-row .lbl {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10px;
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--faint);
   overflow-wrap: anywhere;
@@ -423,8 +419,7 @@
 .branch-diff-group h4 {
   margin: 0 0 6px;
   font-size: 11px;
-  font-family: var(--mono);
-  text-transform: uppercase;
+  font-family: var(--sans);
   letter-spacing: 0.06em;
   color: var(--faint);
 }
@@ -518,10 +513,9 @@
   min-width: 0;
 }
 .timeline-filter-bar label {
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 10px;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .timeline-filter-bar input,

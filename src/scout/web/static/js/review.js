@@ -1,15 +1,74 @@
 import { decideFinding, loadReport, resolveApproval } from "./actions.js";
-import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, signatureHash, state, toast } from "./core.js";
 import { refreshCaseData, schedulePoll } from "./shell.js";
 
-function renderReview(options = {}) {
-  const signature = JSON.stringify([
-    state.approvals,
-    state.map?.nodes || [],
-    state.map?.edges || [],
-    state.identityCandidates || [],
-    state.bulkReviewRunning,
+function reviewRenderSignature() {
+  const approvals = (Array.isArray(state.approvals) ? state.approvals : []).map((item) => [
+    item?.id || "",
+    item?.status || "",
+    item?.tool_id || "",
+    item?.run_id || "",
+    item?.created_at || "",
+    item?.rationale || "",
+    item?.arguments ? signatureHash(JSON.stringify(item.arguments)) : "",
   ]);
+  const mapNodes = Array.isArray(state.map?.nodes) ? state.map.nodes : [];
+  const mapEdges = Array.isArray(state.map?.edges) ? state.map.edges : [];
+  const entities = mapNodes
+    .filter((node) => node && node.kind === "entity")
+    .map((node) => [
+      node.id,
+      node.name || "",
+      node.entity_type || "",
+      Array.isArray(node.identifiers) ? node.identifiers.join(",") : "",
+    ]);
+  const findings = mapNodes
+    .filter((node) => node && node.kind === "finding")
+    .map((node) => [
+      node.id,
+      node.status || "",
+      node.confidence || "",
+      node.claim || "",
+      Array.isArray(node.evidence_ids) ? node.evidence_ids.join(",") : "",
+      node.analyst_note || "",
+    ]);
+  const edges = mapEdges
+    .filter((edge) => edge && edge.kind === "same_as")
+    .map((edge) => [
+      edge.id,
+      edge.source_id,
+      edge.target_id,
+      edge.same_as_status || "",
+      edge.note || "",
+    ]);
+  const candidates = (Array.isArray(state.identityCandidates) ? state.identityCandidates : []).map((candidate) => [
+    candidate?.source_id || "",
+    candidate?.target_id || "",
+    candidate?.score ?? "",
+    candidate?.confidence || "",
+    candidate?.matcher_name || "",
+    Array.isArray(candidate?.reasons) ? candidate.reasons.join("|") : "",
+    Array.isArray(candidate?.signals)
+      ? candidate.signals.map((signal) => [
+          signal?.id ?? "",
+          signal?.category ?? "",
+          signal?.effective ?? "",
+          signal?.negative ? 1 : 0,
+        ]).join("|")
+      : "",
+  ]);
+  return JSON.stringify([
+    approvals,
+    entities,
+    findings,
+    edges,
+    candidates,
+    Boolean(state.bulkReviewRunning),
+  ]);
+}
+
+function renderReview(options = {}) {
+  const signature = reviewRenderSignature();
   if (!options.force && isRenderUnchanged("review", signature)) {
     updateBulkReviewBar();
     return;
@@ -25,7 +84,7 @@ function renderReview(options = {}) {
   const resolved = state.approvals.filter((item) => item.status !== "pending");
   const approvalsBox = document.getElementById("approval-list");
   if (!pending.length) {
-    approvalsBox.innerHTML = `<div class="empty-note">No pending approvals. Restricted runs pause here for active/noisy tools.</div>`;
+    approvalsBox.innerHTML = `<div class="empty-note">No pending approvals.</div>`;
   } else {
     approvalsBox.innerHTML = pending.map((item) => {
       const checked = state.reviewSelectedApprovals.includes(item.id);
@@ -36,7 +95,7 @@ function renderReview(options = {}) {
           <label for="bulk-approval-select-${esc(item.id)}">Select for bulk decision</label>
         </div>
         <div class="item-card-title">${esc(item.tool_id)}</div>
-        <div class="item-card-meta">approval ${esc(item.id)} · run ${esc(item.run_id)} · ${esc(fmtTime(item.created_at))}</div>
+        <div class="item-card-meta">approval ${esc(item.id)}, run ${esc(item.run_id)}, ${esc(fmtTime(item.created_at))}</div>
         <p class="muted small" style="margin-top:6px">${esc(item.rationale || "Analyst approval required")}</p>
         <pre class="raw" style="margin-top:8px;max-height:120px">${esc(JSON.stringify(item.arguments, null, 2))}</pre>
         <div class="item-card-actions">
@@ -61,10 +120,12 @@ function renderReview(options = {}) {
     ? resolved.map((item) => `
         <div class="item-card">
           <div class="row wrap">
-            <span class="pill ${item.status === "approved" ? "pass" : "fail"}">${esc(item.status)}</span>
+            ${item.status === "approved"
+              ? `<span class="muted small">${esc(item.status)}</span>`
+              : `<span class="pill fail">${esc(item.status)}</span>`}
             <span class="item-card-title">${esc(item.tool_id)}</span>
           </div>
-          <div class="item-card-meta">${esc(item.id)} · resolved ${esc(fmtTime(item.resolved_at))} by ${esc(item.resolved_by || "analyst")}</div>
+          <div class="item-card-meta">${esc(item.id)}, resolved ${esc(fmtTime(item.resolved_at))} by ${esc(item.resolved_by || "analyst")}</div>
           ${item.resolution_note ? `<div class="muted small" style="margin-top:5px">${esc(item.resolution_note)}</div>` : ""}
         </div>
       `).join("")
@@ -77,7 +138,7 @@ function renderReview(options = {}) {
   state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => pendingApprovalIds.has(id));
   const reviewBox = document.getElementById("review-findings");
   if (!reviewFindings.length) {
-    reviewBox.innerHTML = `<div class="empty-note">No findings waiting for analyst review.</div>`;
+    reviewBox.innerHTML = `<div class="empty-note">No findings awaiting review.</div>`;
   } else {
     reviewBox.innerHTML = reviewFindings.map((node) => findingCard(node, true)).join("");
     bindFindingButtons(reviewBox);
@@ -96,26 +157,44 @@ function renderReview(options = {}) {
   const suggestionsBox = document.getElementById("identity-suggestions");
   const suggestions = state.identityCandidates || [];
   if (!suggestions.length) {
-    suggestionsBox.innerHTML = `<div class="empty-note">No new identity suggestions. Add entity nodes with names/identifiers to generate candidates.</div>`;
+    suggestionsBox.innerHTML = `<div class="empty-note">No identity suggestions.</div>`;
   } else {
     suggestionsBox.innerHTML = suggestions.map((candidate) => {
       const left = entityInfo(candidate.source_id);
       const right = entityInfo(candidate.target_id);
       const scorePct = Math.round(Number(candidate.score || 0) * 100);
-      const signals = Array.isArray(candidate.signals) ? candidate.signals : [];
+      const reasons = Array.isArray(candidate.reasons) ? candidate.reasons : [];
+      const signals = (Array.isArray(candidate.signals) ? candidate.signals : [])
+        .filter((signal) => signal && typeof signal === "object");
       const signalsHtml = signals.length
         ? `<div class="row wrap gap-sm suggestion-signals">${signals.map((signal) => {
-            const effectivePct = Math.round(Number(signal.effective || 0) * 100);
-            const cls = signal.negative ? "fail" : "pass";
-            const sign = signal.negative ? "−" : "+";
-            const title = `${signal.category || ""}${signal.explanation ? `: ${signal.explanation}` : ""}`;
-            return `<span class="pill ${cls}" title="${esc(title)}">${sign}${esc(signal.id)} · ${esc(signal.category || "")} · ${effectivePct}%</span>`;
+            const signalParts = [];
+            const idText = signal.id !== undefined && signal.id !== null ? String(signal.id).trim() : "";
+            if (idText) signalParts.push(`${signal.negative ? "-" : "+"}${idText}`);
+            const category = signal.category !== undefined && signal.category !== null ? String(signal.category).trim() : "";
+            if (category) signalParts.push(category);
+            const effective = Number(signal.effective);
+            if (
+              signal.effective !== undefined
+              && signal.effective !== null
+              && signal.effective !== ""
+              && Number.isFinite(effective)
+            ) {
+              signalParts.push(`${Math.round(effective * 100)}%`);
+            }
+            if (!signalParts.length) return "";
+            const title = [signal.category, signal.explanation].filter(Boolean).join(": ");
+            const titleAttr = title ? ` title="${esc(title)}"` : "";
+            const signalText = signalParts.join(", ");
+            return signal.negative
+              ? `<span class="pill fail"${titleAttr}>${esc(signalText)}</span>`
+              : `<span class="muted small"${titleAttr}>${esc(signalText)}</span>`;
           }).join("")}</div>`
         : "";
       return `
         <div class="suggestion-box">
           <div class="row wrap gap-sm">
-            <span class="suggestion-score">${scorePct}% · ${esc(candidate.confidence || "low")} · ${esc(candidate.matcher_name || "heuristic")}</span>
+            <span class="suggestion-score">${scorePct}% match, ${esc(candidate.confidence || "low")} confidence, ${esc(candidate.matcher_name || "heuristic")}</span>
           </div>
           <div class="compare-grid">
             <div class="compare-side">
@@ -128,9 +207,9 @@ function renderReview(options = {}) {
             </div>
           </div>
           ${signalsHtml}
-          <div class="suggestion-reasons">${(candidate.reasons || []).map(esc).join(" · ")}</div>
+          <div class="suggestion-reasons">${reasons.map(esc).join(", ")}</div>
           <div class="item-card-actions">
-            <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc((candidate.reasons || []).join("; "))}">Create candidate link</button>
+            <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc(reasons.join("; "))}">Create candidate link</button>
           </div>
         </div>
       `;
@@ -146,19 +225,22 @@ function renderReview(options = {}) {
   const edges = (state.map?.edges || []).filter((edge) => edge.kind === "same_as");
   const edgesBox = document.getElementById("identity-edges");
   if (!edges.length) {
-    edgesBox.innerHTML = `<div class="empty-note">No same_as identity candidate edges yet.</div>`;
+    edgesBox.innerHTML = `<div class="empty-note">No identity candidate edges yet.</div>`;
   } else {
     edgesBox.innerHTML = edges.map((edge) => {
-      const statusClass = edge.same_as_status === "confirmed" ? "pass" : (edge.same_as_status === "rejected" ? "fail" : "status-awaiting_approval");
+      const edgeStatus = String(edge.same_as_status || "candidate");
+      const statusClass = edgeStatus === "rejected" ? "fail" : "status-awaiting_approval";
       const left = entityInfo(edge.source_id);
       const right = entityInfo(edge.target_id);
       return `
         <div class="item-card">
           <div class="row wrap gap-sm">
-            <span class="pill ${statusClass}">same_as · ${esc(edge.same_as_status || "candidate")}</span>
-            <span class="item-card-title">${esc(left.name)} → ${esc(right.name)}</span>
+            ${edgeStatus === "confirmed"
+              ? `<span class="muted small">same_as ${esc(edgeStatus)}</span>`
+              : `<span class="pill ${statusClass}">same_as ${esc(edgeStatus)}</span>`}
+            <span class="item-card-title">${esc(left.name)} to ${esc(right.name)}</span>
           </div>
-          <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) ↔ ${esc(right.name)} (${esc(edge.target_id)}) · ${esc(edge.id)}${edge.note ? ` · ${esc(edge.note)}` : ""}</div>
+          <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) to ${esc(right.name)} (${esc(edge.target_id)}), ${esc(edge.id)}${edge.note ? `, ${esc(edge.note)}` : ""}</div>
           <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…" aria-label="Analyst note for identity edge ${esc(edge.id)}">
           <div class="item-card-actions">
             <button class="btn btn-green btn-sm" data-edge-decision="confirm" data-edge="${esc(edge.id)}">Confirm match</button>
@@ -352,7 +434,7 @@ function entityInfo(entityId) {
     const identifiers = (node.identifiers || []).join(", ");
     return {
       name: node.name,
-      meta: `${node.entity_type} · ${node.id}${identifiers ? ` · ${identifiers}` : ""}`,
+      meta: `${node.entity_type}, ${node.id}${identifiers ? `, ${identifiers}` : ""}`,
     };
   }
   return { name: entityId, meta: entityId };
@@ -369,7 +451,7 @@ async function proposeIdentityCandidate(sourceId, targetId, score, reasons) {
         score: Number.isFinite(score) ? score : null,
       },
     });
-    toast("Candidate identity edge created — review and decide");
+    toast("Candidate identity edge created. Review and decide.");
     await refreshCaseData(false);
   } catch (error) {
     toast(error.message, true);
@@ -391,7 +473,7 @@ async function decideEdge(edgeId, decision, note) {
 }
 
 function findingCard(node, withActions) {
-  const statusClass = node.status === "confirmed" ? "pass" : (node.status === "rejected" ? "fail" : "status-awaiting_approval");
+  const statusClass = node.status === "rejected" ? "fail" : "status-awaiting_approval";
   const actions = withActions ? `
     <div class="review-select-line">
       <input type="checkbox" id="bulk-finding-select-${esc(node.id)}" data-review-finding-select="${esc(node.id)}" ${state.reviewSelectedFindings.includes(node.id) ? "checked" : ""} aria-label="Select finding ${esc(node.id)} for bulk decision">
@@ -407,11 +489,13 @@ function findingCard(node, withActions) {
   return `
     <div class="item-card">
       <div class="row wrap">
-        <span class="pill ${statusClass}">${esc(node.status)}</span>
-        ${node.confidence ? `<span class="pill">${esc(node.confidence)}</span>` : ""}
+        ${node.status === "confirmed"
+          ? `<span class="muted small">${esc(node.status)}</span>`
+          : `<span class="pill ${statusClass}">${esc(node.status)}</span>`}
+        ${node.confidence ? `<span class="muted small">${esc(node.confidence)}</span>` : ""}
         <span class="item-card-title">${esc(node.claim)}</span>
       </div>
-      <div class="item-card-meta">${esc(node.id)} · evidence: ${(node.evidence_ids || []).map(esc).join(", ")}</div>
+      <div class="item-card-meta">${esc(node.id)}, evidence: ${(node.evidence_ids || []).map(esc).join(", ")}</div>
       ${node.analyst_note ? `<div class="muted small" style="margin-top:5px">${esc(node.analyst_note)}</div>` : ""}
       ${actions}
     </div>
@@ -427,4 +511,4 @@ function bindFindingButtons(container) {
   });
 }
 
-export { renderReview, toggleReviewSelection, updateBulkReviewBar, clearReviewSelection, showBulkReviewResult, bulkResolveApprovals, bulkDecideFindings, initBulkReview, entityInfo, proposeIdentityCandidate, decideEdge, findingCard, bindFindingButtons };
+export { reviewRenderSignature, renderReview, toggleReviewSelection, updateBulkReviewBar, clearReviewSelection, showBulkReviewResult, bulkResolveApprovals, bulkDecideFindings, initBulkReview, entityInfo, proposeIdentityCandidate, decideEdge, findingCard, bindFindingButtons };

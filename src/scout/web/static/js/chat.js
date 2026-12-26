@@ -3,7 +3,7 @@ import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, state
 import { renderEvidenceDetail } from "./evidence.js";
 import { renderMarkdown } from "./markdown.js";
 import { composerModelOptions, providerLabelForRun, selectedComposerModel } from "./providers.js";
-import { closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
+import { cancelCaseRefresh, closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
 import { stopLiveUpdates } from "./stream.js";
 import { leaveWatchlistsView, updateWatchlistsNavState } from "./watchlists.js";
 
@@ -99,7 +99,7 @@ function chatStepHtml(event) {
       const action = String(p.action || "turn").replace(/_/g, " ");
       const bits = [];
       if (p.parse_error) bits.push(tag("parse error", "tag-red"));
-      if (Number(p.repair_attempts || 0) > 0) bits.push(tag(`repaired ×${p.repair_attempts}`, "tag-amber"));
+      if (Number(p.repair_attempts || 0) > 0) bits.push(tag(`repaired x${p.repair_attempts}`, "tag-amber"));
       const detail = p.response_text
         ? `<div class="chat-step-detail">${esc(shortText(p.response_text, 260))}</div>`
         : "";
@@ -140,7 +140,7 @@ function chatStepHtml(event) {
       if (rec.parser_version) meta.push(`parser ${rec.parser_version}`);
       if (rec.sha256) meta.push(`sha ${String(rec.sha256).slice(0, 12)}…`);
       return wrap("evidence", `${tag("evidence", "tag-green")}<span class="chat-step-label">${linked}</span>`,
-        meta.length ? `<div class="chat-step-detail">${esc(meta.join(" · "))}</div>` : "");
+        meta.length ? `<div class="chat-step-detail">${esc(meta.join(", "))}</div>` : "");
     }
     case "finding_proposed":
     case "finding_confirmed":
@@ -573,7 +573,7 @@ function summarizeToolArgs(args) {
       const rendered = typeof value === "string" ? value : JSON.stringify(value);
       return `${key}=${shortText(rendered, 70)}`;
     });
-  return shortText(entries.join(" · "), 170);
+  return shortText(entries.join(", "), 170);
 }
 
 function activityItemsFromEvents(runEvents) {
@@ -745,7 +745,7 @@ function renderRunActivity(run, runEvents, status) {
         <summary>
           ${spinner}
           <span class="activity-summary-label">${esc(label)}</span>
-          <span class="activity-chevron" aria-hidden="true">›</span>
+          <svg class="icon activity-chevron" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
         </summary>
         <div class="chat-activity-body">${body}</div>
       </details>
@@ -1108,8 +1108,8 @@ function updateComposerState() {
         ? "Stop agent"
         : active
           ? (deliveryMode === "steer"
-            ? "Steer agent · right-click to choose Queue"
-            : "Queue message · right-click to choose Steer")
+            ? "Steer agent. Right-click to choose Queue."
+            : "Queue message. Right-click to choose Steer.")
           : (hasText ? "Send message" : "Type a message to send");
     send.setAttribute("aria-label", stopping
       ? "Stopping agent"
@@ -1157,6 +1157,7 @@ function resetToNewChat(options = {}) {
     leaveWatchlistsView({ skipRouteSync: true });
   }
   if (typeof updateWatchlistsNavState === "function") updateWatchlistsNavState(false);
+  if (typeof cancelCaseRefresh === "function") cancelCaseRefresh();
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);

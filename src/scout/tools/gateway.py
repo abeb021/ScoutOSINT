@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
+import queue
 import re
-import select
 import shutil
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -25,12 +27,19 @@ from pydantic import Field, model_validator
 
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.tools import NoiseLevel, RateLimit, ToolClass, ToolCost, ToolManifest
-from ..security.sandbox import bubblewrap_mount_args
+from ..security.sandbox import bubblewrap_mount_args, minimal_sandbox_env
 
 _ENV_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 MAX_MCP_RESPONSE_CHARS = 4_000_000
 MAX_TOOL_OUTPUT_CHARS = 4_000_000
 MAX_TOOL_ARGUMENT_CHARS = 1_000_000
+DEFAULT_DOCKER_MEMORY_MB = 512
+DEFAULT_DOCKER_PIDS_LIMIT = 128
+DEFAULT_DOCKER_CPU_LIMIT = 1.0
+_PROCESS_TERMINATE_TIMEOUT = 1.0
+_PROCESS_KILL_TIMEOUT = 2.0
+_CONTAINER_CLEANUP_TIMEOUT = 5.0
+_LOGGER = logging.getLogger(__name__)
 
 
 class ToolGatewayError(RuntimeError):
@@ -63,8 +72,11 @@ class MCPServerConfig(ScoutModel):
     env: dict[str, str] = Field(default_factory=dict)
     tool_overrides: dict[str, ToolOverride] = Field(default_factory=dict)
     timeout_seconds: float = Field(default=20.0, gt=0.0)
-    sandbox: SandboxMode = SandboxMode.DIRECT
-    allow_network: bool = True
+    # Secure defaults for newly-created / user-supplied configs: run in
+    # bubblewrap without network. Direct execution and network access must be
+    # explicit operator opt-ins (built-in trusted templates set them explicitly).
+    sandbox: SandboxMode = SandboxMode.BUBBLEWRAP
+    allow_network: bool = False
     sandbox_image: str = "python:3.12-slim"
     memory_limit_mb: int | None = Field(default=None, ge=16)
     cpu_limit: float | None = Field(default=None, gt=0.0)
@@ -151,27 +163,75 @@ def resolve_placeholders(
 def resolve_server_config(
     config: MCPServerConfig, environ: Mapping[str, str] | None = None
 ) -> MCPServerConfig:
-    """Return a copy of config with environment placeholders resolved in argv/env."""
+    """Return a copy of config with environment placeholders resolved in argv/env.
+
+    Resolution failures raise ToolGatewayError so callers (gateway connect and
+    config testing/config API) can handle them without leaking raw ValueError/OSError.
+    """
 
     data = config.model_dump(mode="json")
     context = f"MCP server '{config.id}'"
-    data["command"] = resolve_placeholders(
-        str(data["command"]), environ=environ, context=f"{context} command"
-    )
-    data["args"] = [
-        resolve_placeholders(str(arg), environ=environ, context=f"{context} args")
-        for arg in data["args"]
-    ]
-    env: dict[str, str] = {}
-    for key, value in dict(data["env"]).items():
-        env[str(key)] = resolve_placeholders(
-            str(value), environ=environ, context=f"{context} env.{key}"
+    try:
+        data["command"] = resolve_placeholders(
+            str(data["command"]), environ=environ, context=f"{context} command"
         )
-    data["env"] = env
-    return MCPServerConfig.model_validate(data)
+        data["args"] = [
+            resolve_placeholders(str(arg), environ=environ, context=f"{context} args")
+            for arg in data["args"]
+        ]
+        env: dict[str, str] = {}
+        for key, value in dict(data["env"]).items():
+            env[str(key)] = resolve_placeholders(
+                str(value), environ=environ, context=f"{context} env.{key}"
+            )
+        data["env"] = env
+        for resolved_value in (data["command"], *data["args"], *env.values()):
+            if _ENV_PLACEHOLDER.search(str(resolved_value)):
+                raise ToolGatewayError(f"{context} contains an unresolved environment placeholder")
+    except ToolGatewayError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise ToolGatewayError(f"failed to resolve {context}: {exc}") from exc
+    try:
+        return MCPServerConfig.model_validate(data)
+    except ValueError as exc:
+        # Avoid echoing resolved values (which may contain secrets) from pydantic errors.
+        raise ToolGatewayError(f"invalid resolved config for {context}") from exc
 
 
-def build_launch_command(config: MCPServerConfig) -> list[str]:
+def _docker_container_name(config: MCPServerConfig) -> str:
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", config.id)[:48] or "server"
+    return f"scout-mcp-{safe_id}-{uuid.uuid4().hex[:12]}"
+
+
+def build_child_env(config: MCPServerConfig) -> dict[str, str]:
+    """Build the child environment for an MCP server launch.
+
+    Sandboxed modes get a scrubbed minimal environment (HOME=/tmp, no VIRTUAL_ENV)
+    plus only the configured env keys. Direct mode preserves the prior minimal
+    host basics but still never forwards arbitrary host secrets.
+    """
+
+    if config.sandbox is SandboxMode.DIRECT:
+        env: dict[str, str] = {}
+        for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV"):
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+        env.setdefault("LANG", "C.UTF-8")
+        env.setdefault("LC_ALL", "C.UTF-8")
+        env.update(config.env)
+        return env
+    env = minimal_sandbox_env()
+    env.pop("VIRTUAL_ENV", None)
+    env["HOME"] = "/tmp"
+    env.update(config.env)
+    return env
+
+
+def build_launch_command(
+    config: MCPServerConfig, *, container_name: str | None = None
+) -> list[str]:
     """Build the subprocess argv for direct, bubblewrap, or Docker execution."""
 
     if config.sandbox is SandboxMode.DIRECT:
@@ -179,6 +239,12 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
     if config.sandbox is SandboxMode.BUBBLEWRAP:
         if shutil.which("bwrap") is None:
             raise ToolGatewayError("sandbox='bubblewrap' requested but 'bwrap' is not installed")
+        if config.allow_network:
+            _LOGGER.warning(
+                "MCP server %s uses bubblewrap with allow_network=True; "
+                "it shares the host network namespace",
+                config.id,
+            )
         extra_paths: list[str] = []
         if config.command.startswith("/") and Path(config.command).exists():
             extra_paths.append(config.command)
@@ -201,6 +267,8 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
             "--cap-drop",
             "ALL",
         ]
+        # Network isolation is the default; allow_network=True is an explicit
+        # operator opt-in and intentionally shares the host network namespace.
         if not config.allow_network:
             argv.append("--unshare-net")
         argv.extend(["--", config.command, *config.args])
@@ -208,11 +276,23 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
     if config.sandbox is SandboxMode.DOCKER:
         if shutil.which("docker") is None:
             raise ToolGatewayError("sandbox='docker' requested but 'docker' is not installed")
+        name = container_name or _docker_container_name(config)
+        memory_mb = (
+            config.memory_limit_mb
+            if config.memory_limit_mb is not None
+            else DEFAULT_DOCKER_MEMORY_MB
+        )
+        cpu_limit = config.cpu_limit if config.cpu_limit is not None else DEFAULT_DOCKER_CPU_LIMIT
+        pids_limit = (
+            config.pids_limit if config.pids_limit is not None else DEFAULT_DOCKER_PIDS_LIMIT
+        )
         argv = [
             "docker",
             "run",
             "--rm",
             "-i",
+            "--name",
+            name,
             "--user",
             "65534:65534",
             "--read-only",
@@ -224,13 +304,13 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
             "no-new-privileges",
             "--network",
             "bridge" if config.allow_network else "none",
+            "--memory",
+            f"{memory_mb}m",
+            "--cpus",
+            str(cpu_limit),
+            "--pids-limit",
+            str(pids_limit),
         ]
-        if config.memory_limit_mb is not None:
-            argv.extend(["--memory", f"{config.memory_limit_mb}m"])
-        if config.cpu_limit is not None:
-            argv.extend(["--cpus", str(config.cpu_limit)])
-        if config.pids_limit is not None:
-            argv.extend(["--pids-limit", str(config.pids_limit)])
         for key in sorted(config.env):
             argv.extend(["-e", key])
         argv.extend([config.sandbox_image, config.command, *config.args])
@@ -239,13 +319,19 @@ def build_launch_command(config: MCPServerConfig) -> list[str]:
 
 
 def default_mcp_configs() -> list[MCPServerConfig]:
-    """Return the built-in synthetic fixture MCP server configuration."""
+    """Return the built-in synthetic fixture MCP server configuration.
+
+    The fixture is a trusted built-in local synthetic server; it explicitly opts
+    into direct execution (no network is needed or used).
+    """
 
     return [
         MCPServerConfig(
             id="fixture",
             command=sys.executable,
             args=["-m", "scout.mcp_fixture.server"],
+            sandbox=SandboxMode.DIRECT,
+            allow_network=False,
         )
     ]
 
@@ -270,17 +356,15 @@ class _MCPServerProcess:
         self.config = resolved
         self.timeout = resolved.timeout_seconds or timeout
         self._next_id = 1
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._closed = False
-        env: dict[str, str] = {}
-        for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV"):
-            value = os.environ.get(key)
-            if value:
-                env[key] = value
-        env.setdefault("LANG", "C.UTF-8")
-        env.setdefault("LC_ALL", "C.UTF-8")
-        env.update(resolved.env)
-        launch_command = build_launch_command(resolved)
+        self._container_name: str | None = None
+        self._container_cleaned = False
+        self._lines: queue.Queue[tuple[str, str]] = queue.Queue()
+        env = build_child_env(resolved)
+        if resolved.sandbox is SandboxMode.DOCKER:
+            self._container_name = _docker_container_name(resolved)
+        launch_command = build_launch_command(resolved, container_name=self._container_name)
         try:
             self.proc = subprocess.Popen(
                 launch_command,
@@ -292,7 +376,84 @@ class _MCPServerProcess:
                 env=env,
             )
         except OSError as exc:
+            self._cleanup_container()
             raise ToolGatewayError(f"failed to start MCP server {config.id}: {exc}") from exc
+        self._reader = threading.Thread(
+            target=self._read_stdout,
+            name=f"mcp-reader-{resolved.id}",
+            daemon=True,
+        )
+        self._reader.start()
+
+    def _read_stdout(self) -> None:
+        stream = self.proc.stdout
+        if stream is None:
+            self._lines.put(("eof", ""))
+            return
+        try:
+            while True:
+                line = stream.readline(MAX_MCP_RESPONSE_CHARS + 1)
+                if line == "":
+                    self._lines.put(("eof", ""))
+                    return
+                if len(line) > MAX_MCP_RESPONSE_CHARS:
+                    self._lines.put(("oversized", ""))
+                    return
+                self._lines.put(("line", line))
+        except (OSError, ValueError):
+            self._lines.put(("eof", ""))
+
+    def _cleanup_container(self) -> None:
+        name = self._container_name
+        if not name or self._container_cleaned:
+            return
+        self._container_cleaned = True
+        try:
+            subprocess.run(
+                ["docker", "rm", "-f", name],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_CONTAINER_CLEANUP_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def _shutdown_locked(self) -> None:
+        self._closed = True
+        process = self.proc
+        try:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=_PROCESS_TERMINATE_TIMEOUT)
+                except (subprocess.TimeoutExpired, OSError):
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        process.wait(timeout=_PROCESS_KILL_TIMEOUT)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+            else:
+                # Reap exited children (avoid zombies) and clear any remaining state.
+                try:
+                    process.wait(timeout=0.1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        finally:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+            self._cleanup_container()
 
     def request(
         self,
@@ -318,7 +479,8 @@ class _MCPServerProcess:
             try:
                 self.proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
                 self.proc.stdin.flush()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
+                self._shutdown_locked()
                 raise ToolGatewayError(
                     f"failed to write to MCP server {self.config.id}: {exc}"
                 ) from exc
@@ -329,26 +491,30 @@ class _MCPServerProcess:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self._shutdown_locked()
                     raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
-                readable, _, _ = select.select([self.proc.stdout], [], [], remaining)
-                if not readable:
-                    raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
-                line = self.proc.stdout.readline(MAX_MCP_RESPONSE_CHARS + 1)
-                if not line:
+                try:
+                    # Reader-thread queue avoids select()/TextIOWrapper buffering
+                    # false timeouts when multiple lines arrive in one read.
+                    kind, payload = self._lines.get(timeout=remaining)
+                except queue.Empty:
+                    self._shutdown_locked()
                     raise ToolGatewayError(
-                        f"MCP server {self.config.id} exited during {method} "
-                        f"(code={self.proc.poll()})"
-                    )
-                if len(line) > MAX_MCP_RESPONSE_CHARS:
-                    try:
-                        self.proc.kill()
-                    except OSError:
-                        pass
+                        f"MCP server {self.config.id} timed out on {method}"
+                    ) from None
+                if kind == "oversized":
+                    self._shutdown_locked()
                     raise ToolGatewayError(
                         f"MCP server {self.config.id} response exceeded "
                         f"{MAX_MCP_RESPONSE_CHARS} character limit"
                     )
-                line = line.strip()
+                if kind == "eof":
+                    code = self.proc.poll()
+                    self._shutdown_locked()
+                    raise ToolGatewayError(
+                        f"MCP server {self.config.id} exited during {method} (code={code})"
+                    )
+                line = payload.strip()
                 if not line:
                     continue
                 try:
@@ -373,22 +539,7 @@ class _MCPServerProcess:
         with self._lock:
             if self._closed:
                 return
-            self._closed = True
-            process = self.proc
-        try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except Exception:
-                    process.kill()
-        finally:
-            for stream in (process.stdin, process.stdout):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
+            self._shutdown_locked()
 
 
 class MCPGateway:
@@ -415,6 +566,11 @@ class MCPGateway:
         with self._lock:
             if self._connected:
                 return
+            seen_ids: set[str] = set()
+            for config in self.configs:
+                if config.id in seen_ids:
+                    raise ToolGatewayError(f"duplicate MCP server id: {config.id}")
+                seen_ids.add(config.id)
             started: list[_MCPServerProcess] = []
             try:
                 for config in self.configs:

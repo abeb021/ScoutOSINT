@@ -198,7 +198,7 @@ function localSearchFallback(query, caseId) {
         id: node.id,
         case_id: activeId,
         title: label || `${node.kind || "node"} ${node.id}`,
-        snippet: `${node.kind || "node"} · ${node.id}`,
+        snippet: `${node.kind || "node"}, ${node.id}`,
         ref: node.kind || "node",
       });
     });
@@ -209,7 +209,7 @@ function localSearchFallback(query, caseId) {
         kind: "edge",
         id: edge.id,
         case_id: activeId,
-        title: `${edge.kind || "related_to"}: ${edge.source_id || ""} → ${edge.target_id || ""}`,
+        title: `${edge.kind || "related_to"}: ${edge.source_id || ""} to ${edge.target_id || ""}`,
         snippet: edge.id || "",
         ref: edge.kind || "related_to",
       });
@@ -222,7 +222,7 @@ function localSearchFallback(query, caseId) {
         id: item.id,
         case_id: activeId,
         title: item.source_url || item.id,
-        snippet: `${item.id} · ${String(item.sha256 || "").slice(0, 24)}`,
+        snippet: `${item.id}, ${String(item.sha256 || "").slice(0, 24)}`,
         ref: item.source_url || "",
       });
     });
@@ -254,7 +254,8 @@ async function runGlobalSearch(rawQuery) {
   try {
     const payload = await api(`/api/search?${params.toString()}`);
     if (requestSeq !== state.searchRequestSeq) return;
-    const results = Array.isArray(payload && payload.results) ? payload.results : [];
+    const results = (Array.isArray(payload && payload.results) ? payload.results : [])
+      .filter((item) => item && typeof item === "object");
     state.searchLoading = false;
     state.searchResults = {
       query: payload && payload.query ? String(payload.query) : query,
@@ -286,7 +287,9 @@ async function runGlobalSearch(rawQuery) {
 
 function searchResultGroups(results) {
   const groups = new Map();
-  results.forEach((result, index) => {
+  (Array.isArray(results) ? results : [])
+    .filter((item) => item && typeof item === "object")
+    .forEach((result, index) => {
     const kind = String(result && result.kind || "other");
     if (!groups.has(kind)) groups.set(kind, []);
     groups.get(kind).push({ result, index });
@@ -306,7 +309,7 @@ function renderSearchResults() {
   container.setAttribute("aria-busy", state.searchLoading ? "true" : "false");
   status.classList.remove("is-error");
   if (state.searchLoading) {
-    status.textContent = query ? `Searching for “${query}”…` : "Searching…";
+    status.textContent = query ? `Searching for "${query}"…` : "Searching…";
     if (!state.searchResults) {
       container.innerHTML = `<div class="empty-note search-empty" role="status">Searching local cases…</div>`;
       return;
@@ -326,26 +329,26 @@ function renderSearchResults() {
     return;
   }
   if (!query) {
-    status.textContent = "Type to search cases, nodes, edges, evidence, events and reports.";
-    container.innerHTML = `<div class="empty-note search-empty">Results stay on this local Scout instance${state.searchScope === "current" ? " and the current case" : ""}.</div>`;
+    status.textContent = "";
+    container.innerHTML = "";
     return;
   }
   if (!state.searchResults) {
-    status.textContent = `Searching for “${query}”…`;
+    status.textContent = `Searching for "${query}"…`;
     container.innerHTML = `<div class="empty-note search-empty" role="status">Waiting for results…</div>`;
     return;
   }
-  const results = state.searchResults.results || [];
+  const results = (Array.isArray(state.searchResults.results) ? state.searchResults.results : [])
+    .filter((item) => item && typeof item === "object");
   const total = Number(state.searchResults.total || results.length) || 0;
-  const fallbackNote = state.searchFallback ? " · local case fallback (server search endpoint unavailable)" : "";
+  const fallbackNote = state.searchFallback ? ", local fallback (server search unavailable)" : "";
   status.textContent = total
-    ? `${total} result${total === 1 ? "" : "s"} for “${query}”${fallbackNote}`
-    : `No results for “${query}”${fallbackNote}`;
+    ? `${total} result${total === 1 ? "" : "s"} for "${query}"${fallbackNote}`
+    : `No results for "${query}"${fallbackNote}`;
   if (!results.length) {
     container.innerHTML = `
       <div class="empty-note search-empty" role="status">
-        Try a different term, selector, evidence ID or event type.
-        <br><button type="button" class="btn btn-ghost btn-sm" id="search-clear-query-btn">Clear search</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="search-clear-query-btn">Clear search</button>
       </div>
     `;
     const clearBtn = document.getElementById("search-clear-query-btn");
@@ -369,9 +372,8 @@ function renderSearchResults() {
         return `
           <button type="button" class="search-result" data-search-result-index="${index}">
             <span class="search-result-top">
-              <span class="pill">${esc(result.kind || "result")}</span>
               <span class="search-result-title">${highlightSearchText(title, query)}</span>
-              <span class="search-result-meta">${esc(metaBits.join(" · "))}</span>
+              <span class="search-result-meta">${esc(metaBits.join(", "))}</span>
             </span>
             ${snippet ? `<span class="search-result-snippet">${highlightSearchText(snippet, query)}</span>` : ""}
           </button>

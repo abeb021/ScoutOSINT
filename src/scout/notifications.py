@@ -17,7 +17,9 @@ SMTP email:
   - ``SCOUT_NOTIFY_SMTP_TO`` (comma-separated recipients allowed)
   - ``SCOUT_NOTIFY_SMTP_USER`` (optional)
   - ``SCOUT_NOTIFY_SMTP_PASSWORD`` (optional)
-  - ``SCOUT_NOTIFY_SMTP_PORT`` (optional, defaults to 25)
+  - ``SCOUT_NOTIFY_SMTP_PORT`` (optional, defaults to 25). Port 465 uses
+    implicit TLS (SMTP over SSL); every other port requires STARTTLS before
+    credentials or message content are sent.
 
 With no complete configuration a :class:`NullNotifier` is returned.
 """
@@ -29,6 +31,7 @@ import json
 import math
 import os
 import smtplib
+import ssl
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from email.message import EmailMessage
@@ -287,11 +290,42 @@ class EmailNotifier:
             f"password='<redacted>', sender={self._sender!r}, to={self._recipients!r})"
         )
 
+    @staticmethod
+    def _close_server(server: Any) -> None:
+        close_fn = getattr(server, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+            return
+        quit_fn = getattr(server, "quit", None)
+        if callable(quit_fn):
+            try:
+                quit_fn()
+            except Exception:
+                pass
+
     def _open_server(self) -> Any:
+        implicit_tls = self._port == 465
         factory = self._smtp_factory
         if factory is None:
-            factory = smtplib.SMTP_SSL if self._port == 465 else smtplib.SMTP
-        return _invoke_smtp_factory(factory, self._host, self._port, self._timeout)
+            factory = smtplib.SMTP_SSL if implicit_tls else smtplib.SMTP
+        server = _invoke_smtp_factory(factory, self._host, self._port, self._timeout)
+        if implicit_tls:
+            return server
+        try:
+            ehlo = getattr(server, "ehlo", None)
+            starttls = getattr(server, "starttls", None)
+            if not callable(ehlo) or not callable(starttls):
+                raise RuntimeError("SMTP server does not support STARTTLS")
+            ehlo()
+            starttls(context=ssl.create_default_context())
+            ehlo()
+        except Exception:
+            self._close_server(server)
+            raise
+        return server
 
     def notify_change(self, target_name: str) -> bool:
         if not self._host or not self._sender or not self._recipients:

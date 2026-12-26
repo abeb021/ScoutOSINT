@@ -1,17 +1,107 @@
 import { loadReport } from "./actions.js";
 import { readRunOptions, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, syncRoute, toast } from "./core.js";
 import { providerLabelForRun } from "./providers.js";
 import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
-function renderRuns() {
-  const list = document.getElementById("run-list");
-  const listSignature = JSON.stringify([
-    state.runs,
+function runStatusMarkup(status) {
+  const value = String(status || "");
+  const alert = ["failed", "awaiting_approval"].includes(value);
+  return alert
+    ? `<span class="pill status-${esc(value)}">${esc(value)}</span>`
+    : `<span class="muted small status-${esc(value)}">${esc(value)}</span>`;
+}
+
+function runsListRenderSignature() {
+  const runs = (Array.isArray(state.runs) ? state.runs : []).map((run) => [
+    run?.id || "",
+    run?.status || "",
+    run?.mode || "",
+    run?.playbook || "",
+    run?.max_steps ?? "",
+    run?.provider_name || "",
+    run?.model_name || "",
+    run?.provider_profile || "",
+    run?.branch_id || "",
+    run?.parent_run_id || "",
+    run?.created_at || "",
+    run?.ended_at || "",
+    run?.error || "",
+  ]);
+  return JSON.stringify([
+    runs,
     state.config?.provider?.name || "",
     state.config?.provider?.model || "",
     state.providersDefault || "",
   ]);
+}
+
+function replayRenderSignature(replay) {
+  if (!replay || typeof replay !== "object") return "";
+  const steps = (Array.isArray(replay.steps) ? replay.steps : []).map((step) => [
+    step?.seq ?? "",
+    step?.type || "",
+    step?.actor || "",
+    step?.timestamp || "",
+    step?.payload ? signatureHash(JSON.stringify(step.payload)) : "",
+  ]);
+  return JSON.stringify([
+    replay.run_id || "",
+    Boolean(replay.chain_valid),
+    Number(replay.event_count) || 0,
+    replay.run ? [replay.run.id || "", replay.run.status || "", replay.run.mode || ""] : null,
+    steps,
+  ]);
+}
+
+function branchDiffRenderSignature(bd) {
+  if (!bd) return "none";
+  const selectedNodes = bd.selectedNodeIds instanceof Set ? [...bd.selectedNodeIds].sort() : [];
+  const selectedEdges = bd.selectedEdgeIds instanceof Set ? [...bd.selectedEdgeIds].sort() : [];
+  return JSON.stringify([
+    bd.runId || "",
+    bd.parentRunId || "",
+    Boolean(bd.loading),
+    Boolean(bd.fallback),
+    bd.error || "",
+    Boolean(bd.merging),
+    bd.mergeError || "",
+    state.branchConflictPolicy || "",
+    selectedNodes,
+    selectedEdges,
+    (Array.isArray(bd.nodeChanges) ? bd.nodeChanges : []).map((change) => [
+      change.id,
+      change.action,
+      change.changedFields || [],
+    ]),
+    (Array.isArray(bd.edgeChanges) ? bd.edgeChanges : []).map((change) => [
+      change.id,
+      change.action,
+      change.changedFields || [],
+    ]),
+    bd.mapDiff ? signatureHash(JSON.stringify(bd.mapDiff)) : "",
+    (Array.isArray(bd.mergeConflicts) ? bd.mergeConflicts : []).map((conflict) => [
+      conflict?.kind || "",
+      conflict?.id || "",
+      Array.isArray(conflict?.changed_fields) ? conflict.changed_fields.join(",") : "",
+    ]),
+    bd.result ? [
+      bd.result.added_nodes ?? 0,
+      bd.result.updated_nodes ?? 0,
+      bd.result.added_edges ?? 0,
+      bd.result.updated_edges ?? 0,
+      bd.result.conflict_count ?? 0,
+      bd.result.conflict_policy || "",
+      Array.isArray(bd.result.conflicts) ? bd.result.conflicts.length : 0,
+      Array.isArray(bd.result.skipped_node_ids) ? bd.result.skipped_node_ids.length : 0,
+      Array.isArray(bd.result.skipped_edge_ids) ? bd.result.skipped_edge_ids.length : 0,
+    ] : null,
+  ]);
+}
+
+function renderRuns() {
+  const list = document.getElementById("run-list");
+  const listSignature = runsListRenderSignature();
   if (isRenderUnchanged("runs-list", listSignature)) {
     renderReplay();
     renderBranchMergePanel();
@@ -28,7 +118,7 @@ function renderRuns() {
       if (canResume) buttons.push(`<button class="btn btn-green btn-sm" data-resume="${esc(run.id)}">Resume</button>`);
       if (canPause) buttons.push(`<button class="btn btn-amber btn-sm" data-pause="${esc(run.id)}">Pause</button>`);
       if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
-      buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect / replay</button>`);
+      buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect run</button>`);
       buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
       if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Merge branch</button>`);
       return `
@@ -37,13 +127,10 @@ function renderRuns() {
             <div>
               <div class="run-id">${esc(run.id)}</div>
               <div class="item-card-meta">
-                <span class="pill status-${esc(run.status)}">${esc(run.status)}</span>
-                mode ${esc(run.mode)} · playbook ${esc(run.playbook)} · max ${run.max_steps} steps
-                · provider ${esc(typeof providerLabelForRun === "function" ? (providerLabelForRun(run) || "—") : `${run.provider_name || "—"}/${run.model_name || "—"}`)}
-                ${run.branch_id ? ` · branch <span class="mono">${esc(run.branch_id)}</span>` : ""}
-                ${run.parent_run_id ? ` · parent <span class="mono">${esc(run.parent_run_id)}</span>` : ""}
+                ${runStatusMarkup(run.status)}
+                mode ${esc(run.mode)}, playbook ${esc(run.playbook)}, max ${run.max_steps} steps, provider ${esc(typeof providerLabelForRun === "function" ? (providerLabelForRun(run) || "—") : `${run.provider_name || "—"}/${run.model_name || "—"}`)}${run.branch_id ? `, branch <span class="mono">${esc(run.branch_id)}</span>` : ""}${run.parent_run_id ? `, parent <span class="mono">${esc(run.parent_run_id)}</span>` : ""}
               </div>
-              <div class="item-card-meta">created ${esc(fmtTime(run.created_at))}${run.ended_at ? ` · ended ${esc(fmtTime(run.ended_at))}` : ""}</div>
+              <div class="item-card-meta">created ${esc(fmtTime(run.created_at))}${run.ended_at ? `, ended ${esc(fmtTime(run.ended_at))}` : ""}</div>
               ${run.error ? `<div class="fail" style="margin-top:5px">${esc(run.error)}</div>` : ""}
             </div>
             <div class="row wrap gap-sm">${buttons.join("")}</div>
@@ -64,7 +151,7 @@ function renderRuns() {
 
 function renderReplay() {
   const panel = document.getElementById("replay-panel");
-  if (isRenderUnchanged("runs-replay", state.replay ? JSON.stringify(state.replay) : "")) return;
+  if (isRenderUnchanged("runs-replay", replayRenderSignature(state.replay))) return;
   if (!state.replay) {
     panel.classList.add("hidden");
     return;
@@ -73,10 +160,10 @@ function renderReplay() {
   const replay = state.replay;
   document.getElementById("replay-title").textContent = `Run ${replay.run_id}`;
   document.getElementById("replay-summary").innerHTML = `
-    <span class="pill ${replay.chain_valid ? "pass" : "fail"}">chain ${replay.chain_valid ? "valid" : "INVALID"}</span>
-    <span class="pill">${replay.event_count} events</span>
-    ${replay.run ? `<span class="pill status-${esc(replay.run.status)}">${esc(replay.run.status)}</span>` : ""}
-    ${replay.run ? `<span class="pill">mode ${esc(replay.run.mode)}</span>` : ""}
+    <span class="${replay.chain_valid ? "muted small" : "pill fail"}">chain ${replay.chain_valid ? "valid" : "invalid"}</span>
+    <span class="muted small">${replay.event_count} events</span>
+    ${replay.run ? runStatusMarkup(replay.run.status) : ""}
+    ${replay.run ? `<span class="muted small">mode ${esc(replay.run.mode)}</span>` : ""}
   `;
   document.getElementById("replay-steps").innerHTML = replay.steps.map((step) => `
     <div class="timeline-item">
@@ -94,7 +181,7 @@ function branchConflictSummary(change) {
   const bits = [];
   if (change.action === "add") {
     bits.push("added on branch");
-    return bits.join(" · ");
+    return bits.join(", ");
   }
   bits.push("conflict with main");
   const changed = Array.isArray(change.changedFields) ? change.changedFields : [];
@@ -104,10 +191,10 @@ function branchConflictSummary(change) {
     : {};
   Object.entries(statusChanges).forEach(([field, pair]) => {
     if (pair && typeof pair === "object") {
-      bits.push(`${field}: ${String(pair.main ?? "—")} → ${String(pair.branch ?? "—")}`);
+      bits.push(`${field} changed from ${String(pair.main ?? "—")} to ${String(pair.branch ?? "—")}`);
     }
   });
-  return bits.join(" · ");
+  return bits.join(", ");
 }
 
 function buildBranchChanges(mapDiff) {
@@ -260,6 +347,7 @@ function renderBranchMergePanel() {
   const panel = document.getElementById("branch-merge-panel");
   if (!panel) return;
   const bd = state.branchDiff;
+  if (isRenderUnchanged("branch-merge", branchDiffRenderSignature(bd))) return;
   if (!bd) {
     if (panel.classList.contains("hidden") && !panel.innerHTML) return;
     panel.classList.add("hidden");
@@ -271,7 +359,6 @@ function renderBranchMergePanel() {
   const head = `
     <div class="branch-panel-head">
       <div>
-        <div class="eyebrow accent">BRANCH DIFF &amp; MERGE</div>
         <h3>Run ${esc(bd.runId)}${bd.parentRunId ? ` <span class="muted small">vs ${esc(bd.parentRunId)}</span>` : ""}</h3>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" id="branch-panel-close-btn">Close</button>
@@ -293,7 +380,6 @@ function renderBranchMergePanel() {
     <div class="branch-policy-row">
       <label for="branch-conflict-policy">Conflict policy</label>
       <select id="branch-conflict-policy" aria-label="Branch merge conflict policy">${policyOptions}</select>
-      <span class="muted small">Selective merge applies only checked additions and updates.</span>
     </div>
   `;
   if (bd.fallback || !bd.mapDiff) {
@@ -348,7 +434,7 @@ function renderBranchMergePanel() {
     ${policyRow}
     <div class="branch-diff-columns">
       <div class="branch-diff-group">
-        <h4>Nodes · ${selectedNodes}/${bd.nodeChanges.length} selected</h4>
+        <h4>Nodes, ${selectedNodes} of ${bd.nodeChanges.length} selected</h4>
         <label class="review-select-line">
           <input type="checkbox" id="branch-select-all-nodes" data-branch-select-all="node" ${allNodesSelected ? "checked" : ""} ${bd.nodeChanges.length ? "" : "disabled"}>
           <span>Select all node changes</span>
@@ -356,7 +442,7 @@ function renderBranchMergePanel() {
         <div class="branch-diff-list">${nodeList}</div>
       </div>
       <div class="branch-diff-group">
-        <h4>Edges · ${selectedEdges}/${bd.edgeChanges.length} selected</h4>
+        <h4>Edges, ${selectedEdges} of ${bd.edgeChanges.length} selected</h4>
         <label class="review-select-line">
           <input type="checkbox" id="branch-select-all-edges" data-branch-select-all="edge" ${allEdgesSelected ? "checked" : ""} ${bd.edgeChanges.length ? "" : "disabled"}>
           <span>Select all edge changes</span>
@@ -417,7 +503,7 @@ function branchMergeResultMarkup(bd) {
     parts.push(`
       <div class="branch-result is-error" role="alert">
         <div>${esc(bd.mergeError)}</div>
-        ${conflicts.length ? `<div>Conflicting items:</div><ul>${conflicts.map((conflict) => `<li>${esc(conflict.kind || "item")} ${esc(conflict.id || "")}${Array.isArray(conflict.changed_fields) && conflict.changed_fields.length ? ` — ${esc(conflict.changed_fields.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
+        ${conflicts.length ? `<div>Conflicting items:</div><ul>${conflicts.map((conflict) => `<li>${esc(conflict.kind || "item")} ${esc(conflict.id || "")}${Array.isArray(conflict.changed_fields) && conflict.changed_fields.length ? `, ${esc(conflict.changed_fields.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
       </div>
     `);
   }
@@ -428,7 +514,7 @@ function branchMergeResultMarkup(bd) {
     const conflicts = Array.isArray(result.conflicts) ? result.conflicts : [];
     parts.push(`
       <div class="branch-result" role="status">
-        <div>Merged: +${esc(result.added_nodes ?? 0)} nodes, ~${esc(result.updated_nodes ?? 0)} updated, +${esc(result.added_edges ?? 0)} edges, ~${esc(result.updated_edges ?? 0)} updated edges${skippedNodes || skippedEdges ? ` · skipped ${skippedNodes} node(s), ${skippedEdges} edge(s)` : ""}${result.conflict_policy ? ` · policy ${esc(result.conflict_policy)}` : ""}.</div>
+        <div>Merged: +${esc(result.added_nodes ?? 0)} nodes, ~${esc(result.updated_nodes ?? 0)} updated, +${esc(result.added_edges ?? 0)} edges, ~${esc(result.updated_edges ?? 0)} updated edges${skippedNodes || skippedEdges ? `, skipped ${skippedNodes} node(s), ${skippedEdges} edge(s)` : ""}${result.conflict_policy ? `, policy ${esc(result.conflict_policy)}` : ""}.</div>
         ${conflicts.length ? `<div>${conflicts.length} conflict(s) handled${result.conflict_policy ? ` with ${esc(result.conflict_policy)}` : ""}.</div>` : ""}
       </div>
     `);
@@ -456,7 +542,7 @@ async function submitBranchMerge(bd, body) {
     const skippedNodes = Array.isArray(result.skipped_node_ids) ? result.skipped_node_ids.length : 0;
     const skippedEdges = Array.isArray(result.skipped_edge_ids) ? result.skipped_edge_ids.length : 0;
     const conflicts = Number(result.conflict_count || (Array.isArray(result.conflicts) ? result.conflicts.length : 0)) || 0;
-    toast(`Branch merged: +${result.added_nodes ?? 0} nodes, ~${result.updated_nodes ?? 0} updated, +${result.added_edges ?? 0} edges${skippedNodes || skippedEdges ? ` · skipped ${skippedNodes + skippedEdges}` : ""}${conflicts ? ` · ${conflicts} conflict(s)` : ""}`);
+    toast(`Branch merged: +${result.added_nodes ?? 0} nodes, ~${result.updated_nodes ?? 0} updated, +${result.added_edges ?? 0} edges${skippedNodes || skippedEdges ? `, skipped ${skippedNodes + skippedEdges}` : ""}${conflicts ? `, ${conflicts} conflict(s)` : ""}`);
     await refreshCaseData(false);
     if (state.activeTab === "report") await loadReport(true);
     renderBranchMergePanel();
@@ -548,7 +634,7 @@ async function mergeRun(runId, options = null) {
     const skippedEdges = Array.isArray(result.skipped_edge_ids) ? result.skipped_edge_ids.length : 0;
     const conflicts = Number(result.conflict_count || (Array.isArray(result.conflicts) ? result.conflicts.length : 0)) || 0;
     toast(
-      `Branch merged: +${result.added_nodes ?? 0} nodes, ~${result.updated_nodes ?? 0} updated, +${result.added_edges ?? 0} edges${skippedNodes || skippedEdges ? ` · skipped ${skippedNodes + skippedEdges}` : ""}${conflicts ? ` · ${conflicts} conflict(s)` : ""}`
+      `Branch merged: +${result.added_nodes ?? 0} nodes, ~${result.updated_nodes ?? 0} updated, +${result.added_edges ?? 0} edges${skippedNodes || skippedEdges ? `, skipped ${skippedNodes + skippedEdges}` : ""}${conflicts ? `, ${conflicts} conflict(s)` : ""}`
     );
     await refreshCaseData(false);
     if (state.activeTab === "report") await loadReport(true);
@@ -579,4 +665,4 @@ async function inspectRun(runId, options = {}) {
   }
 }
 
-export { renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };
+export { runsListRenderSignature, replayRenderSignature, branchDiffRenderSignature, renderRuns, renderReplay, branchConflictSummary, buildBranchChanges, openBranchMergePanel, branchChangeItemMarkup, captureBranchFocusToken, restoreBranchFocusToken, closeBranchMergePanel, renderBranchMergePanel, branchMergeResultMarkup, submitBranchMerge, mergeBranchSelection, startRun, runAction, forkRun, mergeRun, inspectRun };
