@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
+from scout import __version__
 from scout.dns_mcp import server as dns_server
 from scout.dns_tools import (
     DEFAULT_DKIM_SELECTORS,
@@ -741,7 +742,7 @@ def test_mcp_initialize_ping_list_and_unknown_method() -> None:
     result = initialize["result"]
     assert result["protocolVersion"] == "2024-11-05"
     assert result["capabilities"] == {"tools": {}}
-    assert result["serverInfo"] == {"name": "scout-dns-mcp", "version": "0.1.0"}
+    assert result["serverInfo"] == {"name": "scout-dns-mcp", "version": __version__}
     assert (
         dns_server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     )

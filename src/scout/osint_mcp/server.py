@@ -25,6 +25,7 @@ import os
 import sys
 from typing import Any
 
+from .. import __version__
 from ..osint_tools import (
     abuseipdb_lookup,
     aleph_search,
@@ -1034,7 +1035,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "scout-osint-mcp", "version": "0.2.0"},
+            "serverInfo": {"name": "scout-osint-mcp", "version": __version__},
         }
     elif method == "ping":
         result = {}

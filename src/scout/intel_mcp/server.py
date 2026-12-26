@@ -18,6 +18,7 @@ import os
 import sys
 from typing import Any
 
+from .. import __version__
 from ..intel_tools import (
     email_provider_profile,
     gravatar_lookup,
@@ -410,7 +411,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "scout-intel-mcp", "version": "0.2.0"},
+            "serverInfo": {"name": "scout-intel-mcp", "version": __version__},
         }
     elif method == "ping":
         result = {}

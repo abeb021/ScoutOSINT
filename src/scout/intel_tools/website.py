@@ -22,6 +22,7 @@ from .validation import (
     Resolver,
     bounded_text,
     collapse,
+    public_connection_validator,
     resolve_public_addresses,
     validate_public_url,
 )
@@ -424,9 +425,10 @@ def _target_client(
         yield client
         return
 
-    def validate(host: str, _port: int) -> list[Any]:
-        return resolve_public_addresses(host, resolver=resolver, timeout=min(timeout, DNS_TIMEOUT))
-
+    validate = public_connection_validator(
+        resolver=resolver,
+        timeout=min(timeout, DNS_TIMEOUT),
+    )
     owned = httpx.Client(
         timeout=timeout,
         follow_redirects=False,

@@ -15,7 +15,7 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -23,6 +23,7 @@ import httpx
 
 from ..dns_tools import USER_AGENT
 from ..security.pinned_http import PinnedHTTPTransport
+from ..security.url_safety import validate_allowed_port, validate_url_port
 from .errors import OsintToolError
 
 DEFAULT_TIMEOUT = 10.0
@@ -194,6 +195,7 @@ def validate_public_url(
     resolver: Resolver | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     validate_dns: bool = False,
+    allowed_ports: Iterable[int] | None = None,
 ) -> str:
     """Validate a public http(s) URL and optionally resolve its hostname."""
 
@@ -216,6 +218,10 @@ def validate_public_url(
         raise OsintToolError("URL must not include userinfo credentials")
     if port == 0:
         raise OsintToolError("URL port must be between 1 and 65535")
+    try:
+        validate_url_port(scheme, port, allowed_ports=allowed_ports, field="URL")
+    except ValueError as exc:
+        raise OsintToolError(str(exc)) from exc
     hostname = parsed.hostname
     if not hostname:
         raise OsintToolError("URL is missing a hostname")
@@ -230,6 +236,23 @@ def validate_public_url(
     if validate_dns:
         resolve_public_addresses(normalized, resolver=resolver, timeout=timeout)
     return candidate
+
+
+def validate_public_connection(
+    host: str,
+    port: int,
+    *,
+    resolver: Resolver | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    allowed_ports: Iterable[int] | None = None,
+) -> list[IPAddress]:
+    """Connect-time validation for pinned public HTTP transports."""
+
+    try:
+        validate_allowed_port(port, allowed_ports=allowed_ports, field="URL")
+    except ValueError as exc:
+        raise OsintToolError(str(exc)) from exc
+    return resolve_public_addresses(host, resolver=resolver, timeout=timeout)
 
 
 def _request_timeout(deadline: float, url: str, timeout: float) -> httpx.Timeout:
@@ -255,6 +278,7 @@ def fetch_public_url(
     max_redirects: int = MAX_REDIRECTS,
     headers: dict[str, str] | None = None,
     strict_max_bytes: bool = True,
+    allowed_ports: Iterable[int] | None = None,
 ) -> dict[str, Any]:
     """Fetch a public http(s) URL with redirect, DNS, deadline, and size bounds."""
 
@@ -267,7 +291,11 @@ def fetch_public_url(
     validate_dns = client is None or resolver is not None
     requested = url.strip()
     current_url = validate_public_url(
-        requested, resolver=resolver, timeout=timeout, validate_dns=validate_dns
+        requested,
+        resolver=resolver,
+        timeout=timeout,
+        validate_dns=validate_dns,
+        allowed_ports=allowed_ports,
     )
     request_headers = dict(_DEFAULT_REQUEST_HEADERS)
     if headers:
@@ -276,8 +304,14 @@ def fetch_public_url(
     redirects: list[dict[str, Any]] = []
     owned: httpx.Client | None = None
 
-    def validator(host: str, _port: int) -> list[IPAddress]:
-        return resolve_public_addresses(host, resolver=resolver, timeout=timeout)
+    def validator(host: str, port: int) -> list[IPAddress]:
+        return validate_public_connection(
+            host,
+            port,
+            resolver=resolver,
+            timeout=timeout,
+            allowed_ports=allowed_ports,
+        )
 
     if client is None:
         owned = httpx.Client(
@@ -318,6 +352,7 @@ def fetch_public_url(
                             resolver=resolver,
                             timeout=timeout,
                             validate_dns=validate_dns,
+                            allowed_ports=allowed_ports,
                         )
                         redirects.append(
                             {

@@ -1,24 +1,42 @@
 from __future__ import annotations
 
+import ipaddress
+import socket
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
 
+from scout.identity import EmbeddingIdentityMatcher
 from scout.intel_tools.errors import IntelToolError
 from scout.intel_tools.handles import _probe_client, _probe_with_client, handle_presence
 from scout.intel_tools.http import client_scope as intel_client_scope
 from scout.intel_tools.onchain import _scamsniffer_url, onchain_scam_reports
+from scout.intel_tools.website import _target_client, website_fingerprint
 from scout.osint_tools import OsintToolError
 from scout.osint_tools.http_apis import _client_scope as osint_client_scope
 from scout.osint_tools.onchain import _rpc_url_from_env, onchain_lookup
+from scout.osint_tools.passive_http import fetch_public_url
+from scout.osint_tools.passive_http import (
+    validate_public_connection as osint_validate_public_connection,
+)
 from scout.osint_tools.rss import rss_feed
+from scout.osint_tools.security_posture import security_posture
+from scout.providers.anthropic import AnthropicProvider
+from scout.providers.base import ProviderError
+from scout.providers.openai_compatible import OpenAICompatibleProvider
 from scout.providers.profiles import ProviderProfile, fetch_provider_models
 from scout.security.http_bounds import BoundedResponseClient, bounded_client_scope
 from scout.security.pinned_http import PinnedHTTPTransport
 from scout.security.safe_xml import SafeXMLError, parse_xml_bytes
-from scout.security.url_safety import assess_url
+from scout.security.url_safety import (
+    assess_url,
+    normalize_allowed_ports,
+    provider_connection_validator,
+    validate_url_port,
+)
 from scout.web_tools import WebFetcher, WebToolError, tavily_search, wikipedia_search
 from scout.web_tools.passive import _client_scope as passive_client_scope
 from scout.web_tools.search import _client_scope as search_client_scope
@@ -468,3 +486,275 @@ def test_scamsniffer_configured_urls_validate_scheme_and_allow_localhost(
     assert result["screened_sources"] == []
     assert any(item["source"] == "scamsniffer" for item in result["source_errors"])
     assert "scam-secret" not in str(result)
+
+
+# ------------------------------------------------------ outbound port policy
+
+
+def test_shared_port_policy_defaults_and_configurable_allowlist() -> None:
+    assert validate_url_port("http", None) == 80
+    assert validate_url_port("https", None) == 443
+    assert validate_url_port("http", 80) == 80
+    with pytest.raises(ValueError, match="port"):
+        validate_url_port("https", 8443)
+    assert validate_url_port("https", 8443, allowed_ports={8443}) == 8443
+    with pytest.raises(ValueError, match="port"):
+        validate_url_port("https", 443, allowed_ports={8443})
+    with pytest.raises(ValueError, match="allowed_ports"):
+        normalize_allowed_ports({0})
+    with pytest.raises(ValueError, match="allowed_ports"):
+        normalize_allowed_ports([])
+
+
+def test_website_fingerprint_rejects_nonstandard_ports_and_redirect_ports() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/redirect":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.example.com:8443/home"},
+            )
+        return httpx.Response(
+            200,
+            text="<html><title>ok</title></html>",
+            headers={"content-type": "text/html"},
+        )
+
+    client = _mock_client(handler)
+    try:
+        with pytest.raises(IntelToolError, match="port"):
+            website_fingerprint(
+                "https://www.example.com:8443/",
+                client=client,
+                resolver=_public_resolver,
+            )
+        assert seen == []
+        with pytest.raises(IntelToolError, match="port"):
+            website_fingerprint(
+                "https://www.example.com/redirect",
+                client=client,
+                resolver=_public_resolver,
+            )
+    finally:
+        client.close()
+    assert seen == ["https://www.example.com/redirect"]
+
+
+def test_rss_security_posture_and_passive_http_reject_nonstandard_ports_and_redirects() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path == "/redirect":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.example.com:8443/next"},
+            )
+        if request.url.host == "example.com" and request.url.path == "/":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.example.com:8443/"},
+            )
+        if request.url.host == "sec.example" and request.url.path == "/.well-known/security.txt":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://sec.example:8443/security.txt"},
+            )
+        return httpx.Response(200, text="<html></html>")
+
+    client = _mock_client(handler)
+    try:
+        with pytest.raises(OsintToolError, match="port"):
+            rss_feed(
+                "https://feeds.example:8443/rss.xml",
+                client=client,
+                resolver=_public_resolver,
+            )
+        with pytest.raises(OsintToolError, match="port"):
+            rss_feed(
+                "https://feeds.example/redirect",
+                client=client,
+                resolver=_public_resolver,
+            )
+        with pytest.raises(OsintToolError, match="port"):
+            security_posture(
+                "https://example.com:8443",
+                client=client,
+                resolver=_public_resolver,
+            )
+        with pytest.raises(OsintToolError, match="port"):
+            security_posture(
+                "example.com",
+                client=client,
+                resolver=_public_resolver,
+            )
+        with pytest.raises(OsintToolError, match="port"):
+            fetch_public_url(
+                "https://public.example:8443/",
+                client=client,
+                resolver=_public_resolver,
+            )
+        with pytest.raises(OsintToolError, match="port"):
+            fetch_public_url(
+                "https://public.example/redirect",
+                client=client,
+                resolver=_public_resolver,
+            )
+        sec_result = security_posture(
+            "sec.example",
+            client=client,
+            resolver=_public_resolver,
+        )
+    finally:
+        client.close()
+    assert "port" in str(sec_result["security_txt"].get("error"))
+    assert not any(":8443" in url for url in seen)
+
+
+def test_handle_presence_rejects_nonstandard_platform_ports() -> None:
+    with pytest.raises(IntelToolError, match="no valid platform"):
+        handle_presence(
+            "alice",
+            checker=lambda _url: 200,
+            platforms=[{"name": "Bad Port", "url": "https://public.example:8443/{username}"}],
+        )
+    result = handle_presence(
+        "alice",
+        checker=lambda _url: 200,
+        platforms=[{"name": "Public", "url": "https://public.example/{username}"}],
+    )
+    assert result["found_platforms"] == ["Public"]
+
+
+def test_pinned_public_validators_reject_disallowed_ports_at_connect_time() -> None:
+    with _target_client(None, _public_resolver, 1.0) as website_http:
+        transport: Any = website_http._transport
+        backend = transport._pool._network_backend
+        with pytest.raises(IntelToolError, match="port"):
+            backend._validate("www.example.com", 8443)
+        assert backend._validate("www.example.com", 443) == [ipaddress.ip_address(PUBLIC_IP)]
+
+    with _probe_client(None, 1.0) as handle_http:
+        handle_transport: Any = handle_http._transport
+        handle_backend = handle_transport._pool._network_backend
+        with pytest.raises(IntelToolError, match="port"):
+            handle_backend._validate("www.example.com", 8443)
+
+    with pytest.raises(OsintToolError, match="port"):
+        osint_validate_public_connection(
+            "www.example.com",
+            8443,
+            resolver=_public_resolver,
+        )
+    assert osint_validate_public_connection(
+        "www.example.com",
+        443,
+        resolver=_public_resolver,
+    ) == [ipaddress.ip_address(PUBLIC_IP)]
+
+
+# ------------------------------------------------- provider/embedding DNS policy
+
+
+def test_provider_and_embedding_env_base_urls_are_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SCOUT_LLM_MODEL", "env-model")
+    monkeypatch.setenv("SCOUT_LLM_BASE_URL", "http://10.0.0.1:11434/v1")
+    with pytest.raises(ValueError):
+        OpenAICompatibleProvider.from_env()
+    monkeypatch.setenv("SCOUT_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    openai = OpenAICompatibleProvider.from_env()
+    assert openai is not None
+    assert openai.base_url == "http://127.0.0.1:11434/v1"
+
+    monkeypatch.setenv("SCOUT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("SCOUT_LLM_API_KEY", "k")
+    monkeypatch.setenv("SCOUT_ANTHROPIC_BASE_URL", "http://169.254.169.254/v1")
+    with pytest.raises(ValueError):
+        AnthropicProvider.from_env()
+    monkeypatch.setenv("SCOUT_ANTHROPIC_BASE_URL", "http://[::1]:8000")
+    anthropic = AnthropicProvider.from_env()
+    assert anthropic is not None
+    assert anthropic.base_url == "http://[::1]:8000"
+
+    monkeypatch.setenv("SCOUT_EMBEDDING_MODEL", "embed-model")
+    monkeypatch.setenv("SCOUT_EMBEDDING_BASE_URL", "http://192.168.1.5:8000/v1")
+    with pytest.raises(ValueError):
+        EmbeddingIdentityMatcher.from_env()
+    monkeypatch.setenv("SCOUT_EMBEDDING_BASE_URL", "http://localhost:11434/v1")
+    embedding = EmbeddingIdentityMatcher.from_env()
+    assert embedding is not None
+    assert embedding.base_url == "http://localhost:11434/v1"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"],
+)
+def test_provider_connection_validator_rejects_private_resolved_addresses(answer: str) -> None:
+    validate = provider_connection_validator(resolver=lambda _host: [answer])
+    with pytest.raises(ValueError, match=r"non-public|loopback|refusing"):
+        validate("rebind.example", 443)
+
+
+def test_provider_connection_validator_allows_public_and_explicit_loopback() -> None:
+    validate = provider_connection_validator(resolver=lambda _host: [PUBLIC_IP])
+    assert validate("api.example.test", 443) == [ipaddress.ip_address(PUBLIC_IP)]
+    assert validate("127.0.0.1", 11434) == [ipaddress.ip_address("127.0.0.1")]
+    assert validate("::1", 8000) == [ipaddress.ip_address("::1")]
+    local_addresses = validate("localhost", 11434)
+    assert local_addresses
+    assert all(address.is_loopback for address in local_addresses)
+    with pytest.raises(ValueError, match="port"):
+        validate("api.example.test", 0)
+
+
+def test_owned_provider_and_embedding_clients_reject_private_dns_at_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SCOUT_LLM_MAX_RETRIES", "0")
+    monkeypatch.setenv("SCOUT_LLM_RETRY_BACKOFF", "0")
+
+    def fail_connect(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("socket connection must not be attempted")
+
+    monkeypatch.setattr(socket, "create_connection", fail_connect)
+
+    openai = OpenAICompatibleProvider(
+        base_url="https://rebind.example/v1",
+        model="m",
+        resolver=lambda _host: ["127.0.0.1"],
+    )
+    with pytest.raises(ProviderError, match=r"blocked|failed|non-public"):
+        openai.complete([{"role": "user", "content": "{}"}])
+
+    anthropic = AnthropicProvider(
+        model="m",
+        api_key="k",
+        base_url="https://rebind.example",
+        resolver=lambda _host: ["169.254.169.254"],
+    )
+    with pytest.raises(ProviderError, match=r"blocked|failed|non-public"):
+        anthropic.complete([{"role": "user", "content": "hi"}])
+
+    embedding = EmbeddingIdentityMatcher(
+        base_url="https://rebind.example/v1",
+        model="m",
+        resolver=lambda _host: ["10.0.0.5"],
+    )
+    with pytest.raises(ValueError, match=r"blocked|failed|non-public"):
+        embedding._embed(["hello"])
+
+    models = fetch_provider_models(
+        profile_id="rebind",
+        provider_label="Rebind",
+        kind="openai",
+        base_url="https://rebind.example/v1",
+        api_key=None,
+        resolver=lambda _host: ["127.0.0.1"],
+    )
+    assert models["models"] == []
+    assert "blocked" in str(models["error"]) or "non-public" in str(models["error"])

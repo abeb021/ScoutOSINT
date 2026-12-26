@@ -6,11 +6,12 @@ import ipaddress
 import re
 import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..dns_tools.resolver import normalize_domain
+from ..security.url_safety import validate_allowed_port, validate_url_port
 from .errors import IntelToolError
 
 type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -228,11 +229,17 @@ def normalize_host(value: str, *, field: str = "host") -> tuple[str, str]:
     return str(address), "ip"
 
 
-def validate_public_url(value: str, *, field: str = "url") -> tuple[str, str]:
+def validate_public_url(
+    value: str,
+    *,
+    field: str = "url",
+    allowed_ports: Iterable[int] | None = None,
+) -> tuple[str, str]:
     """Validate an http(s) URL without performing network I/O.
 
     Returns the trimmed URL and normalized hostname. Hostnames are checked for
-    local/internal suffixes and literal private/reserved IPs are rejected.
+    local/internal suffixes, literal private/reserved IPs are rejected, and the
+    effective port must be in the allowed-port policy (default 80/443).
     """
 
     if not isinstance(value, str):
@@ -253,6 +260,10 @@ def validate_public_url(value: str, *, field: str = "url") -> tuple[str, str]:
         raise IntelToolError(f"{field} must not include userinfo credentials")
     if port == 0:
         raise IntelToolError(f"invalid {field}: port must be between 1 and 65535")
+    try:
+        validate_url_port(parsed.scheme, port, allowed_ports=allowed_ports, field=field)
+    except ValueError as exc:
+        raise IntelToolError(f"invalid {field}: {exc}") from exc
     hostname = parsed.hostname
     if not hostname:
         raise IntelToolError(f"invalid {field}: missing hostname")
@@ -366,3 +377,40 @@ def resolve_public_addresses(
         if address not in addresses:
             addresses.append(address)
     return addresses[:MAX_RESOLVED_ADDRESSES]
+
+
+def validate_public_connection(
+    host: str,
+    port: int,
+    *,
+    resolver: Resolver | None = None,
+    timeout: float = DNS_TIMEOUT,
+    allowed_ports: Iterable[int] | None = None,
+) -> list[IPAddress]:
+    """Connect-time validation for pinned public HTTP transports."""
+
+    try:
+        validate_allowed_port(port, allowed_ports=allowed_ports, field="URL")
+    except ValueError as exc:
+        raise IntelToolError(str(exc)) from exc
+    return resolve_public_addresses(host, resolver=resolver, timeout=timeout)
+
+
+def public_connection_validator(
+    *,
+    resolver: Resolver | None = None,
+    timeout: float = DNS_TIMEOUT,
+    allowed_ports: Iterable[int] | None = None,
+) -> Callable[[str, int], list[IPAddress]]:
+    """Build a shape-compatible ``validate(host, port)`` pinned-transport callback."""
+
+    def validate(host: str, port: int) -> list[IPAddress]:
+        return validate_public_connection(
+            host,
+            port,
+            resolver=resolver,
+            timeout=timeout,
+            allowed_ports=allowed_ports,
+        )
+
+    return validate

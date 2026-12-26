@@ -98,6 +98,12 @@ def test_data_lock_blocks_second_service_and_maintenance_flows(
         assert "Error:" in capsys.readouterr().err
         assert cli_main(["backup", str(archive), "--data-dir", str(data_dir)]) == 1
         assert "Error:" in capsys.readouterr().err
+        assert cli_main(["prune", "--yes", "--data-dir", str(data_dir)]) == 1
+        assert "Error:" in capsys.readouterr().err
+        assert cli_main(["init", "--data-dir", str(data_dir)]) == 1
+        assert "Error:" in capsys.readouterr().err
+        assert cli_main(["serve", "--data-dir", str(data_dir), "--port", "0"]) == 1
+        assert "Error:" in capsys.readouterr().err
         assert (
             cli_main(
                 [

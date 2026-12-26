@@ -11,6 +11,7 @@ import json
 import sys
 from typing import Any
 
+from .. import __version__
 from .data import (
     active_probe,
     dns_lookup,
@@ -160,7 +161,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "scout-fixture-mcp", "version": "0.1.0"},
+            "serverInfo": {"name": "scout-fixture-mcp", "version": __version__},
         }
     elif method == "ping":
         result = {}

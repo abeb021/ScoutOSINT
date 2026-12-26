@@ -21,6 +21,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from ..security.pinned_http import PinnedHTTPTransport
+from ..security.url_safety import (
+    DEFAULT_ALLOWED_PORTS,
+    normalize_allowed_ports,
+    validate_allowed_port,
+)
 
 
 class WebToolError(Exception):
@@ -57,7 +62,6 @@ DEFAULT_MAX_BYTES = 2_000_000
 MAX_SCRIPT_BYTES = 400_000
 MAX_SPA_SCRIPTS = 2
 MAX_URL_LENGTH = 4096
-DEFAULT_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443})
 _BLOCKED_HOSTNAMES = {"localhost", "local", "internal", "ip6-localhost", "ip6-loopback"}
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home", ".lan", ".localdomain")
 
@@ -573,13 +577,7 @@ class WebFetcher:
         if allowed_ports is None:
             resolved_ports = set(DEFAULT_ALLOWED_PORTS)
         else:
-            resolved_ports = set()
-            for port in allowed_ports:
-                if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-                    raise ValueError("allowed_ports must contain integers between 1 and 65535")
-                resolved_ports.add(port)
-            if not resolved_ports:
-                raise ValueError("allowed_ports must not be empty")
+            resolved_ports = set(normalize_allowed_ports(allowed_ports))
         self.allowed_ports = frozenset(resolved_ports)
         resolved_min_interval = (
             _env_float("SCOUT_FETCH_MIN_INTERVAL_SECONDS", DEFAULT_MIN_INTERVAL_SECONDS)
@@ -728,9 +726,10 @@ class WebFetcher:
         return addresses
 
     def _validate_connection_target(self, host: str, port: int) -> list[IPAddress]:
-        if port not in self.allowed_ports:
-            allowed = ", ".join(str(item) for item in sorted(self.allowed_ports))
-            raise WebToolError(f"blocked URL port: {port} (allowed ports: {allowed})")
+        try:
+            validate_allowed_port(port, allowed_ports=self.allowed_ports, field="URL")
+        except ValueError as exc:
+            raise WebToolError(f"blocked {exc}") from exc
         return self._resolve_validated_host(host)
 
     def _validate_url(self, url: str) -> str:
@@ -754,9 +753,14 @@ class WebFetcher:
             raise WebToolError("URL must not include userinfo credentials")
         if port == 0:
             raise WebToolError("URL port must be between 1 and 65535")
-        if port is not None and port not in self.allowed_ports:
-            allowed = ", ".join(str(item) for item in sorted(self.allowed_ports))
-            raise WebToolError(f"blocked URL port: {port} (allowed ports: {allowed})")
+        try:
+            validate_allowed_port(
+                port if port is not None else (443 if scheme == "https" else 80),
+                allowed_ports=self.allowed_ports,
+                field="URL",
+            )
+        except ValueError as exc:
+            raise WebToolError(f"blocked {exc}") from exc
         hostname = parsed.hostname
         if not hostname:
             raise WebToolError("URL is missing a hostname")

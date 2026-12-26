@@ -48,6 +48,39 @@ SDIST_REQUIRED = (
     "src/scout/knowledge/skills.json",
 )
 FORBIDDEN_STATIC = ("@demo", "synthetic", "fixture", "demo")
+STATIC_ROOT = ROOT / "src/scout/web/static"
+VERSION_SOURCE_FILES = (
+    "src/scout/mcp_server/server.py",
+    "src/scout/dns_mcp/server.py",
+    "src/scout/web_mcp/server.py",
+    "src/scout/osint_mcp/server.py",
+    "src/scout/intel_mcp/server.py",
+    "src/scout/mcp_fixture/server.py",
+    "src/scout/tools/gateway.py",
+)
+API_VERSION_FILE = "src/scout/api/app.py"
+
+
+def _static_relative_files() -> tuple[str, ...]:
+    """Return every packaged static asset relative to ``scout/web/static``."""
+
+    return tuple(
+        sorted(
+            path.relative_to(STATIC_ROOT).as_posix()
+            for path in STATIC_ROOT.rglob("*")
+            if path.is_file()
+        )
+    )
+
+
+def _wheel_required_files() -> tuple[str, ...]:
+    static = tuple(f"scout/web/static/{rel}" for rel in _static_relative_files())
+    return tuple(dict.fromkeys((*WHEEL_REQUIRED, *static)))
+
+
+def _sdist_required_files() -> tuple[str, ...]:
+    static = tuple(f"src/scout/web/static/{rel}" for rel in _static_relative_files())
+    return tuple(dict.fromkeys((*SDIST_REQUIRED, *static)))
 
 
 def _project_version() -> str:
@@ -65,6 +98,28 @@ def _project_version() -> str:
     return str(version)
 
 
+def _verify_version_sources(version: str) -> None:
+    """Check centralized server versions and any hardcoded API app version fields."""
+
+    for rel in VERSION_SOURCE_FILES:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        if "from .. import __version__" not in text:
+            raise SystemExit(f"{rel} must derive its version from scout.__version__")
+    app_text = (ROOT / API_VERSION_FILE).read_text(encoding="utf-8")
+    app_versions = [
+        *re.findall(r'\bversion\s*=\s*["\']([^"\']+)["\']', app_text),
+        *re.findall(r'"version"\s*:\s*["\']([^"\']+)["\']', app_text),
+    ]
+    if not app_versions:
+        if "__version__" not in app_text:
+            raise SystemExit(f"{API_VERSION_FILE} must expose the package version")
+    for found in app_versions:
+        if found != version:
+            raise SystemExit(
+                f"version mismatch: {API_VERSION_FILE} has {found!r}, expected {version!r}"
+            )
+
+
 def _build(out_dir: Path) -> None:
     uv = shutil.which("uv")
     if uv is None:
@@ -79,7 +134,7 @@ def _build(out_dir: Path) -> None:
 def _verify_wheel(path: Path, version: str) -> None:
     with ZipFile(path) as archive:
         names = set(archive.namelist())
-        for required in WHEEL_REQUIRED:
+        for required in _wheel_required_files():
             if required not in names:
                 raise SystemExit(f"wheel missing required file: {required}")
         metadata_name = next((name for name in names if name.endswith(".dist-info/METADATA")), None)
@@ -120,7 +175,7 @@ def _verify_sdist(path: Path, version: str) -> None:
     normalized = {
         name[len(prefix) + 1 :] if name.startswith(prefix + "/") else name for name in names
     }
-    for required in SDIST_REQUIRED:
+    for required in _sdist_required_files():
         if required not in normalized:
             raise SystemExit(f"sdist missing required file: {required}")
 
@@ -142,18 +197,45 @@ def _verify_wheel_import(path: Path, version: str) -> None:
             if key not in {"PYTHONPATH", "PYTHONHOME"}
         }
         env["PYTHONPATH"] = str(extract_dir)
-        command = [
-            sys.executable,
-            "-c",
-            (
-                "import scout; "
-                "from scout.cli import build_parser; "
-                "from scout.benchmarks.tasks import load_benchmark_tasks; "
-                "parser = build_parser(); "
-                f"assert scout.__version__ == {version!r}; "
-                "print('wheel import ok', scout.__version__)"
-            ),
-        ]
+        script = f"""
+import scout
+from scout.benchmarks.tasks import load_benchmark_tasks
+from scout.cli import build_parser
+from scout.dns_mcp import server as dns_server
+from scout.intel_mcp import server as intel_server
+from scout.mcp_fixture import server as fixture_server
+from scout.mcp_server import server as mcp_server
+from scout.osint_mcp import server as osint_server
+from scout.tools import gateway
+from scout.web_mcp import server as web_server
+
+servers = [
+    mcp_server,
+    dns_server,
+    web_server,
+    osint_server,
+    intel_server,
+    fixture_server,
+]
+_parser = build_parser()
+_tasks_loader = load_benchmark_tasks
+assert scout.__version__ == {version!r}
+assert gateway.__version__ == {version!r}
+for module in servers:
+    assert module.__version__ == scout.__version__
+    init = module.handle_message(
+        {{
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {{"protocolVersion": "2024-11-05"}},
+        }}
+    )
+    assert init is not None
+    assert init["result"]["serverInfo"]["version"] == scout.__version__
+print("wheel import ok", scout.__version__)
+"""
+        command = [sys.executable, "-c", script]
         subprocess.run(command, cwd=extract_dir, env=env, check=True)
 
 
@@ -168,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     version = _project_version()
+    _verify_version_sources(version)
 
     def verify_from(dist_dir: Path) -> None:
         wheels = sorted(dist_dir.glob(f"scout_osint-{version}-*.whl"))

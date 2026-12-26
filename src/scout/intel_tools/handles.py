@@ -17,7 +17,7 @@ from .validation import (
     USER_AGENT,
     bounded_text,
     normalize_username,
-    resolve_public_addresses,
+    public_connection_validator,
     validate_public_url,
 )
 
@@ -137,9 +137,7 @@ def _probe_client(client: httpx.Client | None, timeout: float) -> Iterator[httpx
         yield client
         return
 
-    def validate(host: str, _port: int) -> list[Any]:
-        return resolve_public_addresses(host, timeout=min(timeout, DEFAULT_TIMEOUT))
-
+    validate = public_connection_validator(timeout=min(timeout, DEFAULT_TIMEOUT))
     owned = httpx.Client(
         timeout=timeout,
         follow_redirects=False,

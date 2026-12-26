@@ -49,7 +49,9 @@ Or use the convenience script (it also runs the static asset/forbidden-substring
 scripts/check.sh
 ```
 
-For packaging or dependency changes, also run the release artifact check:
+For packaging, version, or dependency changes, also run the release artifact
+check (it validates package/MCP `serverInfo` version consistency and that every
+static HTML/CSS/JS asset is packaged):
 
 ```bash
 scripts/check.sh --release

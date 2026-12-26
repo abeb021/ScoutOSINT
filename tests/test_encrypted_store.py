@@ -432,6 +432,13 @@ def test_cli_encrypt_decrypt_and_errors(
     assert is_case_encrypted(store.db_path) is False
 
     monkeypatch.setenv("SCOUT_DB_PASSPHRASE", "cli-pass")
+    # Encrypt requires --yes and leaves plaintext data untouched without it.
+    rc = cli_main(["encrypt", "--data-dir", str(data_dir)])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "--yes" in captured.err
+    assert is_case_encrypted(store.db_path) is False
+
     rc = cli_main(["encrypt", "--data-dir", str(data_dir), "--yes"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
@@ -441,7 +448,7 @@ def test_cli_encrypt_decrypt_and_errors(
     assert is_case_encrypted(store.db_path) is True
 
     # Idempotent encrypt skip.
-    rc = cli_main(["encrypt", "--data-dir", str(data_dir)])
+    rc = cli_main(["encrypt", "--data-dir", str(data_dir), "--yes"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["encrypted"] == 0

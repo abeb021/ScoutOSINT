@@ -27,6 +27,11 @@ import httpx
 
 from ..dns_tools import USER_AGENT
 from ..security.pinned_http import PinnedHTTPTransport
+from ..security.url_safety import (
+    DEFAULT_ALLOWED_PORTS,
+    validate_allowed_port,
+    validate_url_port,
+)
 from .errors import OsintToolError
 from .http_apis import DEFAULT_TIMEOUT, _short, _status_error
 
@@ -35,7 +40,7 @@ MAX_PHOTO_BYTES = 5_000_000
 DNS_TIMEOUT = 4.0
 MAX_EXIF_IFD_ENTRIES = 512
 MAX_EXIF_VALUE_BYTES = 65_536
-_ALLOWED_PORTS = frozenset({80, 443})
+_ALLOWED_PORTS = DEFAULT_ALLOWED_PORTS
 _BLOCKED_HOST_SUFFIXES = (
     ".localhost",
     ".local",
@@ -138,9 +143,10 @@ def _validate_public_image_url(value: str) -> tuple[str, str]:
         raise OsintToolError("invalid image URL: expected a public http(s) URL")
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise OsintToolError("image_url must not include userinfo credentials")
-    effective_port = port if port is not None else (443 if parsed.scheme.lower() == "https" else 80)
-    if effective_port not in _ALLOWED_PORTS:
-        raise OsintToolError("image_url port is not allowed (use 80 or 443)")
+    try:
+        validate_url_port(parsed.scheme, port, field="image_url")
+    except ValueError as exc:
+        raise OsintToolError(str(exc)) from exc
     hostname = (parsed.hostname or "").strip().rstrip(".").lower()
     if not hostname:
         raise OsintToolError("invalid image URL: missing host")
@@ -738,7 +744,11 @@ def photo_metadata(
     body = bytearray()
     started = time.monotonic()
 
-    def validator(host: str, _port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    def validator(host: str, port: int) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        try:
+            validate_allowed_port(port, allowed_ports=_ALLOWED_PORTS, field="image_url")
+        except ValueError as exc:
+            raise OsintToolError(str(exc)) from exc
         return _resolve_public_addresses(host, resolver=resolver, timeout=timeout)
 
     with _photo_http_scope(client, timeout, validator) as http:

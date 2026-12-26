@@ -33,6 +33,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from .. import __version__
 from ..domain.policy import AutonomyMode
 from ..dossier import format_dossier_markdown
 from ..runtime.diagram import (
@@ -871,7 +872,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         result: Any = {
             "protocolVersion": params.get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "scout-mcp-server", "version": "0.1.0"},
+            "serverInfo": {"name": "scout-mcp-server", "version": __version__},
         }
     elif method == "ping":
         result = {}

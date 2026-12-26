@@ -13,6 +13,7 @@ from scout.domain.research_map import EdgeKind, EntityNode, EntityType
 from scout.identity import EmbeddingIdentityMatcher, HeuristicIdentityMatcher
 from scout.providers.demo import DemoProvider
 from scout.runtime.service import ScoutService
+from scout.security.pinned_http import PinnedHTTPTransport
 
 
 def _entity(
@@ -211,7 +212,8 @@ def test_embedding_matcher_disables_env_and_redirects_for_owned_client(
 
     def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
         captured_kwargs.append(dict(kwargs))
-        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        assert isinstance(kwargs.get("transport"), PinnedHTTPTransport)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "Client", fake_client)

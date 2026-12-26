@@ -8,10 +8,11 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
+from ..security.pinned_http import PinnedHTTPTransport
+from ..security.url_safety import provider_connection_validator, validate_provider_base_url
 from .base import (
     SCOUT_PROVIDER_USER_AGENT,
     LLMProvider,
@@ -27,20 +28,10 @@ _MAX_RESPONSE_BYTES = 2_000_000
 
 
 def _validate_provider_endpoint(url: str) -> str:
-    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        raise ProviderError(
-            "provider endpoint URL must not contain whitespace or control characters"
-        )
     try:
-        parsed = urlsplit(url)
-        _ = parsed.port
+        return validate_provider_base_url(url, field="provider endpoint URL")
     except ValueError as exc:
-        raise ProviderError(f"provider endpoint URL is invalid: {exc}") from exc
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ProviderError("provider endpoint URL must be an absolute http or https URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ProviderError("provider endpoint URL must not contain embedded credentials")
-    return url
+        raise ProviderError(str(exc)) from exc
 
 
 def _read_bounded_body(
@@ -83,6 +74,7 @@ class OpenAICompatibleProvider(LLMProvider):
         output_cost_per_million: float = 0.0,
         json_mode: bool = True,
         client: httpx.Client | None = None,
+        resolver: Callable[[str], list[str]] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -92,6 +84,7 @@ class OpenAICompatibleProvider(LLMProvider):
         self.output_cost_per_million = output_cost_per_million
         self.json_mode = json_mode
         self._client = client
+        self._resolver = resolver
         # OpenCode Go's DeepSeek gateway currently returns malformed tool-call
         # JSON when sent OpenAI's ``json_schema`` response_format, while plain
         # ``json_object`` works correctly. Keep structured output disabled for
@@ -114,13 +107,17 @@ class OpenAICompatibleProvider(LLMProvider):
         model = os.environ.get("SCOUT_LLM_MODEL", "").strip()
         if not base_url or not model:
             return None
+        try:
+            validated_base_url = validate_provider_base_url(base_url)
+        except ValueError as exc:
+            raise ValueError(f"invalid SCOUT_LLM_BASE_URL: {exc}") from exc
         api_key = (
             os.environ.get("SCOUT_LLM_API_KEY", "").strip()
             or os.environ.get("DEEPSEEK_API_KEY", "").strip()
             or os.environ.get("OPENAI_API_KEY", "").strip()
         )
         return cls(
-            base_url=base_url,
+            base_url=validated_base_url,
             model=model,
             api_key=api_key,
             timeout=float(os.environ.get("SCOUT_LLM_TIMEOUT", "60")),
@@ -260,12 +257,17 @@ class OpenAICompatibleProvider(LLMProvider):
         response_formats: list[dict[str, Any] | None],
     ) -> dict[str, Any]:
         endpoint = _validate_provider_endpoint(endpoint)
-        client = self._client or httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=False,
-            trust_env=False,
-        )
-        owns_client = self._client is None
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.Client(
+                timeout=self.timeout,
+                follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(
+                    provider_connection_validator(resolver=self._resolver)
+                ),
+            )
         attempted = False
         data: Any = None
         try:

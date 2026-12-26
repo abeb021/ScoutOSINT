@@ -49,7 +49,7 @@ include breaking changes).
   and local validation pilot artifacts in `validation/`.
 - **Optional encrypted case databases:** `SCOUT_DB_PASSPHRASE` opens case
   databases through SQLCipher (AES-256) with immediate wrong-passphrase errors;
-  `scout encrypt` and `scout decrypt --yes` migrate a data directory in place
+  `scout encrypt --yes` and `scout decrypt --yes` migrate a data directory in place
   with atomic replacement and validation; export/import, backup/restore, and
   `scout verify` remain compatible. Scope is database-only — evidence blobs stay
   plaintext `0600` files and this is documented in `SECURITY.md`.
@@ -101,33 +101,83 @@ include breaking changes).
   under `deploy/`.
 - **Benchmarks/checks:** expanded hermetic suite (9 tasks) with adversarial
   identity false-match guard and metric, plus live fixture-fallback baseline
-  documentation, 591 passing tests + 15 opt-in skips, and JS unit/module tests
-  (17 Node tests, 23 ES modules).
+  documentation, Node `node:test` JS unit/module checks, static asset checks, and
+  release metadata/version consistency checks in `scripts/check_release.py`
+  (including all packaged static CSS/JS assets and MCP `serverInfo` versions).
+- **Frontend deslop and re-audit fixes:** removed product-facing synthetic/demo
+  labels from the static UI, deduplicated shell/workspace/graph/diagram markup and
+  styles, tightened labeled harness controls/modal/shortcut/accessibility
+  semantics, normalized dark/light tokens and reduced-motion behavior, and fixed
+  frontend state/error/refresh issues (stale selections, modal request-token
+  races, provider/report/benchmark loading states, menu/delivery/error states).
 
 ### Changed
 
 - **UI smoothness, mobile, and frontend foundation:** keyed chat-message
   reconciliation and per-panel render-signature caching reduce polling/SSE DOM
-  churn; rAF-throttled drag/scroll/timeline updates; passive diagram pointers;
-  standardized motion tokens with hover-jitter/brightness-filter/glow-shadow
+  churn; requestAnimationFrame-throttled drag/scroll/timeline updates; passive
+  diagram pointers; standardized motion tokens with hover-jitter/brightness-filter/glow-shadow
   removal and expanded reduced-motion coverage; dynamic visualViewport height
   sync, safe-area insets, 44px coarse-pointer targets, 16px mobile inputs,
   momentum/overscroll-contained panes, on-screen keyboard-safe delivery menu,
   touch-safe resizers, and preserved flat 3-dots/non-selectable mobile Enter
-  newline fixes. Converted 23 static JS files to explicit ES modules with one
+  newline fixes. Converted static JS files to explicit ES modules with one
   `app.js` entry (`package.json`, `jsconfig.json`, `scripts/check_js_modules.mjs`,
   Node `node:test` unit tests, optional `tsc` JSDoc check) with no runtime build
-  step.
+  step; added compositor-friendly refresh/signature optimizations for chat,
+  map/graph, diagram, runs, evidence, review, dossier, and CSS rendering.
+- **Performance: store, search, dossier/report, and media:** per-case reused
+  SQLite connection + lock and incrementally maintained research-map projection
+  cache; engine step query/revision optimizations; bounded process-local search
+  corpus/prefix/query caches validated by case revisions with TTL/invalidation;
+  revision-keyed dossier and non-recording report caches; bounded
+  `read_prefix` evidence previews/dossier loads and single-scan report/event
+  chain assembly with blob-existence memoization; media proxy per-URL flight
+  coalescing, lazy DNS validation on cache hits, digest-deduplicated disk LRU
+  index, and atomic metadata updates; optimized identity candidate matching and
+  deterministic blocking.
+- **Performance: SSE streaming and API async handling:** per-case event
+  version/subscriber notifications and asyncio wake-ups replace hot SSE polling
+  (with fallback poll for cross-process writes), bounded event batches and cached
+  terminal-run checks, threadpool offload for blocking API handlers, and compact
+  run-list projection via `include_checkpoint=false`.
+- **CI/build/deploy hardening:** digest-pinned multi-arch container base/uv
+  images, `uv lock --check`, frozen syncs, full-SHA-pinned GitHub Actions with
+  Node.js 24 required for JS checks, hardened non-root read-only Compose
+  container with limits/tmpfs/no-new-privileges/log rotation, hardened systemd
+  unit (UMask `0077`, Protect*/capability restrictions), cron `umask 077`, Windows
+  ACL guidance, and deployment docs covering env-file `0600`/directory `0700`.
 - Docker build copies `LICENSE`; package metadata declares MIT; README rewritten
   around current features, quickstart, docs, OSINT tools, and security posture.
 - Tests/typing fully green: `mypy src tests` zero errors, ruff/format and JS
   syntax/module/unit checks clean.
 
+### Fixed
+
+- **Runtime lifecycle and reliability hardening:** single-writer advisory data
+  lock shared by the service and CLI maintenance flows; idempotent bounded
+  shutdown (`SCOUT_SHUTDOWN_TIMEOUT_SECONDS`) with cancel/join and late-write
+  suppression; gateway reload ref-counting/deferred close and MCP child/container
+  cleanup; restore gates (`begin_restore`/`finish_restore`/`abort_restore`) that
+  quiesce schedulers/active runs, block mutations, close cached stores, swap
+  files, reload state, and roll back references on failure; conditional
+  terminal/approval/cancellation writes removing concurrent race overwrite
+  paths; stale WAL/SHM/journal cleanup on restore; data integrity fixes for
+  attachments/evidence blobs/pruning checkpoints; atomic benchmark result/state
+  writes; resilient watchlist/team/provider config writes and corrupt-store
+  handling; SDK `SCOUT_DATA_DIR` default token path and explicit token-path
+  precedence.
+- **Frontend correctness fixes:** re-audit corrections for stale async state,
+  render signature invalidation, modal request tokens, evidence/review actions,
+  watchlists, search/diagram/map refresh behavior, provider testing/loading
+  states, and accessible error/empty states.
+
 ### Security
 
 - Optional SQLCipher at-rest encryption for case databases (`SCOUT_DB_PASSPHRASE`,
-  `scout encrypt`/`decrypt`) with wrong-passphrase validation and atomic
-  migration; evidence blobs remain plaintext `0600` (documented residual scope).
+  `scout encrypt --yes`/`decrypt --yes`) with wrong-passphrase validation and
+  atomic migration; evidence blobs remain plaintext `0600` (documented residual
+  scope).
 - Per-request random-nonce untrusted-data boundaries around planner state plus
   delimiter scrubbing; deterministic report sources/citations/risk reasons;
   safe XML parsing rejecting DTD/entity declarations; direct/crawl-lane
@@ -154,6 +204,44 @@ include breaking changes).
   `0700` data/case dirs; provider/model/error redaction hardening; case-bundle
   import and backup restore integrity/size/path/symlink protections; API body
   size caps; provider-model RBAC hardening; release wheel zip-slip protection.
+- **SQLCipher standard KDF and legacy migration:** passphrase databases now use
+  SQLCipher's PBKDF2-HMAC-SHA512 passphrase KDF with header-stored parameters;
+  legacy raw-key databases are verified and transparently migrated; `scout
+  encrypt --yes`/`decrypt --yes` enforce confirmation and integrity-checked
+  atomic migration.
+- **Access/auth/cache hardening:** constant-time token comparisons safe for
+  Unicode/oversized inputs, wildcard `SCOUT_ALLOWED_HOSTS=*` rejected/ignored,
+  interactive API docs disabled by default (`SCOUT_ENABLE_API_DOCS=1` opt-in, SPA
+  fallback 404s), `/api/*` `Cache-Control: no-store` except media, and admin-only
+  config/diagnostics/MCP-config/team/verify routes.
+- **MCP server gating and sandbox defaults:** `scout mcp-server` read-only by
+  default via `--allow-write`/`SCOUT_MCP_ALLOW_WRITE`, separate
+  `--allow-unrestricted`/`SCOUT_MCP_ALLOW_UNRESTRICTED` gate, per-call approval
+  credential via `SCOUT_MCP_APPROVAL_TOKEN`, and `SCOUT_MCP_OPERATOR` attribution;
+  new MCP configs default to bubblewrap without network, Docker execution is
+  non-root/read-only with resource/PID limits and network `none` unless opted in,
+  templates declare modes explicitly, and child/container exit cleanup is hardened.
+- **XML/SSRF and outbound HTTP hardening:** safe XML parsing rejects
+  DTD/entity declarations and encoding mismatches with size/element bounds;
+  URL/SSRF validation and connect-time DNS pinning cover redirects,
+  provider/profile endpoints, on-chain/intel helpers, RSS, media, and fetches;
+  provider/embedding clients disable redirects/proxy env trust, bound response
+  bodies, and redact API keys from errors.
+- **Tool argument redaction and diagnostics:** persisted tool-call arguments,
+  approvals, evidence metadata, checkpoints, model-turn excerpts, and failed-tool
+  error evidence are redacted/bounded; pending raw approval args stay in a
+  bounded in-memory cache; completed-call cache keys use HMAC-SHA256
+  (`SCOUT_TOOL_CALL_HMAC_KEY` optional); local diagnostics JSONL redacts sensitive
+  fields/strings and truncates oversized fields before writing.
+- **Retention, redacted export, backup/restore, and SMTP hardening:** redacted
+  exports are metadata-only with omitted blobs, sensitive-key redaction,
+  recomputed self-consistent event chain, and detailed `REDACTION_NOTICE.txt`;
+  retention pruning preserves immutable event history/findings/notes, deletes
+  only unreferenced blobs (attachments retained), scrubs checkpoint excerpts and
+  completed-call entries, and clears old media cache entries; backup restore
+  validates full archive/configs before mutation, stages/commits per-file with
+  rollback and stale sidecar removal; watchlist SMTP requires STARTTLS except
+  implicit TLS on port 465 and aborts safely on failure.
 
 ## [0.1.0] - 2026-12-20
 

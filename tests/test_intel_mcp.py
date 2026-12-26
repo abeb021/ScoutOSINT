@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from scout import __version__
 from scout.intel_mcp import server as intel_server
 from scout.mcp_config import mcp_templates, validate_config_for_api
 from scout.mcp_config import test_server_config as check_server_config
@@ -66,7 +67,7 @@ def test_intel_mcp_initialize_list_and_annotations(
     assert initialize is not None
     assert initialize["result"]["serverInfo"] == {
         "name": "scout-intel-mcp",
-        "version": "0.2.0",
+        "version": __version__,
     }
     assert initialize["result"]["capabilities"] == {"tools": {}}
     assert (
