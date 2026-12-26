@@ -348,6 +348,49 @@ def test_restore_validation_failure_does_not_create_missing_target(tmp_path: Pat
     assert not prelock_path.exists()
 
 
+def test_restore_handoff_failure_does_not_commit_missing_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    archive = tmp_path / "valid.zip"
+    _zip_files(archive, {"data/mcp_servers.json": b"[]"})
+    target = tmp_path / "nested" / "missing-target"
+    anchor = data_lock_module._precreation_anchor(target)
+    prelock_path = anchor / data_lock_module._prelock_name(target, anchor)
+
+    def failing_handoff(_self: Any) -> Any:
+        raise RuntimeError("simulated handoff failure")
+
+    monkeypatch.setattr(data_lock_module.DataDirLock, "handoff", failing_handoff)
+    with pytest.raises(RuntimeError, match=r"simulated handoff failure"):
+        restore_backup(archive, target)
+    assert not target.exists()
+    assert not prelock_path.exists()
+
+
+def test_restore_commit_failure_removes_created_missing_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    archive = tmp_path / "valid.zip"
+    _zip_files(archive, {"data/mcp_servers.json": b"[]"})
+    target = tmp_path / "nested" / "missing-target"
+    anchor = data_lock_module._precreation_anchor(target)
+    prelock_path = anchor / data_lock_module._prelock_name(target, anchor)
+
+    def failing_replace(_source: Any, _destination: Any) -> None:
+        raise OSError("simulated commit failure")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(OSError, match=r"simulated commit failure"):
+        restore_backup(archive, target)
+    assert not target.exists()
+    assert not (target / ".scout-lock").exists()
+    assert not prelock_path.exists()
+
+
 def test_restore_accepts_valid_settings_benchmark_and_config_formats(tmp_path: Path) -> None:
     import json
 

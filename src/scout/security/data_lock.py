@@ -9,17 +9,19 @@ so it follows the actual directory inode across ``TMPDIR`` changes, private
 
 When the target data directory does not exist yet, the lock is held on a
 pre-creation lock file in a stable existing ancestor directory: the highest
-existing same-filesystem ancestor owned and writable by the current user (or,
-if none exists, the highest writable same-filesystem ancestor).  Newly created
-intermediate parent directories therefore cannot move the lock or split
-ownership between processes targeting the same path.  Once the data directory
-is created the caller performs a gap-free :meth:`handoff`: acquire the
-in-directory lock while still holding the ancestor lock, then release the
-ancestor lock.  Every acquirer also probes all ancestor pre-creation locks
-before and after acquiring, so a directory created externally (without a
-caller handoff) or a split ancestor cannot be claimed by a second process
-while the original owner still holds its ancestor lock.  Validation/preflight
-never creates the target.
+existing same-filesystem ancestor writable and searchable by the current user.
+Ownership is intentionally not part of anchor selection because preferring a
+newly created user-owned descendant below a higher root-owned writable
+ancestor (for example ``/tmp``) would move the pre-creation lock as parents
+appear.  Newly created intermediate parent directories therefore cannot move
+the lock or split ownership between processes targeting the same path.  Once
+the data directory is created the caller performs a gap-free :meth:`handoff`:
+acquire the in-directory lock while still holding the ancestor lock, then
+release the ancestor lock.  Every acquirer also probes all ancestor
+pre-creation locks before and after acquiring, so a directory created
+externally (without a caller handoff) or a split ancestor cannot be claimed by
+a second process while the original owner still holds its ancestor lock.
+Validation/preflight never creates the target.
 
 In-process ownership is tracked separately from the OS lock so a second service
 in the same process fails just like a second process would.  Maintenance helpers
@@ -107,12 +109,14 @@ def _precreation_anchor(path: Path) -> Path:
     """Return a stable existing ancestor for the pre-creation lock.
 
     Walk upward from the nearest existing ancestor within the same filesystem
-    and choose the highest directory owned and writable by the current user
-    (falling back to the highest writable directory, then the nearest existing
-    ancestor).  Creating intermediate directories below the returned anchor
-    does not change this choice, so all processes targeting the same path
-    resolve to the same pre-creation lock file regardless of when parents are
-    created.
+    and choose the highest directory writable and searchable by the current
+    user (falling back to the nearest existing ancestor when none is
+    writable).  Ownership is deliberately ignored: descendants created below a
+    higher root-owned writable ancestor such as ``/tmp`` must not move the
+    anchor.  Creating intermediate directories below the returned anchor
+    therefore does not change this choice, so all processes targeting the same
+    path resolve to the same pre-creation lock file regardless of when parents
+    are created.
     """
 
     nearest = _nearest_existing_ancestor(path)
@@ -122,9 +126,7 @@ def _precreation_anchor(path: Path) -> Path:
         return nearest
     if not stat.S_ISDIR(nearest_info.st_mode):
         return nearest
-    uid = os.getuid()
     highest_writable: Path | None = None
-    highest_owned_writable: Path | None = None
     current = nearest
     while True:
         try:
@@ -135,14 +137,10 @@ def _precreation_anchor(path: Path) -> Path:
             break
         if os.access(current, os.W_OK | os.X_OK):
             highest_writable = current
-            if info.st_uid == uid:
-                highest_owned_writable = current
         parent = current.parent
         if parent == current:
             break
         current = parent
-    if highest_owned_writable is not None:
-        return highest_owned_writable
     if highest_writable is not None:
         return highest_writable
     return nearest
@@ -491,6 +489,36 @@ class DataDirLock:
             self._prelock_path = None
             _cleanup_prelock(old_fd, old_prelock)
         return self
+
+    def _discard_created_target(self) -> None:
+        """Roll back lock files for a newly created target that is being removed.
+
+        When the lock is anchored in the new target directory, unlink its lock
+        file while still holding the flock and release the lock so the caller
+        can remove the empty directory.  When handoff failed before anchoring,
+        remove any in-directory lock file created by the failed attempt while
+        the pre-creation lock is still held; the caller's normal release will
+        clean up the pre-creation lock.
+        """
+
+        with self._lock:
+            if self._depth != 1 or self._fd is None:
+                return
+            if not self._in_dir:
+                try:
+                    (self.data_dir / _LOCK_NAME).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return
+            fd = self._fd
+            self._fd = None
+            self._in_dir = False
+            self._prelock_path = None
+            self._depth = 0
+            with _REGISTRY_LOCK:
+                if _ACTIVE_LOCKS.get(self.data_dir) is self:
+                    _ACTIVE_LOCKS.pop(self.data_dir, None)
+            _cleanup_prelock(fd, self.data_dir / _LOCK_NAME)
 
     def release(self) -> None:
         with self._lock:

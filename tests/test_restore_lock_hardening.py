@@ -428,6 +428,56 @@ def test_precreation_lock_stays_stable_after_intermediate_parents_created(
     assert not prelock_path.exists()
 
 
+def test_precreation_anchor_stays_stable_under_root_owned_writable_ancestor(
+    tmp_path: Path,
+) -> None:
+    import scout.security.data_lock as data_lock_module
+
+    # /tmp is commonly root-owned but writable (sticky bit): creating a
+    # user-owned intermediate directory under it must not move the anchor.
+    base = Path("/tmp")
+    if not base.is_dir() or not os.access(base, os.W_OK | os.X_OK):
+        pytest.skip("requires a writable /tmp directory")
+    newbase = base / f".scout-prelock-anchor-test-{os.getpid()}-{time.time_ns()}"
+    target = newbase / "nested" / "data"
+    anchor_before = data_lock_module._precreation_anchor(target)
+    prelock_path = anchor_before / data_lock_module._prelock_name(target, anchor_before)
+    created_dirs: list[Path] = []
+    first = DataDirLock(target)
+    try:
+        first.acquire()
+        assert first._prelock_path == prelock_path
+        assert prelock_path.is_file()
+        assert anchor_before != newbase
+
+        newbase.mkdir()
+        created_dirs.append(newbase)
+        assert data_lock_module._precreation_anchor(target) == anchor_before
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        second = DataDirLock(target)
+        with pytest.raises(DataDirectoryLockedError):
+            second.acquire()
+        assert not second.held
+        assert prelock_path.is_file()
+
+        nested = newbase / "nested"
+        nested.mkdir()
+        created_dirs.append(nested)
+        assert data_lock_module._precreation_anchor(target) == anchor_before
+        data_lock_module._ACTIVE_LOCKS.pop(target, None)
+        with pytest.raises(DataDirectoryLockedError):
+            DataDirLock(target).acquire()
+        assert prelock_path.is_file()
+    finally:
+        first.release()
+        for directory in reversed(created_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+    assert not prelock_path.exists()
+
+
 def test_precreation_lock_concurrent_intermediate_parent_race(tmp_path: Path) -> None:
     import scout.security.data_lock as data_lock_module
 
