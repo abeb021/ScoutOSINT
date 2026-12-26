@@ -592,6 +592,57 @@ def test_case_bundle_import_rejects_traversal_forged_chain_and_bad_blobs(
         target_blob.import_case(bad_blob)
 
 
+def test_api_redacted_export_redacts_metadata_not_only_blobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCOUT_REDACTION_PRESETS", "secret,pii_email")
+    monkeypatch.delenv("SCOUT_REDACTION_PATTERNS", raising=False)
+    with make_api(tmp_path) as (client, service):
+        case_id = _create_case(client)
+        store = service.manager.get_store(case_id)
+        raw = b"raw evidence body analyst@example.test Bearer abcdefgh1234567890"
+        digest, size, ref = store.blobs.put(raw)
+        record = EvidenceRecord(
+            id="evi_redacted_api",
+            case_id=case_id,
+            source_url="https://example.test/report?email=analyst@example.test",
+            retrieved_at=datetime.now(UTC),
+            content_type="text/plain",
+            sha256=digest,
+            size_bytes=size,
+            blob_ref=ref,
+            tool_call_id="call_redacted_api",
+            tool_inputs={"query": "analyst@example.test"},
+            parser_version="test@0.1.0",
+        )
+        store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": record.model_dump(mode="json")},
+        )
+        response = client.get(
+            f"/api/cases/{case_id}/export",
+            params={"redact": "true"},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200
+        assert "-redacted-scout-bundle.zip" in response.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            names = set(archive.namelist())
+            assert "REDACTION_NOTICE.txt" in names
+            assert not any(name.startswith("blobs/") for name in names)
+            for name in names:
+                text = archive.read(name).decode("utf-8", errors="replace")
+                assert "analyst@example.test" not in text
+                assert "abcdefgh1234567890" not in text
+            metadata = json.loads(archive.read("evidence.json"))
+            exported = next(item for item in metadata if item["id"] == record.id)
+            assert "[REDACTED:email]" in exported["source_url"]
+            assert exported["tool_inputs"]["query"] == "[REDACTED:email]"
+            notice = archive.read("REDACTION_NOTICE.txt").decode("utf-8")
+            assert "email" in notice and "bearer_token" in notice
+
+
 def test_backup_restore_skips_symlink_escape_and_has_entry_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

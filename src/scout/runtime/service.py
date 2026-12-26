@@ -3045,7 +3045,9 @@ class ScoutService:
     # ---------------------------------------------------------- export/import
 
     def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
-        return self.manager.export_case(case_id, redact_evidence=redact_evidence)
+        return self.manager.export_case(
+            case_id, redact_evidence=redact_evidence, redactor=self.redactor
+        )
 
     def import_case(self, bundle: bytes) -> CaseRecord:
         return self.manager.import_case(bundle)
@@ -3135,6 +3137,10 @@ class ScoutService:
                 "candidates": [],
                 "protected_cases": [],
                 "protected_evidence": 0,
+                "checkpoint_runs_scrubbed": 0,
+                "checkpoint_observations_scrubbed": 0,
+                "media_cache_entries_cleared": 0,
+                "media_cache_bytes_cleared": 0,
             }
         result = self.prune_expired(now=now, dry_run=dry_run, operator="auto")
         result["enabled"] = True
@@ -3165,6 +3171,65 @@ class ScoutService:
                 operator=operator,
             )
 
+    @staticmethod
+    def _scrub_pruned_evidence_from_checkpoints(
+        store: Any, pruned_ids: set[str]
+    ) -> tuple[int, int]:
+        """Remove pruned evidence excerpts from run checkpoints (not event history)."""
+
+        if not pruned_ids:
+            return 0, 0
+        runs_scrubbed = 0
+        observations_scrubbed = 0
+        for run in store.list_runs():
+            checkpoint = run.checkpoint
+            if not isinstance(checkpoint, dict) or not checkpoint:
+                continue
+            sanitized = dict(checkpoint)
+            changed = False
+            observations = sanitized.get("observations")
+            if isinstance(observations, list):
+                updated_observations: list[Any] = []
+                observations_changed = False
+                for item in observations:
+                    if isinstance(item, dict):
+                        evidence_id = item.get("evidence_id")
+                        if evidence_id is not None and str(evidence_id) in pruned_ids:
+                            replacement = dict(item)
+                            replacement["result_text"] = (
+                                f"[retention_expired] Evidence {evidence_id} was pruned; "
+                                "stored observation excerpt removed."
+                            )
+                            if "error" in replacement:
+                                replacement["error"] = "[retention_expired]"
+                            replacement["retention_pruned"] = True
+                            updated_observations.append(replacement)
+                            observations_scrubbed += 1
+                            observations_changed = True
+                            changed = True
+                            continue
+                    updated_observations.append(item)
+                if observations_changed:
+                    sanitized["observations"] = updated_observations
+            completed = sanitized.get("completed_tool_calls")
+            if isinstance(completed, dict):
+                filtered: dict[str, Any] = {}
+                removed = False
+                for raw_key, value in completed.items():
+                    evidence_id = value.get("evidence_id") if isinstance(value, dict) else None
+                    if evidence_id is not None and str(evidence_id) in pruned_ids:
+                        removed = True
+                        changed = True
+                        continue
+                    filtered[str(raw_key)] = value
+                if removed:
+                    sanitized["completed_tool_calls"] = filtered
+            if changed:
+                run.checkpoint = cast(dict[str, JsonValue], sanitized)
+                store.save_run(run)
+                runs_scrubbed += 1
+        return runs_scrubbed, observations_scrubbed
+
     def _prune_expired(
         self,
         *,
@@ -3188,6 +3253,10 @@ class ScoutService:
         bytes_freed = 0
         protected_cases: list[str] = []
         protected_evidence = 0
+        checkpoint_runs_scrubbed = 0
+        checkpoint_observations_scrubbed = 0
+        media_cache_entries_cleared = 0
+        media_cache_bytes_cleared = 0
         for cid, store in stores:
             case = store.get_case()
             active_run_ids = [
@@ -3219,6 +3288,7 @@ class ScoutService:
                     expires_at = record.retrieved_at + timedelta(days=ttl_days)
                 if expires_at is not None and expires_at <= cutoff:
                     expired.append((record, expires_at))
+            pruned_ids: set[str] = set()
             for record, expires_at in expired:
                 item = {
                     "case_id": cid,
@@ -3245,11 +3315,22 @@ class ScoutService:
                 )
                 store.delete_evidence(record.id)
                 pruned += 1
+                pruned_ids.add(record.id)
                 blob_refs_in_use[record.blob_ref] -= 1
                 if blob_refs_in_use[record.blob_ref] <= 0:
                     if store.blobs.delete(record.blob_ref):
                         blobs_deleted += 1
                         bytes_freed += record.size_bytes
+            if not dry_run and pruned_ids:
+                runs_scrubbed, observations_scrubbed = self._scrub_pruned_evidence_from_checkpoints(
+                    store, pruned_ids
+                )
+                checkpoint_runs_scrubbed += runs_scrubbed
+                checkpoint_observations_scrubbed += observations_scrubbed
+        if not dry_run and pruned > 0:
+            cache_result = self.media_proxy.purge_expired(cutoff)
+            media_cache_entries_cleared = int(cache_result.get("entries_removed", 0))
+            media_cache_bytes_cleared = int(cache_result.get("bytes_removed", 0))
         if not dry_run:
             self.diagnostics.log(
                 "info",
@@ -3257,6 +3338,9 @@ class ScoutService:
                 pruned=pruned,
                 blobs_deleted=blobs_deleted,
                 bytes_freed=bytes_freed,
+                checkpoint_runs_scrubbed=checkpoint_runs_scrubbed,
+                checkpoint_observations_scrubbed=checkpoint_observations_scrubbed,
+                media_cache_entries_cleared=media_cache_entries_cleared,
                 operator=operator or "analyst",
             )
         return {
@@ -3269,6 +3353,10 @@ class ScoutService:
             "candidates": candidates,
             "protected_cases": protected_cases,
             "protected_evidence": protected_evidence,
+            "checkpoint_runs_scrubbed": checkpoint_runs_scrubbed,
+            "checkpoint_observations_scrubbed": checkpoint_observations_scrubbed,
+            "media_cache_entries_cleared": media_cache_entries_cleared,
+            "media_cache_bytes_cleared": media_cache_bytes_cleared,
         }
 
     # --------------------------------------------------------------- benchmarks
