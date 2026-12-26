@@ -148,7 +148,11 @@ class LocalDiagnostics:
             with os.fdopen(fd, "ab") as handle:
                 handle.write(line_bytes)
             return
-        keep = max(0, self.max_bytes - len(line_bytes))
+        # Compact down to roughly half the limit instead of trimming just
+        # enough for one line. That leaves headroom for many cheap appends and
+        # makes repeated post-cap logging amortized O(N) I/O rather than
+        # rewriting a near-full file on every record.
+        keep = max(0, self.max_bytes // 2 - len(line_bytes))
         tail = b""
         if keep > 0 and self.path.exists():
             with self.path.open("rb") as handle:

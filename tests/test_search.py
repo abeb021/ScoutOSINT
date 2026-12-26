@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from scout import cli
 from scout import search as search_mod
 from scout.api.app import create_app
+from scout.domain.attachment import AttachmentRecord
 from scout.domain.base import Actor, new_id, utc_now
 from scout.domain.events import EventType
 from scout.domain.evidence import EvidenceRecord
@@ -685,9 +686,11 @@ def test_search_caches_are_bounded_and_ttl_expires(
             case_ids.append(str(case["id"]))
 
         cache = search_mod._cache_for(service.manager)
+        cache.max_revisions = 2
         for index, case_id in enumerate(case_ids):
             service.search(query=f"bounded-query-{index}", case_id=case_id)
         assert len(cache.corpora) <= 2
+        assert len(cache.revisions) <= 2
         assert cache.corpus_chars <= search_mod.MAX_CACHED_CORPUS_CHARS
 
         for index in range(8):
@@ -762,3 +765,97 @@ def test_search_concurrent_requests_are_safe(tmp_path: Path) -> None:
 
         raw_result = service.search(query="needle-in-raw", case_id=case_id, limit=100)
         assert any(item["id"] == evidence_id for item in raw_result["results"])
+
+
+def test_search_cache_hit_revision_avoids_evidence_length_scans(
+    tmp_path: Path,
+) -> None:
+    with make_client(tmp_path) as client:
+        case_id, _ = _seed_searchable_case(client)
+        service: ScoutService = client.app.state.service  # type: ignore[attr-defined]
+        store = service.manager.get_store(case_id)
+
+        first = service.search(query="needle-in-raw", case_id=case_id)
+        statements: list[str] = []
+        conn = store._connection()
+        conn.set_trace_callback(statements.append)
+        try:
+            assert service.search(query="needle-in-raw", case_id=case_id) == first
+            service.search(query="Nebula", case_id=case_id)
+        finally:
+            conn.set_trace_callback(None)
+
+        upper = [statement.upper() for statement in statements]
+        assert not any("FROM EVIDENCE" in statement for statement in upper)
+        assert not any("FROM ATTACHMENTS" in statement for statement in upper)
+        assert not any("LENGTH(DATA_JSON)" in statement for statement in upper)
+        assert not any("SUM(ROWID)" in statement for statement in upper)
+
+        cache = search_mod._cache_for(service.manager)
+        case = store.get_case()
+        before_revision = search_mod._case_revision(store, case, cache)
+        digest, size_bytes, blob_ref = store.blobs.put(b"attachment data")
+        store.save_attachment(
+            AttachmentRecord(
+                id="att_cache_revision",
+                case_id=case_id,
+                filename="note.txt",
+                content_type="text/plain",
+                size_bytes=size_bytes,
+                sha256=digest,
+                blob_ref=blob_ref,
+                created_by=Actor.ANALYST,
+            )
+        )
+        after_attachment = search_mod._case_revision(store, case, cache)
+        assert after_attachment != before_revision
+
+
+def test_search_invalidates_on_direct_evidence_updates_and_deletes(
+    tmp_path: Path,
+) -> None:
+    with make_client(tmp_path) as client:
+        case_id, evidence_id = _seed_searchable_case(client)
+        service: ScoutService = client.app.state.service  # type: ignore[attr-defined]
+        store = service.manager.get_store(case_id)
+
+        assert service.search(query="fixture://evidence-source", case_id=case_id)["total"] >= 1
+        record = next(item for item in store.list_evidence() if item.id == evidence_id)
+
+        # Direct write from another connection (no event append).
+        updated = record.model_copy(update={"source_url": "fixture://cross-conn-marker"})
+        other = store._connect()
+        try:
+            other.execute(
+                "UPDATE evidence SET data_json = ? WHERE id = ?",
+                (updated.model_dump_json(), evidence_id),
+            )
+            other.commit()
+        finally:
+            other.close()
+        found_cross = service.search(query="cross-conn-marker", case_id=case_id)
+        assert any(
+            item["kind"] == "evidence" and item["id"] == evidence_id
+            for item in found_cross["results"]
+        )
+
+        # Same-connection direct update and delete (WAL/file signature fallback).
+        updated_same = record.model_copy(update={"source_url": "fixture://same-conn-marker"})
+        conn = store._connection()
+        conn.execute(
+            "UPDATE evidence SET data_json = ? WHERE id = ?",
+            (updated_same.model_dump_json(), evidence_id),
+        )
+        conn.commit()
+        found_same = service.search(query="same-conn-marker", case_id=case_id)
+        assert any(
+            item["kind"] == "evidence" and item["id"] == evidence_id
+            for item in found_same["results"]
+        )
+
+        store.delete_evidence(evidence_id)
+        after_delete = service.search(query="same-conn-marker", case_id=case_id)
+        assert not any(
+            item["kind"] == "evidence" and item["id"] == evidence_id
+            for item in after_delete["results"]
+        )
