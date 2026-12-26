@@ -217,8 +217,8 @@ function mcpFormDefaults() {
     command: "python3",
     args: ["-m", "your_mcp_server"],
     env: {},
-    sandbox: "direct",
-    allow_network: true,
+    sandbox: "bubblewrap",
+    allow_network: false,
     timeout_seconds: 20,
     sandbox_image: "python:3.12-slim",
     memory_limit_mb: null,
@@ -245,9 +245,9 @@ function fillMCPForm(config) {
       .map(([key, value]) => `${key}=${value}`)
       .join("\n")
   );
-  setValue("mcp-sandbox", values.sandbox || "direct");
+  setValue("mcp-sandbox", values.sandbox || "bubblewrap");
   const allowNetwork = document.getElementById("mcp-allow-network");
-  if (allowNetwork) allowNetwork.checked = values.allow_network !== false;
+  if (allowNetwork) allowNetwork.checked = values.allow_network === true;
   setValue("mcp-timeout", values.timeout_seconds ?? 20);
   setValue("mcp-image", values.sandbox_image || "python:3.12-slim");
   setValue("mcp-memory", values.memory_limit_mb ?? "");
@@ -295,7 +295,7 @@ function mcpFormConfig() {
     env,
     tool_overrides: toolOverrides,
     timeout_seconds: Number(value("mcp-timeout")) || 20,
-    sandbox: value("mcp-sandbox") || "direct",
+    sandbox: value("mcp-sandbox") || "bubblewrap",
     allow_network: Boolean(document.getElementById("mcp-allow-network")?.checked),
     sandbox_image: value("mcp-image") || "python:3.12-slim",
     memory_limit_mb: optionalNumber("mcp-memory"),
@@ -330,8 +330,8 @@ function renderMCPModal() {
       <div class="mcp-card">
         <div class="row wrap gap-sm">
           <span class="item-card-title">${esc(server.id)}</span>
-          <span class="muted small">${esc(server.sandbox || "direct")}</span>
-          <span class="muted small">${server.allow_network === false ? "network: none" : "network: allowed"}</span>
+          <span class="muted small">${esc(server.sandbox || "bubblewrap")}</span>
+          <span class="muted small">${server.allow_network === true ? "network: allowed" : "network: none"}</span>
         </div>
         <div class="mcp-meta">
           ${esc(server.command)} ${esc((server.args || []).join(" "))}<br>
@@ -378,7 +378,7 @@ function renderMCPModal() {
           <div class="field-row">
             <div class="field"><label for="mcp-id">Server ID</label><input id="mcp-id" value="${esc(initial.id)}"></div>
             <div class="field"><label for="mcp-sandbox">Sandbox</label>
-              <select id="mcp-sandbox">
+              <select id="mcp-sandbox" title="Default bubblewrap sandbox with network disabled.">
                 ${["direct", "bubblewrap", "docker"].map((mode) => `<option value="${mode}" ${initial.sandbox === mode ? "selected" : ""}>${mode}</option>`).join("")}
               </select>
             </div>
@@ -400,7 +400,7 @@ function renderMCPModal() {
             <div class="field"><label for="mcp-max-failures">Circuit max failures</label><input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}"></div>
             <div class="field"><label for="mcp-cooldown">Cooldown (s)</label><input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}"></div>
           </div>
-          <label class="checkbox-line"><input type="checkbox" id="mcp-allow-network" ${initial.allow_network === false ? "" : "checked"}> Allow network from sandbox</label>
+          <label class="checkbox-line" title="Network access is disabled by default."><input type="checkbox" id="mcp-allow-network" ${initial.allow_network === true ? "checked" : ""}> Allow network from sandbox</label>
           <div id="mcp-form-error" class="form-error hidden" role="alert"></div>
           <div class="mcp-form-actions">
             <button class="btn btn-ghost btn-sm" id="mcp-test-form-btn" type="button">Test config</button>
