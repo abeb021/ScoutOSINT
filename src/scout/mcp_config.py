@@ -698,9 +698,7 @@ def validate_config_for_api(config: MCPServerConfig) -> None:
         raise ValueError("command must not contain a literal secret; use an environment reference")
     for index, arg in enumerate(config.args):
         if _looks_like_literal_secret(arg):
-            raise ValueError(
-                "args must not contain a literal secret; use an environment reference"
-            )
+            raise ValueError("args must not contain a literal secret; use an environment reference")
         flag, sep, inline_value = arg.partition("=")
         if flag.lower() in _SECRET_FLAGS:
             if sep:

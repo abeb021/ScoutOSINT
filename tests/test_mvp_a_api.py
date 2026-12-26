@@ -153,9 +153,7 @@ def test_config_api_survives_bad_saved_mcp_config_and_reload_keeps_old_gateway(
         initial = good_client.get("/api/config", headers=HEADERS)
         assert initial.status_code == 200
         assert initial.json()["tools"]
-        (good_service.mcp_config_store.path).write_text(
-            json.dumps(bad_config), encoding="utf-8"
-        )
+        (good_service.mcp_config_store.path).write_text(json.dumps(bad_config), encoding="utf-8")
         with pytest.raises(ValueError, match="MCP reload failed"):
             good_service.reload_gateway()
         after = good_client.get("/api/config", headers=HEADERS)
