@@ -19,10 +19,15 @@ runs under the service's data lock and uses the same opt-in notifier
 configuration.
 
 Scout holds an exclusive advisory `flock` for a data directory while a service
-or maintenance command is active, keyed by the SHA-256 of the resolved data-dir
-path in a private per-user directory (`<tmp>/scout-locks-<uid>/<digest>.lock`,
-stable before the data directory exists; mode `0600`). Keep only one live
-service per data directory: a second `serve`/`init`/`prune` or standalone
+or maintenance command is active, anchored to the shared data directory at
+`<data_dir>/.scout-lock` (mode `0600`, opened relative to a no-follow directory
+descriptor with `O_CLOEXEC`/`O_NOFOLLOW`). Because the lock lives on the data
+directory filesystem rather than `/tmp`, it remains shared across `TMPDIR`
+changes, systemd `PrivateTmp`, bind mounts (for example host `./scout-data` vs
+container `/data`), and path aliases. Before the data directory exists, a
+pre-creation lock is held in the nearest existing ancestor and handed off
+gap-free to the in-directory lock once created. Keep only one live service per
+data directory: a second `serve`/`init`/`prune` or standalone
 `backup`/`restore`/`encrypt`/`decrypt`/`verify` refuses cleanly rather than
 racing writes or recovery. Stop the service before running standalone maintenance
 commands when using systemd, Task Scheduler, or cron. Live backups snapshot case
@@ -98,7 +103,8 @@ as shown in `deploy/windows/README.md`.
   binding beyond loopback must pass `--allow-remote-ui` or set
   `SCOUT_ALLOW_REMOTE_UI=1`.
 - `docker-compose.yml` binds only `127.0.0.1:8765`, runs with a read-only root
-  filesystem, a `noexec,nosuid,nodev` `/tmp` tmpfs, `cap_drop: ["ALL"]`,
+  filesystem, a 512 MB `noexec,nosuid,nodev` `/tmp` tmpfs (sized for bounded
+  64 MB spooled request/backup/restore/export temp files), `cap_drop: ["ALL"]`,
   `no-new-privileges:true`, PID/memory/CPU limits, and bounded `json-file` log
   rotation (`10m` x 3). Keep model/provider secrets in environment variables or
   an untracked env file, never in the compose file.

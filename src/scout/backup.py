@@ -28,7 +28,7 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from .domain.base import NonEmptyStr, ScoutModel, UtcDatetime, utc_now
 from .mcp_config import validate_config_for_api, validate_unique_server_ids
-from .security.data_lock import data_dir_lock
+from .security.data_lock import DataDirLock, data_dir_lock
 from .security.files import secure_write_binary
 from .store.case_store import StoreManager
 from .store.encryption import is_case_encrypted, open_database, resolve_passphrase
@@ -808,12 +808,16 @@ def restore_backup(
     other maintenance process can write concurrently.
     """
 
-    with data_dir_lock(data_dir):
-        return _restore_backup_locked(archive_path, data_dir, overwrite=overwrite)
+    with data_dir_lock(data_dir) as lock:
+        return _restore_backup_locked(archive_path, data_dir, overwrite=overwrite, lock=lock)
 
 
 def _restore_backup_locked(
-    archive_path: Path, data_dir: Path, *, overwrite: bool = False
+    archive_path: Path,
+    data_dir: Path,
+    *,
+    overwrite: bool = False,
+    lock: DataDirLock | None = None,
 ) -> dict[str, Any]:
     root = Path(data_dir).expanduser().resolve()
     archive_file = Path(archive_path).expanduser().resolve()
@@ -838,7 +842,7 @@ def _restore_backup_locked(
         except OSError:
             pass
         try:
-            return _commit_staged(root, staging_dir, staged, overwrite=overwrite)
+            result = _commit_staged(root, staging_dir, staged, overwrite=overwrite)
         except BaseException:
             if not root_existed:
                 try:
@@ -846,6 +850,11 @@ def _restore_backup_locked(
                 except OSError:
                     pass
             raise
+        if lock is not None:
+            # Atomically anchor the lock inside the newly created data directory
+            # before the ancestor pre-creation lock is released.
+            lock.handoff()
+        return result
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
 

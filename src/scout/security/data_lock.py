@@ -1,14 +1,20 @@
-"""Process-scoped exclusive lock for a Scout data directory.
+"""Process-scoped exclusive lock anchored to a Scout data directory.
 
 Only one Scout service/process may own a data directory for mutation, recovery,
 or maintenance (encrypt/decrypt/restore/backup).  The lock is an advisory
-``flock`` on a deterministic per-user lock file keyed by the SHA-256 of the
-resolved data-directory path.  The lock path never depends on whether the data
-directory (or any of its parents) already exists, so a restore targeting a
-not-yet-created directory and a first-time service startup contend for exactly
-the same lock.  The lock file lives under ``<tmp>/scout-locks-<uid>/`` (mode
-0700) and is opened with ``O_CLOEXEC | O_NOFOLLOW`` so a crashed process releases
-the flock automatically and symlink swaps cannot redirect the lock.
+exclusive ``flock`` on ``<data_dir>/.scout-lock`` (mode ``0600``), opened
+relative to a no-follow directory descriptor with ``O_CLOEXEC``/``O_NOFOLLOW``
+so it follows the actual directory inode across ``TMPDIR`` changes, private
+``/tmp`` mount namespaces, bind mounts, and path aliases.
+
+When the target data directory does not exist yet, the lock is held on a
+pre-creation lock file in the nearest existing ancestor directory.  Once the
+data directory is created the caller performs a gap-free :meth:`handoff`:
+acquire the in-directory lock while still holding the ancestor lock, then
+release the ancestor lock.  Existing-directory acquirers also probe ancestor
+pre-creation locks, so a directory created externally (without a caller
+handoff) cannot be claimed by a second process while the original owner still
+holds its ancestor lock.  Validation/preflight never creates the target.
 
 In-process ownership is tracked separately from the OS lock so a second service
 in the same process fails just like a second process would.  Maintenance helpers
@@ -19,16 +25,20 @@ conflicting lock.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import os
 import stat
-import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+
+_LOCK_NAME = ".scout-lock"
+_PRELOCK_PREFIX = ".scout-lock-pre-"
+_MAX_LOCK_OPEN_ATTEMPTS = 8
 
 _REGISTRY_LOCK = threading.RLock()
 _ACTIVE_LOCKS: dict[Path, DataDirLock] = {}
@@ -48,32 +58,112 @@ class DataDirectoryLockedError(RuntimeError):
         )
 
 
-def _lock_directory() -> Path:
-    """Return the stable per-user directory holding data-dir lock files."""
+def _path_state(path: Path) -> str:
+    """Classify ``path`` without following a final symlink."""
 
-    return Path(tempfile.gettempdir()) / f"scout-locks-{os.getuid()}"
-
-
-def _ensure_lock_directory() -> Path:
-    directory = _lock_directory()
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise RuntimeError(f"cannot create Scout lock directory {directory}: {exc}") from exc
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "other"
+    if stat.S_ISLNK(info.st_mode):
+        return "other"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    return "other"
+
+
+def _ancestor_dirs(path: Path) -> list[Path]:
+    """Return ancestors from the immediate parent up to the filesystem root."""
+
+    ancestors: list[Path] = []
+    current = path.parent
+    while True:
+        ancestors.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return ancestors
+
+
+def _nearest_existing_ancestor(path: Path) -> Path:
+    current = path.parent
+    while not current.exists():
+        parent = current.parent
+        if parent == current:
+            raise FileNotFoundError(errno.ENOENT, "no existing ancestor directory", str(path))
+        current = parent
+    return current
+
+
+def _prelock_name(target: Path, ancestor: Path) -> str:
+    rel = target.relative_to(ancestor).as_posix()
+    digest = hashlib.sha256(rel.encode("utf-8")).hexdigest()
+    return f"{_PRELOCK_PREFIX}{digest}"
+
+
+def _open_dir_nofollow(path: Path) -> int:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    return os.open(path, flags)
+
+
+def _verify_lock_file(fd: int) -> os.stat_result:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError(errno.EACCES, "unsafe Scout data lock file")
+    os.fchmod(fd, 0o600)
+    return info
+
+
+def _flock_exclusive(fd: int) -> None:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_and_close(fd: int) -> None:
     try:
-        info = directory.lstat()
-    except OSError as exc:
-        raise RuntimeError(f"cannot inspect Scout lock directory {directory}: {exc}") from exc
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise RuntimeError(f"unsafe Scout lock directory: {directory}")
-    if info.st_uid != os.getuid():
-        raise RuntimeError(f"Scout lock directory is not owned by the current user: {directory}")
-    if info.st_mode & 0o077:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _cleanup_prelock(fd: int, path: Path | None) -> None:
+    """Unlink a pre-creation lock while still holding its flock, then close."""
+
+    if path is not None:
         try:
-            directory.chmod(0o700)
+            fd_info = os.fstat(fd)
+            path_info = path.lstat()
+            if (
+                stat.S_ISREG(path_info.st_mode)
+                and path_info.st_dev == fd_info.st_dev
+                and path_info.st_ino == fd_info.st_ino
+            ):
+                os.unlink(path)
         except OSError:
             pass
-    return directory
+    _unlock_and_close(fd)
+
+
+def _paths_same_target(first: Path, second: Path) -> bool:
+    if first == second:
+        return True
+    try:
+        first_info = first.stat()
+        second_info = second.stat()
+    except OSError:
+        return False
+    return (first_info.st_dev, first_info.st_ino) == (second_info.st_dev, second_info.st_ino)
 
 
 class DataDirLock:
@@ -84,22 +174,209 @@ class DataDirLock:
         self._lock = threading.RLock()
         self._fd: int | None = None
         self._depth = 0
+        self._in_dir = False
+        self._prelock_path: Path | None = None
 
     @property
     def lock_path(self) -> Path:
-        """Return the deterministic lock-file path for this data directory.
+        """Return the deterministic in-directory lock-file path.
 
-        The path is derived solely from the resolved data-directory path and is
-        stable before and after the directory is created.
+        Before the target directory exists the lock is held on an ancestor
+        pre-creation lock and handed off to this path before release.
         """
 
-        digest = hashlib.sha256(str(self.data_dir).encode("utf-8")).hexdigest()
-        return _lock_directory() / f"{digest}.lock"
+        return self.data_dir / _LOCK_NAME
 
     @property
     def held(self) -> bool:
         with self._lock:
             return self._fd is not None
+
+    @property
+    def anchored_in_data_dir(self) -> bool:
+        """Whether the currently held OS lock is on the in-directory lock file."""
+
+        with self._lock:
+            return self._fd is not None and self._in_dir
+
+    def _open_in_dir_lock(self, target: Path) -> int:
+        dir_fd = _open_dir_nofollow(target)
+        try:
+            dir_info = os.fstat(dir_fd)
+            if not stat.S_ISDIR(dir_info.st_mode):
+                raise OSError(errno.ENOTDIR, "Scout data directory is not a directory", str(target))
+            flags = (
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            )
+            fd = os.open(_LOCK_NAME, flags, 0o600, dir_fd=dir_fd)
+            try:
+                info = _verify_lock_file(fd)
+                _flock_exclusive(fd)
+                try:
+                    path_info = os.lstat(target)
+                except OSError as exc:
+                    raise OSError(
+                        errno.ESTALE, "Scout data directory changed during locking"
+                    ) from exc
+                if (path_info.st_dev, path_info.st_ino) != (
+                    dir_info.st_dev,
+                    dir_info.st_ino,
+                ):
+                    raise OSError(errno.ESTALE, "Scout data directory changed during locking")
+                try:
+                    link_info = os.stat(
+                        _LOCK_NAME,
+                        dir_fd=dir_fd,
+                        follow_symlinks=False,
+                    )
+                except OSError as exc:
+                    raise OSError(
+                        errno.ESTALE, "Scout data lock file changed during locking"
+                    ) from exc
+                if not stat.S_ISREG(link_info.st_mode) or (link_info.st_dev, link_info.st_ino) != (
+                    info.st_dev,
+                    info.st_ino,
+                ):
+                    raise OSError(errno.ESTALE, "Scout data lock file changed during locking")
+                return fd
+            except BaseException:
+                _unlock_and_close(fd)
+                raise
+        finally:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+    def _check_foreign_prelocks(self, target: Path) -> None:
+        """Refuse if a pre-creation owner still holds an ancestor lock."""
+
+        for ancestor in _ancestor_dirs(target):
+            prelock_path = ancestor / _prelock_name(target, ancestor)
+            flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(prelock_path, flags)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.EACCES, errno.EPERM}:
+                    raise DataDirectoryLockedError(target) from exc
+                continue
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    raise DataDirectoryLockedError(target)
+                try:
+                    _flock_exclusive(fd)
+                except OSError as exc:
+                    raise DataDirectoryLockedError(target) from exc
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _lock_existing_dir(self, target: Path) -> int:
+        self._check_foreign_prelocks(target)
+        for _attempt in range(_MAX_LOCK_OPEN_ATTEMPTS):
+            try:
+                fd = self._open_in_dir_lock(target)
+            except OSError as exc:
+                raise DataDirectoryLockedError(target) from exc
+            try:
+                # Re-check after locking: a pre-creation owner may have taken an
+                # ancestor lock just before the target became visible.
+                self._check_foreign_prelocks(target)
+            except BaseException:
+                _unlock_and_close(fd)
+                raise
+            return fd
+        raise DataDirectoryLockedError(target)
+
+    def _acquire_prelock(self, target: Path) -> tuple[int, Path]:
+        try:
+            ancestor = _nearest_existing_ancestor(target)
+            ancestor_fd = _open_dir_nofollow(ancestor)
+        except OSError as exc:
+            raise DataDirectoryLockedError(target) from exc
+        try:
+            ancestor_info = os.fstat(ancestor_fd)
+            if not stat.S_ISDIR(ancestor_info.st_mode):
+                raise OSError(errno.ENOTDIR, "ancestor is not a directory", str(ancestor))
+            name = _prelock_name(target, ancestor)
+            prelock_path = ancestor / name
+            flags = (
+                os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            )
+            for _attempt in range(_MAX_LOCK_OPEN_ATTEMPTS):
+                try:
+                    fd = os.open(name, flags, 0o600, dir_fd=ancestor_fd)
+                except OSError as exc:
+                    raise DataDirectoryLockedError(target) from exc
+                try:
+                    info = _verify_lock_file(fd)
+                    _flock_exclusive(fd)
+                    try:
+                        path_info = os.stat(
+                            name,
+                            dir_fd=ancestor_fd,
+                            follow_symlinks=False,
+                        )
+                    except FileNotFoundError:
+                        _unlock_and_close(fd)
+                        continue
+                    except OSError as exc:
+                        raise OSError(
+                            errno.ESTALE, "Scout pre-creation lock changed during locking"
+                        ) from exc
+                    if not stat.S_ISREG(path_info.st_mode) or (
+                        path_info.st_dev,
+                        path_info.st_ino,
+                    ) != (info.st_dev, info.st_ino):
+                        _unlock_and_close(fd)
+                        continue
+                    return fd, prelock_path
+                except BaseException:
+                    _unlock_and_close(fd)
+                    raise
+            raise DataDirectoryLockedError(target)
+        except OSError as exc:
+            raise DataDirectoryLockedError(target) from exc
+        finally:
+            try:
+                os.close(ancestor_fd)
+            except OSError:
+                pass
+
+    def _acquire_os_lock(self) -> tuple[int, bool, Path | None]:
+        target = self.data_dir
+        for _attempt in range(_MAX_LOCK_OPEN_ATTEMPTS):
+            state = _path_state(target)
+            if state == "dir":
+                return self._lock_existing_dir(target), True, None
+            if state != "missing":
+                raise DataDirectoryLockedError(target)
+            prelock_fd, prelock_path = self._acquire_prelock(target)
+            state = _path_state(target)
+            if state == "missing":
+                return prelock_fd, False, prelock_path
+            if state == "dir":
+                try:
+                    in_dir_fd = self._open_in_dir_lock(target)
+                except OSError as exc:
+                    _cleanup_prelock(prelock_fd, prelock_path)
+                    raise DataDirectoryLockedError(target) from exc
+                # Acquire the in-directory lock before releasing the ancestor
+                # lock so no second process can observe a gap.
+                _cleanup_prelock(prelock_fd, prelock_path)
+                return in_dir_fd, True, None
+            _cleanup_prelock(prelock_fd, prelock_path)
+            raise DataDirectoryLockedError(target)
+        raise DataDirectoryLockedError(target)
 
     def acquire(self) -> DataDirLock:
         with self._lock:
@@ -110,40 +387,38 @@ class DataDirLock:
                 existing = _ACTIVE_LOCKS.get(self.data_dir)
                 if existing is not None and existing is not self:
                     raise DataDirectoryLockedError(self.data_dir)
-                lock_dir = _ensure_lock_directory()
-                lock_path = lock_dir / self.lock_path.name
-                try:
-                    fd = os.open(
-                        lock_path,
-                        os.O_CREAT
-                        | os.O_RDWR
-                        | getattr(os, "O_CLOEXEC", 0)
-                        | getattr(os, "O_NOFOLLOW", 0),
-                        0o600,
-                    )
-                except OSError as exc:
-                    raise DataDirectoryLockedError(self.data_dir) from exc
-                try:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                        raise DataDirectoryLockedError(self.data_dir)
-                    os.fchmod(fd, 0o600)
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError as exc:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-                    raise DataDirectoryLockedError(self.data_dir) from exc
-                except BaseException:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-                    raise
+                fd, in_dir, prelock_path = self._acquire_os_lock()
                 self._fd = fd
+                self._in_dir = in_dir
+                self._prelock_path = prelock_path
                 self._depth = 1
                 _ACTIVE_LOCKS[self.data_dir] = self
+        return self
+
+    def handoff(self) -> DataDirLock:
+        """Move a pre-creation ancestor lock to ``<data_dir>/.scout-lock``.
+
+        The in-directory lock is acquired while the ancestor lock is still held,
+        then the ancestor lock is released, so there is no interval in which
+        another process can acquire either lock.  A no-op if the directory does
+        not exist yet or the lock is already anchored in-directory.
+        """
+
+        with self._lock:
+            if self._depth <= 0 or self._fd is None or self._in_dir:
+                return self
+            if _path_state(self.data_dir) != "dir":
+                return self
+            try:
+                in_dir_fd = self._open_in_dir_lock(self.data_dir)
+            except OSError as exc:
+                raise DataDirectoryLockedError(self.data_dir) from exc
+            old_fd = self._fd
+            old_prelock = self._prelock_path
+            self._fd = in_dir_fd
+            self._in_dir = True
+            self._prelock_path = None
+            _cleanup_prelock(old_fd, old_prelock)
         return self
 
     def release(self) -> None:
@@ -154,20 +429,20 @@ class DataDirLock:
             if self._depth > 0:
                 return
             fd = self._fd
+            in_dir = self._in_dir
+            prelock_path = self._prelock_path
             self._fd = None
+            self._in_dir = False
+            self._prelock_path = None
             with _REGISTRY_LOCK:
                 if _ACTIVE_LOCKS.get(self.data_dir) is self:
                     _ACTIVE_LOCKS.pop(self.data_dir, None)
             if fd is None:
                 return
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            if in_dir:
+                _unlock_and_close(fd)
+            else:
+                _cleanup_prelock(fd, prelock_path)
 
     def __enter__(self) -> DataDirLock:
         return self.acquire()
@@ -203,7 +478,7 @@ def data_dir_lock(data_dir: str | Path) -> Iterator[DataDirLock]:
 
     resolved = Path(data_dir).expanduser().resolve()
     active = _MAINTENANCE_LOCK.get()
-    if active is not None and active.data_dir == resolved and active.held:
+    if active is not None and _paths_same_target(active.data_dir, resolved) and active.held:
         yield active
         return
     lock = DataDirLock(resolved)

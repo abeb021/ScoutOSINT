@@ -36,7 +36,7 @@ Core invariants:
 | `src/scout/intel_tools/` + `intel_mcp/` | Extended source server: Tranco rank, URLhaus host reputation, hashed-email Gravatar, keys.openpgp.org PGP, mail-provider/BIMI/SPF/DMARC profile, website fingerprint (headers/tech/favicon hash/analytics IDs), keyed on-chain scam reports, and active-gated handle presence + TCP port check (public-target bounded). |
 | `src/scout/mcp_fixture/` | Deterministic synthetic fixture MCP server used by hermetic tests, benchmarks, and offline demos. |
 | `src/scout/mcp_server/` | Scout-as-MCP-server exposing cases, maps, runs, approvals, dossiers, diagrams, skills, entities/relationships, and benchmark runs to external MCP clients over stdio. |
-| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts), shared outbound port policy (default `{80,443}`), provider/embedding URL + connect-time DNS validation, DNS-pinned HTTP transport, bounded HTTP helpers, safe XML parsing (DTD/entity rejection), fsynced atomic file writes, sandbox env scrubbing, exclusive single-writer data-directory lock (`data_lock.py`, hashed per-user lock file stable before the data dir exists). |
+| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts), shared outbound port policy (default `{80,443}`), provider/embedding URL + connect-time DNS validation, DNS-pinned HTTP transport, bounded HTTP helpers, safe XML parsing (DTD/entity rejection), fsynced atomic file writes, sandbox env scrubbing, exclusive single-writer data-directory lock (`data_lock.py`, `<data_dir>/.scout-lock` anchored to the data-directory inode with gap-free ancestor pre-creation handoff, independent of `TMPDIR`/`PrivateTmp`/bind mounts/path aliases). |
 | `src/scout/attachment_sandbox.py` | Safe attachment filename/type checks, static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF flags, archive entries, extracted indicators), and isolated Docker/bubblewrap command execution. |
 | `src/scout/identity.py`, `identity_signals.py`, `identity_images.py`, `pivot.py`, `target_classifier.py` | Signal-weighted candidate matcher (strong/medium/weak/negative catalog, noisy-OR/negatives, rarity, Jaro-Winkler+Soundex safeguards, path decay, per-signal breakdown; optional embedding), dHash avatar correlation, bounded auto/approval-gated pivot engine, and deterministic selector classifier. |
 | `src/scout/benchmarks/` | Hermetic `runner.py`, live-web-style `live.py`, provenance-tagged task loading `tasks.py`. |
@@ -73,9 +73,12 @@ Core invariants:
 
 `scout serve` creates one `ScoutService` bound to a data directory (default
 `~/.local/share/scout`, override `SCOUT_DATA_DIR`). The service load is protected
-by a non-blocking exclusive advisory `flock` (`DataDirLock`) on a stable hashed
-per-user lock file (`<tmp>/scout-locks-<uid>/<sha256>.lock`) so only one
-write-enabled service or maintenance process owns the directory at a time; a
+by a non-blocking exclusive advisory `flock` (`DataDirLock`) on
+`<data_dir>/.scout-lock` (opened relative to a no-follow directory descriptor
+with `O_CLOEXEC`/`O_NOFOLLOW`) so only one write-enabled service or maintenance
+process owns the directory at a time across `TMPDIR` changes, systemd
+`PrivateTmp`, bind mounts, and path aliases; before the directory exists a
+pre-creation ancestor lock is handed off gap-free to the in-directory lock; a
 second `serve`/`init`/`prune` or standalone `backup`/`restore`/`encrypt`/`decrypt`/`verify`
 process is refused (`DataDirectoryLockedError`) instead of racing recovery or
 mutations, and a server's own HTTP backup/restore/verify routes reuse the held lock
@@ -155,11 +158,15 @@ Under `<data_dir>/`:
   manifests, and case bundles.
 - Export/backup zips contain case data and an integrity manifest;
   `backup.py` restores only allowlisted paths and excludes tokens/logs.
-- The advisory exclusive lock is keyed by the SHA-256 of the resolved data-dir
-  path and lives in a private per-user directory
-  (`<tmp>/scout-locks-<uid>/<sha256>.lock`, directory `0700`, file `0600`, opened
-  with `O_CLOEXEC`/`O_NOFOLLOW`). Its path never depends on whether the data
-  directory exists, so validation/preflight never creates the target and
+- The advisory exclusive lock is anchored to the data directory at
+  `<data_dir>/.scout-lock` (file `0600`, opened relative to a no-follow directory
+  descriptor with `O_CLOEXEC`/`O_NOFOLLOW`, rejecting symlink/non-owner lock
+  files). Because it lives on the shared data filesystem it is independent of
+  `TMPDIR`, systemd `PrivateTmp`, bind mounts, and path aliases. When the data
+  directory does not exist yet, a pre-creation lock is held in the nearest
+  existing ancestor and handed off gap-free (acquire in-dir lock, then release
+  ancestor) once the directory is created; existing-directory acquirers also
+  probe ancestor prelocks, so validation/preflight never creates the target and
   first-time startup/restore contend for the same lock. It is held by the single
   write-enabled `ScoutService` or maintenance process, with in-process ownership
   tracking so two services in one process also conflict. A second service on the
@@ -238,11 +245,14 @@ back to the main map with branch/event metadata.
   outside the watchlist lock so API reads stay responsive.
 - **SSE notifications and compact API payloads:** appending an event advances an
   in-process event version, notifies condition waiters, and invokes registered
-  subscribers outside the store lock in order; the SSE endpoint subscribes per
-  stream, wakes via an `asyncio` event on append (with a fallback poll interval
-  for cross-process writes), drains event batches up to the batch limit, caches
-  terminal-run checks using indexed queries, and exits on terminal event/timeout/
-  disconnect. Blocking API store/backup/import/report/export/restore operations
+  subscribers outside the store lock in order. The SSE endpoint shares one
+  per-case `CaseEventHub` (keyed by case/store) across concurrent clients: one
+  store subscription per case, loop-agnostic per-loop waiters woken via
+  `call_soon_threadsafe`, per-client `after_seq` cursors, threadpool-offloaded
+  async `fetch_events`/`terminal_check` callbacks, a bounded shared
+  `(run_id, event_version)` terminal-run cache backed by indexed queries, and a
+  fallback poll interval for cross-process writes; it drains event batches up to
+  the batch limit and exits on terminal event/timeout/disconnect. Blocking API store/backup/import/report/export/restore operations
   run in the threadpool so `/api/health` stays responsive; run list endpoints
   accept `include_checkpoint=false` to omit large checkpoint payloads (default
   remains full) while preserving pagination/ordering; the frontend uses it for
