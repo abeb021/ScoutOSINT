@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -40,12 +41,14 @@ def make_service(
     provider: LLMProvider | None = None,
     *,
     data_dir: Path | None = None,
+    notifier: Any = None,
 ) -> Iterator[ScoutService]:
     resolved = data_dir or (tmp_path / f"watch-data-{uuid4().hex}")
     service = ScoutService(
         data_dir=resolved,
         provider=provider if provider is not None else DemoProvider(),
         token="test-token",
+        notifier=notifier,
     )
     try:
         yield service
@@ -658,3 +661,242 @@ def test_watchlist_persistence_reopen_selector_reset_and_delete_history(
         assert raw["runs"] == []
         assert raw["changes"] == []
         assert any(case.id == new_case_id for case in reopened.list_cases())
+
+
+def test_watchlist_finalization_batches_single_persist_and_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    provider = ScriptedProvider(
+        [
+            {
+                "action": "call_tool",
+                "tool_id": "fixture.active_probe",
+                "arguments": {"target": "@demo"},
+            },
+            {"action": "finish", "summary": "done after approval"},
+        ]
+    )
+    with make_service(tmp_path, provider) as service:
+        watchlist_id = _watchlist(service, name="Persist watch", interval_seconds=60)["id"]
+        first = service.run_watchlist(watchlist_id, background=False)
+        assert first["watchlist_run"]["status"] == "awaiting_approval"
+        case_id = first["watchlist"]["last_case_id"]
+        assert case_id is not None
+        pending = service.list_approvals(case_id, status=ApprovalStatus.PENDING)
+        assert len(pending) == 1
+
+        persist_calls: list[int] = []
+        original_persist = service.watchlist_store._persist_locked
+
+        def counting_persist() -> None:
+            persist_calls.append(1)
+            original_persist()
+
+        monkeypatch.setattr(service.watchlist_store, "_persist_locked", counting_persist)
+
+        resolved = service.resolve_approval(
+            case_id,
+            pending[0].id,
+            approved=True,
+            note="approve",
+            background=False,
+        )
+        assert resolved["run"]["status"] == "completed"
+        assert service.get_watchlist(watchlist_id).last_run_status is RunStatus.COMPLETED
+        assert len(persist_calls) == 1
+        assert len(service.list_watchlist_changes(watchlist_id)) == 1
+
+        run_id = str(resolved["run"]["id"])
+        service._finalize_watchlist_for_run(run_id)
+        service._finalize_watchlist_for_run(run_id)
+        assert len(persist_calls) == 1
+
+        # Exercise a fresh completed-run commit directly to count its fsyncs
+        # without counting the engine's evidence-blob writes.
+        watchlist_run = service.watchlist_store.get_run(str(first["watchlist_run"]["id"]))
+        service.watchlist_store.save_run(
+            watchlist_run.model_copy(update={"status": RunStatus.RUNNING})
+        )
+        baseline_persists = len(persist_calls)
+        fsync_calls: list[int] = []
+        original_fsync = os.fsync
+
+        def counting_fsync(fd: int) -> None:
+            fsync_calls.append(fd)
+            original_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", counting_fsync)
+        service._finalize_watchlist_for_run(run_id)
+        service._finalize_watchlist_for_run(run_id)
+        assert len(persist_calls) == baseline_persists + 1
+        assert len(fsync_calls) == 1
+
+
+def test_watchlist_finalization_computes_snapshot_and_diff_outside_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.runtime.service as service_module
+
+    with make_service(tmp_path) as service:
+        watchlist_id = _watchlist(service, interval_seconds=60)["id"]
+        baseline = service.run_watchlist(watchlist_id, background=False)
+        run_id = str(baseline["run"]["id"])
+        watchlist_run_id = str(baseline["watchlist_run"]["id"])
+        stored_watchlist_run = service.watchlist_store.get_run(watchlist_run_id)
+        service.watchlist_store.save_run(
+            stored_watchlist_run.model_copy(update={"status": RunStatus.RUNNING})
+        )
+        snapshot_started = threading.Event()
+        snapshot_release = threading.Event()
+        diff_started = threading.Event()
+        diff_release = threading.Event()
+        original_snapshot = service_module.build_watchlist_snapshot  # type: ignore[attr-defined]
+        original_diff = service_module.diff_watchlist_snapshots  # type: ignore[attr-defined]
+
+        def blocking_snapshot(*args: Any, **kwargs: Any) -> Any:
+            snapshot_started.set()
+            assert snapshot_release.wait(3.0)
+            return original_snapshot(*args, **kwargs)
+
+        def blocking_diff(*args: Any, **kwargs: Any) -> Any:
+            diff_started.set()
+            assert diff_release.wait(3.0)
+            return original_diff(*args, **kwargs)
+
+        monkeypatch.setattr(service_module, "build_watchlist_snapshot", blocking_snapshot)
+        monkeypatch.setattr(service_module, "diff_watchlist_snapshots", blocking_diff)
+        finalize_errors: list[BaseException] = []
+
+        def finalize() -> None:
+            try:
+                service._finalize_watchlist_for_run(run_id)
+            except BaseException as exc:
+                finalize_errors.append(exc)
+
+        thread = threading.Thread(target=finalize, daemon=True)
+        thread.start()
+        assert snapshot_started.wait(3.0)
+        started = time.monotonic()
+        first_update = service.update_watchlist(watchlist_id, name="Updated during snapshot")
+        assert time.monotonic() - started < 1.0
+        assert first_update.name == "Updated during snapshot"
+        assert service.get_watchlist(watchlist_id).name == "Updated during snapshot"
+        snapshot_release.set()
+        assert diff_started.wait(3.0)
+        started = time.monotonic()
+        second_update = service.update_watchlist(watchlist_id, name="Updated during diff")
+        assert time.monotonic() - started < 1.0
+        assert second_update.name == "Updated during diff"
+        diff_release.set()
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
+        assert not finalize_errors
+        final = service.get_watchlist(watchlist_id)
+        assert final.name == "Updated during diff"
+        assert final.last_run_status is RunStatus.COMPLETED
+
+
+def test_watchlist_api_and_finalization_latency_with_large_history(tmp_path: Path) -> None:
+    from scout.store.models import WatchlistChangeRecord, WatchlistRunRecord
+
+    with make_service(tmp_path) as service:
+        watchlist_id = _watchlist(service, interval_seconds=60)["id"]
+        baseline = service.run_watchlist(watchlist_id, background=False)
+        assert baseline["watchlist_run"]["status"] == "completed"
+        runs: list[WatchlistRunRecord] = []
+        changes: list[WatchlistChangeRecord] = []
+        for owner_index in range(20):
+            owner = f"watch_hist_{owner_index}"
+            for index in range(100):
+                run_id = f"run_{owner}_{index}"
+                runs.append(
+                    WatchlistRunRecord(
+                        id=f"wrun_{owner}_{index}",
+                        watchlist_id=owner,
+                        case_id=f"case_{owner}",
+                        run_id=run_id,
+                        status=RunStatus.COMPLETED,
+                        fingerprint=f"{index:064x}",
+                    )
+                )
+                changes.append(
+                    WatchlistChangeRecord(
+                        id=f"wchg_{owner}_{index}",
+                        watchlist_id=owner,
+                        run_id=run_id,
+                        case_id=f"case_{owner}",
+                        fingerprint=f"{index:064x}",
+                    )
+                )
+        service.watchlist_store.save_batch(runs=runs, changes=changes)
+
+        started = time.monotonic()
+        for _ in range(20):
+            assert service.get_watchlist(watchlist_id).id == watchlist_id
+            assert service.list_watchlists()
+            assert service.list_watchlist_runs(watchlist_id, limit=10)
+            assert service.list_watchlist_changes(watchlist_id, limit=10)
+        assert time.monotonic() - started < 5.0
+
+        started = time.monotonic()
+        second = service.run_watchlist(watchlist_id, background=False)
+        elapsed = time.monotonic() - started
+        assert second["watchlist_run"]["status"] == "completed"
+        assert elapsed < 5.0
+
+
+def test_watchlist_notification_does_not_hold_watchlist_lock(
+    tmp_path: Path,
+) -> None:
+    class BlockingNotifier:
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.calls: list[str] = []
+
+        def notify_change(self, target_name: str) -> bool:
+            self.calls.append(target_name)
+            self.entered.set()
+            assert self.release.wait(3.0)
+            return True
+
+    notifier = BlockingNotifier()
+    with make_service(tmp_path, notifier=notifier) as service:
+        watchlist_id = _watchlist(service, interval_seconds=60)["id"]
+        baseline = service.run_watchlist(watchlist_id, background=False)
+        case_id = baseline["watchlist"]["last_case_id"]
+        assert case_id is not None
+        research_map = service.get_map(case_id)
+        finding = next(node for node in research_map.nodes if isinstance(node, FindingNode))
+        service.decide_finding(
+            case_id,
+            finding.id,
+            decision="confirm",
+            note="confirm for notification lock test",
+            operator="analyst",
+        )
+        result: dict[str, Any] = {}
+        errors: list[BaseException] = []
+
+        def run_watch() -> None:
+            try:
+                result["outcome"] = service.run_watchlist(watchlist_id, background=False)
+            except BaseException as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_watch, daemon=True)
+        thread.start()
+        assert notifier.entered.wait(3.0)
+        started = time.monotonic()
+        updated = service.update_watchlist(watchlist_id, name="Renamed during notify")
+        assert time.monotonic() - started < 1.0
+        assert updated.name == "Renamed during notify"
+        assert service.get_watchlist(watchlist_id).name == "Renamed during notify"
+        notifier.release.set()
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
+        assert not errors
+        assert result["outcome"]["watchlist_run"]["changed"] is True
+        assert service.get_watchlist(watchlist_id).last_run_status is RunStatus.COMPLETED

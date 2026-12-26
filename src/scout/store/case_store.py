@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import weakref
 import zipfile
+from collections import deque
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -382,6 +383,8 @@ class CaseStore:
         self._event_condition = threading.Condition()
         self._event_version = 0
         self._event_subscribers: set[Callable[[int], None]] = set()
+        self._event_notifications: deque[tuple[int, tuple[Callable[[int], None], ...]]] = deque()
+        self._notification_dispatch_lock = threading.RLock()
         _LIVE_STORES.add(self)
         if migrate:
             try:
@@ -752,22 +755,41 @@ class CaseStore:
             self._secure_db_files_once()
             assert event is not None
             self._update_map_cache_for_event(event)
-            self._notify_event_appended()
-            return event
+            self._publish_event_locked()
+        self._dispatch_event_notifications()
+        return event
 
-    def _notify_event_appended(self) -> None:
-        """Advance the in-process event version and wake local SSE waiters."""
+    def _publish_event_locked(self) -> None:
+        """Advance the event version and enqueue notifications while store lock is held."""
 
         with self._event_condition:
             self._event_version += 1
             version = self._event_version
             subscribers = tuple(self._event_subscribers)
+            self._event_notifications.append((version, subscribers))
             self._event_condition.notify_all()
-        for subscriber in subscribers:
-            try:
-                subscriber(version)
-            except Exception:
-                continue
+
+    def _notify_event_appended(self) -> None:
+        """Advance the in-process event version and wake local SSE waiters."""
+
+        with self._lock:
+            self._publish_event_locked()
+        self._dispatch_event_notifications()
+
+    def _dispatch_event_notifications(self) -> None:
+        """Run subscribers outside the store lock while preserving notification order."""
+
+        with self._notification_dispatch_lock:
+            while True:
+                with self._event_condition:
+                    if not self._event_notifications:
+                        return
+                    version, subscribers = self._event_notifications.popleft()
+                for subscriber in subscribers:
+                    try:
+                        subscriber(version)
+                    except Exception:
+                        continue
 
     def event_version(self) -> int:
         """Return a monotonically increasing in-process event version."""

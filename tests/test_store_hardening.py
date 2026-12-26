@@ -178,3 +178,45 @@ def test_team_manager_wraps_corrupt_json_and_invalid_structure(tmp_path: Path) -
     )
     restored = TeamManager(tmp_path, "owner-token")
     assert [item["name"] for item in restored.list_members()] == ["Local Owner", "Viewer"]
+
+
+def test_watchlist_store_save_batch_persists_once_with_compact_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    store = WatchlistStore(tmp_path)
+    watchlist = WatchlistRecord(
+        id="watch_batch",
+        name="Batch",
+        selector="@demo",
+        question="Anything changed?",
+    )
+    run = _run("watch_batch", 1)
+    change = _change("watch_batch", 1)
+    persist_calls: list[int] = []
+    original_persist = store._persist_locked
+
+    def counting_persist() -> None:
+        persist_calls.append(1)
+        original_persist()
+
+    fsync_calls: list[int] = []
+    original_fsync = os.fsync
+
+    def counting_fsync(fd: int) -> None:
+        fsync_calls.append(fd)
+        original_fsync(fd)
+
+    monkeypatch.setattr(store, "_persist_locked", counting_persist)
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+    store.save_batch(watchlists=[watchlist], runs=[run], changes=[change])
+
+    assert len(persist_calls) == 1
+    assert len(fsync_calls) == 1
+    raw = (tmp_path / "watchlists.json").read_text(encoding="utf-8")
+    assert raw.strip() == json.dumps(json.loads(raw), separators=(",", ":"), sort_keys=True)
+    reloaded = WatchlistStore(tmp_path)
+    assert reloaded.get_watchlist("watch_batch").name == "Batch"
+    assert reloaded.get_run(run.id).run_id == run.run_id
+    assert reloaded.get_change(change.id).run_id == change.run_id

@@ -454,6 +454,38 @@ class ScoutService:
                 if self._active_mutations == 0:
                     self._restore_cond.notify_all()
 
+    @contextmanager
+    def _try_mutation_guard(self) -> Iterator[bool]:
+        """Enter the mutation guard only if no restore is already in progress."""
+
+        if self._guard_bypass_active():
+            yield True
+            return
+        with self._restore_cond:
+            blocked = self._restoring or self._closed or self._stopping.is_set()
+            if not blocked:
+                self._active_mutations += 1
+        if blocked:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            with self._restore_cond:
+                self._active_mutations = max(0, self._active_mutations - 1)
+                if self._active_mutations == 0:
+                    self._restore_cond.notify_all()
+
+    def _register_active_run(self, case_id: str, run_id: str) -> None:
+        """Register an executing run so restore can cancel and join it promptly."""
+
+        with self._active_runs_lock:
+            self._active_runs[run_id] = case_id
+
+    def _unregister_active_run(self, run_id: str) -> None:
+        with self._active_runs_lock:
+            self._active_runs.pop(run_id, None)
+
     def _acquire_gateway_ref(self) -> Any:
         with self._gateway_lock:
             gateway = self.gateway
@@ -1679,7 +1711,6 @@ class ScoutService:
         store.save_run(run)
         return run
 
-    @_service_mutation
     def start_run(
         self,
         case_id: str,
@@ -1694,44 +1725,45 @@ class ScoutService:
         message: str | None = None,
         background: bool = False,
     ) -> RunRecord:
-        run = self.create_run_record(
-            case_id,
-            mode=mode,
-            playbook=playbook,
-            max_steps=max_steps,
-            rules=rules,
-            budget=budget,
-            provider_profile=provider_profile,
-            model=model,
-        )
-        cleaned_message = message.strip() if isinstance(message, str) else ""
-        if cleaned_message:
-            store = self.manager.get_store(case_id)
-            checkpoint = dict(run.checkpoint)
-            checkpoint["user_message"] = cleaned_message
-            run.checkpoint = checkpoint
-            store.save_run(run)
-            store.append_event(
-                EventType.USER_MESSAGE,
-                Actor.ANALYST,
-                {"content": cleaned_message, "run_id": run.id},
-                run_id=run.id,
+        with self._mutation_guard():
+            run = self.create_run_record(
+                case_id,
+                mode=mode,
+                playbook=playbook,
+                max_steps=max_steps,
+                rules=rules,
+                budget=budget,
+                provider_profile=provider_profile,
+                model=model,
             )
-        self.diagnostics.log(
-            "info",
-            "run_started",
-            case_id=case_id,
-            run_id=run.id,
-            mode=mode.value,
-            playbook=run.playbook,
-            background=background,
-        )
-        if background:
-            self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
-            return run
+            cleaned_message = message.strip() if isinstance(message, str) else ""
+            if cleaned_message:
+                store = self.manager.get_store(case_id)
+                checkpoint = dict(run.checkpoint)
+                checkpoint["user_message"] = cleaned_message
+                run.checkpoint = checkpoint
+                store.save_run(run)
+                store.append_event(
+                    EventType.USER_MESSAGE,
+                    Actor.ANALYST,
+                    {"content": cleaned_message, "run_id": run.id},
+                    run_id=run.id,
+                )
+            self.diagnostics.log(
+                "info",
+                "run_started",
+                case_id=case_id,
+                run_id=run.id,
+                mode=mode.value,
+                playbook=run.playbook,
+                background=background,
+            )
+            if background:
+                self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
+                return run
+            self._register_active_run(case_id, run.id)
         return self._execute_run(case_id, run.id)
 
-    @_service_mutation
     def resolve_approval(
         self,
         case_id: str,
@@ -1742,83 +1774,92 @@ class ScoutService:
         background: bool = False,
         operator: str | None = None,
     ) -> dict[str, Any]:
-        store = self.manager.get_store(case_id)
-        approval = store.get_approval(approval_id)
-        if approval is None:
-            raise KeyError(f"approval not found: {approval_id}")
-        if approval.status is not ApprovalStatus.PENDING:
-            raise ValueError("approval has already been resolved")
-        resolved_by = operator or "analyst"
-        approval = approval.model_copy(
-            update={
-                "status": ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED,
-                "resolved_at": utc_now(),
-                "resolved_by": resolved_by,
-                "resolution_note": note,
-            }
-        )
-        # CAS the pending approval so concurrent resolves emit exactly one
-        # decision/event sequence and cannot both resume the run.
-        if not store.save_approval_if_status(approval, {ApprovalStatus.PENDING}):
-            raise ValueError("approval has already been resolved")
-        run = store.get_run(approval.run_id)
-        pending = run.checkpoint.get("pending_action") if run else None
-        pending_dict = pending if isinstance(pending, dict) else {}
-        tool_call_id = str(pending_dict.get("tool_call_id") or new_id("call"))
-        store.append_event(
-            EventType.APPROVAL_RESOLVED,
-            Actor.ANALYST,
-            {
-                "approval_id": approval.id,
-                "approved": approved,
-                "note": note,
-                "run_id": approval.run_id,
-                "operator": resolved_by,
-            },
-            run_id=approval.run_id,
-        )
-        if approved:
+        should_resume = False
+        with self._mutation_guard():
+            store = self.manager.get_store(case_id)
+            approval = store.get_approval(approval_id)
+            if approval is None:
+                raise KeyError(f"approval not found: {approval_id}")
+            if approval.status is not ApprovalStatus.PENDING:
+                raise ValueError("approval has already been resolved")
+            resolved_by = operator or "analyst"
+            approval = approval.model_copy(
+                update={
+                    "status": ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED,
+                    "resolved_at": utc_now(),
+                    "resolved_by": resolved_by,
+                    "resolution_note": note,
+                }
+            )
+            # CAS the pending approval so concurrent resolves emit exactly one
+            # decision/event sequence and cannot both resume the run.
+            if not store.save_approval_if_status(approval, {ApprovalStatus.PENDING}):
+                raise ValueError("approval has already been resolved")
+            run = store.get_run(approval.run_id)
+            pending = run.checkpoint.get("pending_action") if run else None
+            pending_dict = pending if isinstance(pending, dict) else {}
+            tool_call_id = str(pending_dict.get("tool_call_id") or new_id("call"))
             store.append_event(
-                EventType.TOOL_CALL_APPROVED,
+                EventType.APPROVAL_RESOLVED,
                 Actor.ANALYST,
                 {
                     "approval_id": approval.id,
-                    "tool_call_id": tool_call_id,
-                    "tool_id": approval.tool_id,
+                    "approved": approved,
+                    "note": note,
                     "run_id": approval.run_id,
+                    "operator": resolved_by,
                 },
                 run_id=approval.run_id,
             )
-        else:
-            store.append_event(
-                EventType.TOOL_CALL_DENIED,
-                Actor.ANALYST,
-                {
-                    "approval_id": approval.id,
-                    "tool_call_id": tool_call_id,
-                    "tool_id": approval.tool_id,
-                    "decision": "denied",
-                    "reason": "analyst denied approval",
-                    "run_id": approval.run_id,
-                },
+            if approved:
+                store.append_event(
+                    EventType.TOOL_CALL_APPROVED,
+                    Actor.ANALYST,
+                    {
+                        "approval_id": approval.id,
+                        "tool_call_id": tool_call_id,
+                        "tool_id": approval.tool_id,
+                        "run_id": approval.run_id,
+                    },
+                    run_id=approval.run_id,
+                )
+            else:
+                store.append_event(
+                    EventType.TOOL_CALL_DENIED,
+                    Actor.ANALYST,
+                    {
+                        "approval_id": approval.id,
+                        "tool_call_id": tool_call_id,
+                        "tool_id": approval.tool_id,
+                        "decision": "denied",
+                        "reason": "analyst denied approval",
+                        "run_id": approval.run_id,
+                    },
+                    run_id=approval.run_id,
+                )
+            run_after = run
+            self.diagnostics.log(
+                "info",
+                "approval_resolved",
+                case_id=case_id,
+                approval_id=approval.id,
+                approved=approved,
                 run_id=approval.run_id,
             )
-        run_after = run
-        self.diagnostics.log(
-            "info",
-            "approval_resolved",
-            case_id=case_id,
-            approval_id=approval.id,
-            approved=approved,
-            run_id=approval.run_id,
-        )
-        if run is not None and run.status in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
+            if run is not None and run.status in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
+                should_resume = True
+        if should_resume:
+            assert run is not None
             try:
                 run_after = self.resume_run(case_id, run.id, background=background)
             except ValueError:
                 # A concurrent cancel may have made the run terminal between
                 # reading it and resuming; report the decided approval cleanly.
-                run_after = store.get_run(run.id) or run
+                try:
+                    with self._mutation_guard():
+                        run_after = self.manager.get_store(case_id).get_run(run.id) or run
+                except Exception:
+                    run_after = run
         return {
             "approval": approval.model_dump(mode="json"),
             "run": run_after.model_dump(mode="json") if run_after is not None else None,
@@ -1826,6 +1867,8 @@ class ScoutService:
 
     def _safe_execute(self, case_id: str, run_id: str) -> RunRecord | None:
         generation = self._state_generation
+        depth = int(getattr(self._guard_local, "safe_execute_depth", 0))
+        self._guard_local.safe_execute_depth = depth + 1
         try:
             return self._execute_run(case_id, run_id)
         except Exception as exc:
@@ -1881,60 +1924,8 @@ class ScoutService:
                 pass
             return None
         finally:
-            if self._state_generation == generation:
-                try:
-                    with self._bypass_restore_guard():
-                        self._finalize_watchlist_for_run(run_id)
-                except Exception as exc:
-                    self.diagnostics.log(
-                        "error",
-                        "watchlist_finalize_error",
-                        case_id=case_id,
-                        run_id=run_id,
-                        error=str(exc),
-                    )
-
-    def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
-        if self._stopping.is_set() or self._closed or self._engine_stop.is_set():
-            raise RuntimeError("Scout service is shutting down")
-        generation = self._state_generation
-        with self._active_runs_lock:
-            self._active_runs[run_id] = case_id
-        store = self.manager.get_store(case_id)
-        run_record = store.get_run(run_id)
-        profile_id = (
-            run_record.provider_profile if run_record is not None else None
-        ) or self.provider_store.default_profile_id()
-        provider, _ = self.get_provider_profile(
-            profile_id,
-            model_override=run_record.model_name if run_record is not None else None,
-        )
-        engine = RunEngine(
-            store,
-            provider,
-            cast(Any, _ServiceGatewayProxy(self)),
-            self.policy,
-            redactor=self.redactor,
-            retention_policy=self.retention_policy,
-            retention_ttl_days=self.retention_ttl_days,
-            stopping=self._engine_stop,
-        )
-        started = time.monotonic()
-        try:
+            self._guard_local.safe_execute_depth = depth
             try:
-                result = engine.execute(run_id)
-            except Exception as exc:
-                self.diagnostics.log(
-                    "error",
-                    "run_execution_error",
-                    case_id=case_id,
-                    run_id=run_id,
-                    error=str(exc),
-                )
-                raise
-            finally:
-                if provider is not self.provider:
-                    self._safe_close_resource(provider)
                 if self._state_generation == generation:
                     try:
                         with self._bypass_restore_guard():
@@ -1947,18 +1938,85 @@ class ScoutService:
                             run_id=run_id,
                             error=str(exc),
                         )
-            self.diagnostics.log(
-                "info",
-                "run_execution_finished",
-                case_id=case_id,
-                run_id=run_id,
-                status=result.status.value,
-                duration_ms=round((time.monotonic() - started) * 1000.0, 2),
+            finally:
+                self._unregister_active_run(run_id)
+
+    def _execute_run(self, case_id: str, run_id: str) -> RunRecord:
+        self._register_active_run(case_id, run_id)
+        current_thread = threading.current_thread()
+        thread_key: str | None = None
+        with self._thread_lock:
+            if not any(thread is current_thread for thread in self._threads.values()):
+                thread_key = f"run-thread:{run_id}"
+                self._threads[thread_key] = current_thread
+        try:
+            if self._stopping.is_set() or self._closed or self._engine_stop.is_set():
+                raise RuntimeError("Scout service is shutting down")
+            generation = self._state_generation
+            store = self.manager.get_store(case_id)
+            run_record = store.get_run(run_id)
+            profile_id = (
+                run_record.provider_profile if run_record is not None else None
+            ) or self.provider_store.default_profile_id()
+            provider, _ = self.get_provider_profile(
+                profile_id,
+                model_override=run_record.model_name if run_record is not None else None,
             )
-            return result
+            engine = RunEngine(
+                store,
+                provider,
+                cast(Any, _ServiceGatewayProxy(self)),
+                self.policy,
+                redactor=self.redactor,
+                retention_policy=self.retention_policy,
+                retention_ttl_days=self.retention_ttl_days,
+                stopping=self._engine_stop,
+            )
+            started = time.monotonic()
+            try:
+                try:
+                    result = engine.execute(run_id)
+                except Exception as exc:
+                    self.diagnostics.log(
+                        "error",
+                        "run_execution_error",
+                        case_id=case_id,
+                        run_id=run_id,
+                        error=str(exc),
+                    )
+                    raise
+                finally:
+                    if provider is not self.provider:
+                        self._safe_close_resource(provider)
+                    if self._state_generation == generation and not getattr(
+                        self._guard_local, "safe_execute_depth", 0
+                    ):
+                        try:
+                            with self._bypass_restore_guard():
+                                self._finalize_watchlist_for_run(run_id)
+                        except Exception as exc:
+                            self.diagnostics.log(
+                                "error",
+                                "watchlist_finalize_error",
+                                case_id=case_id,
+                                run_id=run_id,
+                                error=str(exc),
+                            )
+                self.diagnostics.log(
+                    "info",
+                    "run_execution_finished",
+                    case_id=case_id,
+                    run_id=run_id,
+                    status=result.status.value,
+                    duration_ms=round((time.monotonic() - started) * 1000.0, 2),
+                )
+                return result
+            finally:
+                if thread_key is not None:
+                    with self._thread_lock:
+                        self._threads.pop(thread_key, None)
         finally:
-            with self._active_runs_lock:
-                self._active_runs.pop(run_id, None)
+            self._unregister_active_run(run_id)
 
     def _spawn(self, key: str, target: Any) -> None:
         if self._stopping.is_set() or self._closed:
@@ -2228,44 +2286,45 @@ class ScoutService:
             )
         return run
 
-    @_service_mutation
     def resume_run(self, case_id: str, run_id: str, *, background: bool = False) -> RunRecord:
-        store = self.manager.get_store(case_id)
-        run = self.get_run(case_id, run_id)
-        if run.status not in {
-            RunStatus.AWAITING_APPROVAL,
-            RunStatus.PAUSED,
-            RunStatus.RUNNING,
-        }:
-            raise ValueError(f"cannot resume run in status {run.status.value}")
-        if run.status is RunStatus.RUNNING:
-            return run
+        with self._mutation_guard():
+            store = self.manager.get_store(case_id)
+            run = self.get_run(case_id, run_id)
+            if run.status not in {
+                RunStatus.AWAITING_APPROVAL,
+                RunStatus.PAUSED,
+                RunStatus.RUNNING,
+            }:
+                raise ValueError(f"cannot resume run in status {run.status.value}")
+            if run.status is RunStatus.RUNNING:
+                return run
 
-        def mark_running(current: RunRecord) -> bool:
-            if current.status not in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
-                return False
-            current.status = RunStatus.RUNNING
-            current.error = None
-            current.ended_at = None
-            return True
+            def mark_running(current: RunRecord) -> bool:
+                if current.status not in {RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED}:
+                    return False
+                current.status = RunStatus.RUNNING
+                current.error = None
+                current.ended_at = None
+                return True
 
-        updated, changed = store.update_run(run.id, mark_running)
-        if updated is None:
-            raise KeyError(f"run not found: {run_id}")
-        if not changed:
-            if updated.status is RunStatus.RUNNING:
-                return updated
-            raise ValueError(f"cannot resume run in status {updated.status.value}")
-        run = updated
-        store.append_event(
-            EventType.RUN_RESUMED,
-            Actor.ANALYST,
-            {"run_id": run.id},
-            run_id=run.id,
-        )
-        if background:
-            self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
-            return run
+            updated, changed = store.update_run(run.id, mark_running)
+            if updated is None:
+                raise KeyError(f"run not found: {run_id}")
+            if not changed:
+                if updated.status is RunStatus.RUNNING:
+                    return updated
+                raise ValueError(f"cannot resume run in status {updated.status.value}")
+            run = updated
+            store.append_event(
+                EventType.RUN_RESUMED,
+                Actor.ANALYST,
+                {"run_id": run.id},
+                run_id=run.id,
+            )
+            if background:
+                self._spawn(f"run:{run.id}", lambda: self._safe_execute(case_id, run.id))
+                return run
+            self._register_active_run(case_id, run.id)
         return self._execute_run(case_id, run.id)
 
     @_service_mutation
@@ -3957,22 +4016,23 @@ class ScoutService:
 
     # --------------------------------------------------------------- benchmarks
 
-    @_service_mutation
     def run_benchmark(self) -> dict[str, Any]:
         from ..benchmarks.runner import run_benchmark
 
         result = run_benchmark()
-        secure_write_text(
-            self.benchmark_results_path,
-            json.dumps(result, indent=2, sort_keys=True),
-            mode=0o600,
-        )
-        self.diagnostics.log(
-            "info",
-            "benchmark_completed",
-            task_count=len(result.get("tasks", [])),
-            metrics=result.get("metrics", {}),
-        )
+        with self._try_mutation_guard() as allowed:
+            if allowed:
+                secure_write_text(
+                    self.benchmark_results_path,
+                    json.dumps(result, indent=2, sort_keys=True),
+                    mode=0o600,
+                )
+                self.diagnostics.log(
+                    "info",
+                    "benchmark_completed",
+                    task_count=len(result.get("tasks", [])),
+                    metrics=result.get("metrics", {}),
+                )
         return result
 
     def latest_benchmark_results(self) -> dict[str, Any] | None:
@@ -3981,30 +4041,34 @@ class ScoutService:
         data = json.loads(self.benchmark_results_path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
 
-    @_service_mutation
     def run_live_benchmark(self) -> dict[str, Any]:
         from ..benchmarks.live import run_live_benchmark
 
-        configs = self.mcp_config_store.load()
+        with self._mutation_guard():
+            configs = self.mcp_config_store.load()
+            provider = self.provider
+            data_dir = self.data_dir
         result = run_live_benchmark(
-            data_dir=self.data_dir,
-            provider=self.provider,
+            data_dir=data_dir,
+            provider=provider,
             configs=configs,
-            cache_dir=self.data_dir / "benchmarks" / "live_cache",
+            cache_dir=data_dir / "benchmarks" / "live_cache",
             use_cache=True,
         )
-        secure_write_text(
-            self.live_benchmark_results_path,
-            json.dumps(result, indent=2, sort_keys=True),
-            mode=0o600,
-        )
-        self.diagnostics.log(
-            "info",
-            "live_benchmark_completed",
-            task_count=len(result.get("tasks", [])),
-            metrics=result.get("metrics", {}),
-            tools_source=result.get("tools_source"),
-        )
+        with self._try_mutation_guard() as allowed:
+            if allowed:
+                secure_write_text(
+                    self.live_benchmark_results_path,
+                    json.dumps(result, indent=2, sort_keys=True),
+                    mode=0o600,
+                )
+                self.diagnostics.log(
+                    "info",
+                    "live_benchmark_completed",
+                    task_count=len(result.get("tasks", [])),
+                    metrics=result.get("metrics", {}),
+                    tools_source=result.get("tools_source"),
+                )
         return result
 
     def latest_live_benchmark_results(self) -> dict[str, Any] | None:
@@ -4232,7 +4296,9 @@ class ScoutService:
             raise ValueError("limit must be between 1 and 1000")
         return self.watchlist_store.list_runs(watchlist_id, limit=limit)
 
-    def _latest_active_watchlist_run(self, watchlist_id: str) -> WatchlistRunRecord | None:
+    def _latest_active_watchlist_run(
+        self, watchlist_id: str, *, finalize_stale: bool = True
+    ) -> WatchlistRunRecord | None:
         runs = self.watchlist_store.list_runs(watchlist_id, limit=1)
         if not runs:
             return None
@@ -4252,6 +4318,8 @@ class ScoutService:
             RunStatus.FAILED,
             RunStatus.CANCELLED,
         }:
+            if not finalize_stale:
+                return latest
             try:
                 self._finalize_watchlist_for_run(latest.run_id)
             except Exception:
@@ -4302,12 +4370,13 @@ class ScoutService:
             payload["skip_reason"] = reason
         return payload
 
-    @_service_mutation
     def run_watchlist(self, watchlist_id: str, *, background: bool = False) -> dict[str, Any]:
         if self._stopping.is_set() or self._closed:
             raise RuntimeError("Scout service is shutting down")
-        with self._watchlist_lock:
-            watchlist = self.watchlist_store.get_watchlist(watchlist_id)
+        case_id: str | None = None
+        log_run_id = ""
+        log_watchlist_run_id = ""
+        with self._mutation_guard():
             active = self._latest_active_watchlist_run(watchlist_id)
             if active is not None:
                 self.diagnostics.log(
@@ -4323,75 +4392,91 @@ class ScoutService:
                     skipped=True,
                     reason="active_run",
                 )
-            case_id = watchlist.last_case_id
-            if case_id is not None:
-                try:
-                    self.manager.get_store(case_id)
-                except KeyError:
-                    case_id = None
-            if case_id is None:
-                case = self.create_case(
-                    title=f"Watchlist: {watchlist.name}",
-                    question=watchlist.question,
-                    selector=watchlist.selector,
-                    scope=watchlist.scope or f"Local watchlist monitoring for {watchlist.selector}",
-                    authorization=watchlist.authorization
-                    or "Local analyst-authorized watchlist monitoring",
+            with self._watchlist_lock:
+                watchlist = self.watchlist_store.get_watchlist(watchlist_id)
+                active = self._latest_active_watchlist_run(watchlist_id, finalize_stale=False)
+                if active is not None:
+                    self.diagnostics.log(
+                        "info",
+                        "watchlist_run_skipped",
+                        watchlist_id=watchlist_id,
+                        watchlist_run_id=active.id,
+                        status=active.status.value,
+                    )
+                    return self._watchlist_run_payload(
+                        watchlist_id,
+                        active.id,
+                        skipped=True,
+                        reason="active_run",
+                    )
+                resolved_case_id = watchlist.last_case_id
+                if resolved_case_id is not None:
+                    try:
+                        self.manager.get_store(resolved_case_id)
+                    except KeyError:
+                        resolved_case_id = None
+                if resolved_case_id is None:
+                    case = self.create_case(
+                        title=f"Watchlist: {watchlist.name}",
+                        question=watchlist.question,
+                        selector=watchlist.selector,
+                        scope=watchlist.scope
+                        or f"Local watchlist monitoring for {watchlist.selector}",
+                        authorization=watchlist.authorization
+                        or "Local analyst-authorized watchlist monitoring",
+                    )
+                    resolved_case_id = case.id
+                case_id = resolved_case_id
+                run = self.create_run_record(
+                    case_id,
+                    mode=watchlist.mode,
+                    playbook=watchlist.playbook,
+                    max_steps=watchlist.max_steps,
+                    budget=watchlist.budget,
+                    provider_profile=watchlist.provider_profile,
+                    model=watchlist.model,
                 )
-                case_id = case.id
+                now = utc_now()
+                watchlist_run = WatchlistRunRecord(
+                    id=new_id("wrun"),
+                    watchlist_id=watchlist.id,
+                    case_id=case_id,
+                    run_id=run.id,
+                    status=RunStatus.RUNNING,
+                    created_at=now,
+                    updated_at=now,
+                    started_at=now,
+                )
                 watchlist = watchlist.model_copy(
-                    update={"last_case_id": case_id, "updated_at": utc_now()}
+                    update={
+                        "last_run_id": run.id,
+                        "last_case_id": case_id,
+                        "last_checked_at": now,
+                        "last_run_status": RunStatus.RUNNING,
+                        "last_error": None,
+                        "updated_at": now,
+                    }
                 )
-                self.watchlist_store.save_watchlist(watchlist)
-            run = self.create_run_record(
-                case_id,
-                mode=watchlist.mode,
-                playbook=watchlist.playbook,
-                max_steps=watchlist.max_steps,
-                budget=watchlist.budget,
-                provider_profile=watchlist.provider_profile,
-                model=watchlist.model,
-            )
-            now = utc_now()
-            watchlist_run = WatchlistRunRecord(
-                id=new_id("wrun"),
-                watchlist_id=watchlist.id,
+                self.watchlist_store.save_batch(runs=[watchlist_run], watchlists=[watchlist])
+                log_run_id = run.id
+                log_watchlist_run_id = watchlist_run.id
+            assert case_id is not None
+            self.diagnostics.log(
+                "info",
+                "watchlist_run_started",
+                watchlist_id=watchlist_id,
                 case_id=case_id,
-                run_id=run.id,
-                status=RunStatus.RUNNING,
-                created_at=now,
-                updated_at=now,
-                started_at=now,
+                run_id=log_run_id,
+                watchlist_run_id=log_watchlist_run_id,
+                background=background,
             )
-            self.watchlist_store.save_run(watchlist_run)
-            watchlist = watchlist.model_copy(
-                update={
-                    "last_run_id": run.id,
-                    "last_case_id": case_id,
-                    "last_checked_at": now,
-                    "last_run_status": RunStatus.RUNNING,
-                    "last_error": None,
-                    "updated_at": now,
-                }
-            )
-            self.watchlist_store.save_watchlist(watchlist)
-            log_run_id = run.id
-            log_watchlist_run_id = watchlist_run.id
-        self.diagnostics.log(
-            "info",
-            "watchlist_run_started",
-            watchlist_id=watchlist_id,
-            case_id=case_id,
-            run_id=log_run_id,
-            watchlist_run_id=log_watchlist_run_id,
-            background=background,
-        )
-        if background:
-            self._spawn(
-                f"watchlist:{watchlist_id}:{log_watchlist_run_id}",
-                lambda cid=case_id, rid=log_run_id: self._safe_execute(cid, rid),
-            )
-            return self._watchlist_run_payload(watchlist_id, log_watchlist_run_id)
+            if background:
+                self._spawn(
+                    f"watchlist:{watchlist_id}:{log_watchlist_run_id}",
+                    lambda cid=case_id, rid=log_run_id: self._safe_execute(cid, rid),
+                )
+                return self._watchlist_run_payload(watchlist_id, log_watchlist_run_id)
+            self._register_active_run(case_id, log_run_id)
         self._safe_execute(case_id, log_run_id)
         return self._watchlist_run_payload(watchlist_id, log_watchlist_run_id)
 
@@ -4417,13 +4502,20 @@ class ScoutService:
                     }
                 )
                 with self._watchlist_lock:
-                    self.watchlist_store.save_run(updated)
+                    try:
+                        current = self.watchlist_store.get_run(watchlist_run.id)
+                    except KeyError:
+                        return
+                    if current.status is not RunStatus.RUNNING:
+                        return
                     try:
                         watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
                     except KeyError:
+                        self.watchlist_store.save_batch(runs=[updated])
                         return
+                    watchlists = []
                     if watchlist.last_run_id == run_id:
-                        self.watchlist_store.save_watchlist(
+                        watchlists.append(
                             watchlist.model_copy(
                                 update={
                                     "last_run_status": RunStatus.FAILED,
@@ -4432,21 +4524,42 @@ class ScoutService:
                                 }
                             )
                         )
+                    self.watchlist_store.save_batch(runs=[updated], watchlists=watchlists)
             return
         assert store is not None
         if run.status is RunStatus.RUNNING:
             return
         with self._watchlist_lock:
-            current = self.watchlist_store.get_run(watchlist_run.id)
+            try:
+                current = self.watchlist_store.get_run(watchlist_run.id)
+            except KeyError:
+                return
             if current.status is run.status:
                 return
+
+        if run.status is RunStatus.COMPLETED:
             try:
                 watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
             except KeyError:
                 return
-            now = utc_now()
-            if run.status is RunStatus.COMPLETED:
-                snapshot, fingerprint = build_watchlist_snapshot(store, watchlist_run.case_id)
+            snapshot, fingerprint = build_watchlist_snapshot(store, watchlist_run.case_id)
+            run_events = store.list_events(run_id=run.id)
+            unavailable_sources = derive_unavailable_sources(run_events)
+            final_current: WatchlistRunRecord | None = None
+            final_watchlist: WatchlistRecord | None = None
+            change_record: WatchlistChangeRecord | None = None
+            previous_fingerprint: str | None = None
+            baseline = False
+            changed = False
+            summary = ""
+            unknown_suppressed = 0
+            diff_unavailable_sources: list[str] = []
+            change_summary: dict[str, JsonValue] = {}
+            while True:
+                try:
+                    watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
+                except KeyError:
+                    return
                 previous = self.watchlist_store.previous_completed_run(
                     watchlist.id,
                     exclude_run_record_id=watchlist_run.id,
@@ -4459,8 +4572,6 @@ class ScoutService:
                 )
                 previous_fingerprint = previous.fingerprint if previous is not None else None
                 baseline = previous_snapshot is None or previous_fingerprint is None
-                run_events = store.list_events(run_id=run.id)
-                unavailable_sources = derive_unavailable_sources(run_events)
                 diff = diff_watchlist_snapshots(
                     previous_snapshot,
                     snapshot,
@@ -4474,7 +4585,8 @@ class ScoutService:
                 diff_unavailable_sources = [
                     str(item) for item in cast(list[Any], diff.get("unavailable_sources", []))
                 ]
-                change_record: WatchlistChangeRecord | None = None
+                now = utc_now()
+                change_record = None
                 if baseline or changed:
                     change_record = WatchlistChangeRecord(
                         id=new_id("wchg"),
@@ -4499,8 +4611,7 @@ class ScoutService:
                         summary=summary,
                         created_at=now,
                     )
-                    self.watchlist_store.save_change(change_record)
-                change_summary: dict[str, JsonValue] = {
+                change_summary = {
                     "summary": summary,
                     "baseline": baseline,
                     "changed": changed,
@@ -4525,114 +4636,168 @@ class ScoutService:
                     "changed_entities": len(cast(list[Any], diff["changed_entities"])),
                     "removed_entities": len(cast(list[Any], diff["removed_entities"])),
                 }
-                updated_run = current.model_copy(
-                    update={
-                        "status": RunStatus.COMPLETED,
-                        "fingerprint": fingerprint,
-                        "snapshot": snapshot,
-                        "changed": changed,
-                        "baseline": baseline,
-                        "unknown_suppressed": unknown_suppressed,
-                        "unavailable_sources": diff_unavailable_sources,
-                        "change_id": change_record.id if change_record is not None else None,
-                        "change_summary": change_summary,
-                        "error": None,
-                        "updated_at": now,
-                        "finished_at": now,
-                    }
+                previous_key = (
+                    (previous.id, previous.fingerprint, previous.snapshot)
+                    if previous is not None
+                    else None
                 )
-                self.watchlist_store.save_run(updated_run)
-                updates: dict[str, Any] = {
-                    "last_checked_at": now,
-                    "last_run_id": run.id,
-                    "last_case_id": watchlist_run.case_id,
-                    "last_run_status": RunStatus.COMPLETED,
-                    "last_error": None,
-                    "last_fingerprint": fingerprint,
-                    "updated_at": now,
-                }
-                if change_record is not None:
-                    updates["last_change_summary"] = summary
-                if changed:
-                    updates["last_change_at"] = now
-                    updates["change_count"] = watchlist.change_count + 1
-                self.watchlist_store.save_watchlist(watchlist.model_copy(update=updates))
+                with self._watchlist_lock:
+                    try:
+                        current = self.watchlist_store.get_run(watchlist_run.id)
+                    except KeyError:
+                        return
+                    if current.status is run.status:
+                        return
+                    try:
+                        latest_watchlist = self.watchlist_store.get_watchlist(
+                            watchlist_run.watchlist_id
+                        )
+                    except KeyError:
+                        return
+                    previous_now = self.watchlist_store.previous_completed_run(
+                        latest_watchlist.id,
+                        exclude_run_record_id=watchlist_run.id,
+                        case_id=watchlist_run.case_id,
+                    )
+                    previous_now_key = (
+                        (
+                            previous_now.id,
+                            previous_now.fingerprint,
+                            previous_now.snapshot,
+                        )
+                        if previous_now is not None
+                        else None
+                    )
+                    if previous_now_key != previous_key:
+                        continue
+                    updated_run = current.model_copy(
+                        update={
+                            "status": RunStatus.COMPLETED,
+                            "fingerprint": fingerprint,
+                            "snapshot": snapshot,
+                            "changed": changed,
+                            "baseline": baseline,
+                            "unknown_suppressed": unknown_suppressed,
+                            "unavailable_sources": diff_unavailable_sources,
+                            "change_id": change_record.id if change_record is not None else None,
+                            "change_summary": change_summary,
+                            "error": None,
+                            "updated_at": now,
+                            "finished_at": now,
+                        }
+                    )
+                    updates: dict[str, Any] = {
+                        "last_checked_at": now,
+                        "last_run_id": run.id,
+                        "last_case_id": watchlist_run.case_id,
+                        "last_run_status": RunStatus.COMPLETED,
+                        "last_error": None,
+                        "last_fingerprint": fingerprint,
+                        "updated_at": now,
+                    }
+                    if change_record is not None:
+                        updates["last_change_summary"] = summary
+                    if changed:
+                        updates["last_change_at"] = now
+                        updates["change_count"] = latest_watchlist.change_count + 1
+                    updated_watchlist = latest_watchlist.model_copy(update=updates)
+                    self.watchlist_store.save_batch(
+                        watchlists=[updated_watchlist],
+                        runs=[updated_run],
+                        changes=[change_record] if change_record is not None else (),
+                    )
+                    final_current = current
+                    final_watchlist = latest_watchlist
+                    break
+            assert final_current is not None
+            assert final_watchlist is not None
+            store.append_event(
+                EventType.WATCHLIST_RUN,
+                Actor.SYSTEM,
+                cast(
+                    dict[str, JsonValue],
+                    {
+                        "watchlist_id": final_watchlist.id,
+                        "watchlist_run_id": final_current.id,
+                        "run_id": run.id,
+                        "case_id": watchlist_run.case_id,
+                        "status": run.status.value,
+                        "fingerprint": fingerprint,
+                        "baseline": baseline,
+                        "changed": changed,
+                        "unknown_suppressed": unknown_suppressed,
+                        "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
+                        "change_id": change_record.id if change_record is not None else None,
+                        "summary": summary,
+                    },
+                ),
+                run_id=run.id,
+            )
+            if changed:
                 store.append_event(
-                    EventType.WATCHLIST_RUN,
+                    EventType.WATCHLIST_CHANGE,
                     Actor.SYSTEM,
                     cast(
                         dict[str, JsonValue],
                         {
-                            "watchlist_id": watchlist.id,
-                            "watchlist_run_id": current.id,
+                            "watchlist_id": final_watchlist.id,
+                            "watchlist_run_id": final_current.id,
+                            "change_id": (change_record.id if change_record is not None else None),
                             "run_id": run.id,
-                            "case_id": watchlist_run.case_id,
-                            "status": run.status.value,
                             "fingerprint": fingerprint,
-                            "baseline": baseline,
-                            "changed": changed,
+                            "previous_fingerprint": previous_fingerprint,
                             "unknown_suppressed": unknown_suppressed,
                             "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
-                            "change_id": change_record.id if change_record is not None else None,
                             "summary": summary,
                         },
                     ),
                     run_id=run.id,
                 )
-                if changed:
-                    store.append_event(
-                        EventType.WATCHLIST_CHANGE,
-                        Actor.SYSTEM,
-                        cast(
-                            dict[str, JsonValue],
-                            {
-                                "watchlist_id": watchlist.id,
-                                "watchlist_run_id": current.id,
-                                "change_id": (
-                                    change_record.id if change_record is not None else None
-                                ),
-                                "run_id": run.id,
-                                "fingerprint": fingerprint,
-                                "previous_fingerprint": previous_fingerprint,
-                                "unknown_suppressed": unknown_suppressed,
-                                "unavailable_sources": cast(JsonValue, diff_unavailable_sources),
-                                "summary": summary,
-                            },
-                        ),
+                target_name = final_watchlist.selector.strip() or final_watchlist.name
+                try:
+                    delivered = bool(self.notifier.notify_change(target_name))
+                except Exception as exc:
+                    delivered = False
+                    self.diagnostics.log(
+                        "warning",
+                        "watchlist_notification_failed",
+                        watchlist_id=final_watchlist.id,
+                        run_id=run.id,
+                        error_type=type(exc).__name__,
+                    )
+                if delivered:
+                    self.diagnostics.log(
+                        "info",
+                        "watchlist_notification_sent",
+                        watchlist_id=final_watchlist.id,
                         run_id=run.id,
                     )
-                    target_name = watchlist.selector.strip() or watchlist.name
-                    try:
-                        delivered = bool(self.notifier.notify_change(target_name))
-                    except Exception as exc:
-                        delivered = False
-                        self.diagnostics.log(
-                            "warning",
-                            "watchlist_notification_failed",
-                            watchlist_id=watchlist.id,
-                            run_id=run.id,
-                            error_type=type(exc).__name__,
-                        )
-                    if delivered:
-                        self.diagnostics.log(
-                            "info",
-                            "watchlist_notification_sent",
-                            watchlist_id=watchlist.id,
-                            run_id=run.id,
-                        )
-                self.diagnostics.log(
-                    "info" if not changed else "warning",
-                    "watchlist_run_completed",
-                    watchlist_id=watchlist.id,
-                    run_id=run.id,
-                    watchlist_run_id=current.id,
-                    changed=changed,
-                    baseline=baseline,
-                    unknown_suppressed=unknown_suppressed,
-                    summary=summary,
-                )
+            self.diagnostics.log(
+                "info" if not changed else "warning",
+                "watchlist_run_completed",
+                watchlist_id=final_watchlist.id,
+                run_id=run.id,
+                watchlist_run_id=final_current.id,
+                changed=changed,
+                baseline=baseline,
+                unknown_suppressed=unknown_suppressed,
+                summary=summary,
+            )
+            return
+
+        terminal = run.status in {RunStatus.FAILED, RunStatus.CANCELLED}
+        with self._watchlist_lock:
+            try:
+                current = self.watchlist_store.get_run(watchlist_run.id)
+            except KeyError:
                 return
-            terminal = run.status in {RunStatus.FAILED, RunStatus.CANCELLED}
+            if current.status is run.status:
+                return
+            try:
+                watchlist = self.watchlist_store.get_watchlist(watchlist_run.watchlist_id)
+            except KeyError:
+                return
+            now = utc_now()
             updated_run = current.model_copy(
                 update={
                     "status": run.status,
@@ -4641,44 +4806,42 @@ class ScoutService:
                     "finished_at": now if terminal else None,
                 }
             )
-            self.watchlist_store.save_run(updated_run)
-            self.watchlist_store.save_watchlist(
-                watchlist.model_copy(
-                    update={
-                        "last_checked_at": now,
-                        "last_run_id": run.id,
-                        "last_case_id": watchlist_run.case_id,
-                        "last_run_status": run.status,
-                        "last_error": run.error,
-                        "updated_at": now,
-                    }
-                )
+            updated_watchlist = watchlist.model_copy(
+                update={
+                    "last_checked_at": now,
+                    "last_run_id": run.id,
+                    "last_case_id": watchlist_run.case_id,
+                    "last_run_status": run.status,
+                    "last_error": run.error,
+                    "updated_at": now,
+                }
             )
-            store.append_event(
-                EventType.WATCHLIST_RUN,
-                Actor.SYSTEM,
-                cast(
-                    dict[str, JsonValue],
-                    {
-                        "watchlist_id": watchlist.id,
-                        "watchlist_run_id": current.id,
-                        "run_id": run.id,
-                        "case_id": watchlist_run.case_id,
-                        "status": run.status.value,
-                        "error": run.error,
-                    },
-                ),
-                run_id=run.id,
-            )
-            self.diagnostics.log(
-                "warning" if run.status is not RunStatus.AWAITING_APPROVAL else "info",
-                "watchlist_run_settled",
-                watchlist_id=watchlist.id,
-                run_id=run.id,
-                watchlist_run_id=current.id,
-                status=run.status.value,
-                error=run.error,
-            )
+            self.watchlist_store.save_batch(watchlists=[updated_watchlist], runs=[updated_run])
+        store.append_event(
+            EventType.WATCHLIST_RUN,
+            Actor.SYSTEM,
+            cast(
+                dict[str, JsonValue],
+                {
+                    "watchlist_id": watchlist.id,
+                    "watchlist_run_id": current.id,
+                    "run_id": run.id,
+                    "case_id": watchlist_run.case_id,
+                    "status": run.status.value,
+                    "error": run.error,
+                },
+            ),
+            run_id=run.id,
+        )
+        self.diagnostics.log(
+            "warning" if run.status is not RunStatus.AWAITING_APPROVAL else "info",
+            "watchlist_run_settled",
+            watchlist_id=watchlist.id,
+            run_id=run.id,
+            watchlist_run_id=current.id,
+            status=run.status.value,
+            error=run.error,
+        )
 
     def _recover_watchlist_runs(self) -> None:
         for watchlist_run in self.watchlist_store.list_runs():
@@ -4697,7 +4860,6 @@ class ScoutService:
             return False
         return (now - watchlist.last_checked_at).total_seconds() >= watchlist.interval_seconds
 
-    @_service_mutation
     def run_due_watchlists(
         self, *, now: datetime | None = None, background: bool = False
     ) -> dict[str, Any]:
@@ -4726,7 +4888,7 @@ class ScoutService:
             if not self._watchlist_is_due(watchlist, current):
                 continue
             due_ids.append(watchlist.id)
-            with self._watchlist_lock:
+            with self._mutation_guard():
                 active = self._latest_active_watchlist_run(watchlist.id)
             if active is not None:
                 skipped.append(

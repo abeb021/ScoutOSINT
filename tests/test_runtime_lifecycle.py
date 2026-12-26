@@ -636,3 +636,135 @@ def test_gateway_proxy_allows_concurrent_calls_and_defers_retired_close(
     finally:
         fake.release.set()
         service.close()
+
+
+def test_restore_during_sync_start_run_and_watchlist_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCOUT_WATCHLIST_INTERVAL_SECONDS", raising=False)
+    provider = BlockingProvider()
+    service = ScoutService(
+        data_dir=tmp_path / "restore-sync-start",
+        provider=provider,
+        token="test-token",
+        auto_prune=False,
+    )
+    service._shutdown_timeout = 0.2
+    try:
+        case_id = _create_case(service)
+        run_result: dict[str, Any] = {}
+
+        def run_sync() -> None:
+            try:
+                run_result["run"] = service.start_run(
+                    case_id,
+                    mode=AutonomyMode.UNRESTRICTED,
+                    max_steps=2,
+                    background=False,
+                )
+            except BaseException as exc:
+                run_result["error"] = type(exc).__name__
+
+        thread = threading.Thread(target=run_sync, daemon=True)
+        thread.start()
+        assert provider.entered.wait(3.0)
+        run_id = service.list_runs(case_id)[0].id
+        started = time.monotonic()
+        service.begin_restore()
+        assert time.monotonic() - started < 1.5
+        service.finish_restore()
+        provider.release.set()
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
+        assert service.get_run(case_id, run_id).status is RunStatus.CANCELLED
+    finally:
+        provider.release.set()
+        service.close()
+
+    watch_provider = BlockingProvider()
+    watch_service = ScoutService(
+        data_dir=tmp_path / "restore-sync-watchlist",
+        provider=watch_provider,
+        token="test-token",
+        auto_prune=False,
+    )
+    watch_service._shutdown_timeout = 0.2
+    try:
+        watchlist = watch_service.create_watchlist(
+            name="Restore watch",
+            selector="@demo",
+            question="Anything changed?",
+            interval_seconds=60,
+        )
+        watch_result: dict[str, Any] = {}
+
+        def run_watch() -> None:
+            try:
+                watch_result["outcome"] = watch_service.run_watchlist(
+                    watchlist.id, background=False
+                )
+            except BaseException as exc:
+                watch_result["error"] = type(exc).__name__
+
+        watch_thread = threading.Thread(target=run_watch, daemon=True)
+        watch_thread.start()
+        assert watch_provider.entered.wait(3.0)
+        started = time.monotonic()
+        watch_service.begin_restore()
+        assert time.monotonic() - started < 1.5
+        watch_service.finish_restore()
+        watch_provider.release.set()
+        watch_thread.join(timeout=3.0)
+        assert not watch_thread.is_alive()
+        assert watch_service.get_watchlist(watchlist.id).last_run_status is RunStatus.CANCELLED
+    finally:
+        watch_provider.release.set()
+        watch_service.close()
+
+
+def test_restore_during_benchmark_compute_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scout.benchmarks.runner as benchmark_module
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_benchmark() -> dict[str, Any]:
+        started.set()
+        assert release.wait(5.0)
+        return {"tasks": [], "metrics": {"task_pass_rate": 1.0}}
+
+    monkeypatch.setattr(benchmark_module, "run_benchmark", slow_benchmark)
+    service = ScoutService(
+        data_dir=tmp_path / "restore-benchmark",
+        provider=DemoProvider(),
+        token="test-token",
+        auto_prune=False,
+    )
+    service._shutdown_timeout = 0.2
+    try:
+        result: dict[str, Any] = {}
+
+        def run_benchmark() -> None:
+            try:
+                result["value"] = service.run_benchmark()
+            except BaseException as exc:
+                result["error"] = type(exc).__name__
+
+        thread = threading.Thread(target=run_benchmark, daemon=True)
+        thread.start()
+        assert started.wait(3.0)
+        began = time.monotonic()
+        service.begin_restore()
+        assert time.monotonic() - began < 1.5
+        release.set()
+        thread.join(timeout=1.5)
+        assert not thread.is_alive()
+        assert "error" not in result
+        assert result["value"]["metrics"]["task_pass_rate"] == 1.0
+        assert service.latest_benchmark_results() is None
+        service.finish_restore()
+    finally:
+        release.set()
+        service.close()
