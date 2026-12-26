@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from scout import __version__
 from scout.domain.policy import (
     AutonomyMode,
     PolicyAction,
@@ -154,7 +155,7 @@ def test_osint_mcp_initialize_list_and_annotations(monkeypatch: pytest.MonkeyPat
     assert initialize is not None
     assert initialize["result"]["serverInfo"] == {
         "name": "scout-osint-mcp",
-        "version": "0.2.0",
+        "version": __version__,
     }
     assert initialize["result"]["capabilities"] == {"tools": {}}
     assert (

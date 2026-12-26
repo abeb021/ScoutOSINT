@@ -11,8 +11,14 @@
    checkout/executable paths (`%h/projects/scout-osint`, `%h/.local/bin/scout`,
    `%h/.local/share/scout`) with your actual paths.
 
-3. Create `~/.config/scout/env` (mode `0600`) with local settings. Keep secrets
-   out of the unit file and out of git:
+3. Create `~/.config/scout/env` with private directory/file modes (`0700`/`0600`)
+   for local settings. Keep secrets out of the unit file and out of git:
+
+   ```bash
+   mkdir -p ~/.config/scout
+   chmod 700 ~/.config/scout
+   install -m 600 /dev/null ~/.config/scout/env
+   ```
 
    ```dotenv
    SCOUT_DATA_DIR=/home/YOU/.local/share/scout
@@ -48,4 +54,8 @@ journalctl --user -u scout.service -f
 
 `SCOUT_WATCHLIST_INTERVAL_SECONDS` enables the in-process watchlist scheduler,
 which is preferred over a cron job because it shares the service's data lock and
-notification configuration.
+notification configuration. The service owns the data directory lock while
+running, so stop it before running standalone maintenance commands (`backup`,
+`restore`, `encrypt`, `decrypt`, or `prune` directly against the same data dir).
+SMTP port `465` uses implicit TLS; other ports require STARTTLS before
+credentials are sent.

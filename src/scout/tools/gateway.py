@@ -25,6 +25,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import Field, model_validator
 
+from .. import __version__
 from ..domain.base import NonEmptyStr, ScoutModel
 from ..domain.tools import NoiseLevel, RateLimit, ToolClass, ToolCost, ToolManifest
 from ..security.sandbox import bubblewrap_mount_args, minimal_sandbox_env
@@ -602,7 +603,7 @@ class MCPGateway:
                         {
                             "protocolVersion": "2024-11-05",
                             "capabilities": {},
-                            "clientInfo": {"name": "scout", "version": "0.1.0"},
+                            "clientInfo": {"name": "scout", "version": __version__},
                         },
                     )
                     process.request("notifications/initialized", notification=True)
@@ -678,9 +679,11 @@ class MCPGateway:
             rate_limit=override.rate_limit if override else None,
             auth_requirements=override.auth_requirements if override else [],
             retention_notes=override.retention_notes if override else None,
-            parser_version=f"{config.id}.{name}@0.1.0",
+            parser_version=f"{config.id}.{name}@{__version__}",
             output_validator=(
-                "json-schema@2020-12" if isinstance(explicit_output_schema, dict) else "json@0.1.0"
+                "json-schema@2020-12"
+                if isinstance(explicit_output_schema, dict)
+                else f"json@{__version__}"
             ),
         )
 

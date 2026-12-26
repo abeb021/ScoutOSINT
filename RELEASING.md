@@ -12,10 +12,25 @@ manual actions outside agent/CI automation.
   (`0.x.y`): minor bumps may include breaking changes, patch bumps are fixes.
 - Keep the package version synchronized in:
   - `pyproject.toml` (`[project] version`);
-  - `src/scout/__init__.py` (`__version__`);
-  - `src/scout/api/app.py` (`FastAPI(version=...)` and `/api/health` version, if
-    changed for a release);
+  - `src/scout/__init__.py` (`__version__`, the runtime source of truth);
+  - MCP server modules (`src/scout/mcp_server/server.py`, `dns_mcp/server.py`,
+    `web_mcp/server.py`, `osint_mcp/server.py`, `intel_mcp/server.py`,
+    `mcp_fixture/server.py`) and `src/scout/tools/gateway.py` derive
+    `serverInfo`/`clientInfo`/parser versions from `scout.__version__` — do not
+    hardcode version strings there; bumping `pyproject.toml` and
+    `src/scout/__init__.py` keeps them in sync;
+  - `src/scout/api/app.py` (`FastAPI(version=...)` and `/api/health` `"version"`
+    fields still contain literal package versions in the current tree — update
+    both on a release bump, or centralize them to `__version__` as a follow-up;
+    `scripts/check_release.py` verifies any literal fields match);
   - `CHANGELOG.md` (`## [Unreleased]` moved to `## [x.y.z] - YYYY-MM-DD`).
+- `scripts/check_release.py` is the release-check gate for version consistency:
+  it compares `pyproject.toml` vs `scout.__version__`, verifies the MCP/gateway
+  version sources import `scout.__version__`, checks any hardcoded
+  `api/app.py` version fields, and in isolated wheel smoke verifies each MCP
+  server's `__version__` and `initialize` `serverInfo.version` match the package
+  version. Run it before tagging (and via the manual **Release artifact check**
+  workflow) so drift fails the release.
 - Benchmark suite versions (`osint_playbooks_starter` / `osint_live_web` report
   `version: "0.2.0"`) are independent of the package version. Bump them only
   when benchmark task/result schema semantics change, and document the change in
@@ -33,9 +48,10 @@ scripts/check.sh
 scripts/check.sh --release
 ```
 
-`scripts/check.sh` runs hermetic `pytest`, Ruff lint/format, strict mypy, and
-`node --check` for static JS when Node is installed; `--release` additionally
-builds and verifies distributions. The release commit should also have green CI
+`scripts/check.sh` runs hermetic `pytest`, Ruff lint/format, strict mypy, static
+JS syntax/module/unit checks when Node is installed, and optional `tsc`;
+`--release` additionally builds and verifies distributions plus version
+consistency. The release commit should also have green CI
 (lint/type/pytest/static/JS/container jobs).
 
 ## Build and verify distributions
@@ -48,17 +64,19 @@ uv run python scripts/check_release.py --dist-dir dist
 `uv build` produces a wheel and source distribution (`scout_osint-<version>`).
 `scripts/check_release.py` verifies:
 
-- the project version matches `scout.__version__`;
+- the project version matches `scout.__version__`, MCP server/gateway modules
+  derive versions from `scout.__version__`, and any literal `api/app.py` version
+  fields match;
 - both a `.whl` and `.tar.gz` are present for that version;
-- the wheel includes the Python package, static UI assets, built-in playbook
-  JSONs, knowledge skills JSON, benchmark modules, license, and console entry
-  point;
-- the sdist includes `pyproject.toml`, `README.md`, `LICENSE`, and the `src/scout`
-  package;
+- the wheel includes the Python package, every packaged static UI asset under
+  `scout/web/static/` (HTML, CSS, and all JS modules), built-in playbook JSONs,
+  knowledge skills JSON, benchmark modules, license, and console entry point;
+- the sdist includes `pyproject.toml`, `README.md`, `LICENSE`, the `src/scout`
+  package, and every static UI asset;
 - wheel static assets do not contain forbidden product-facing demo/fixture/
   synthetic strings;
-- the wheel can be imported/extracted in isolation and exposes the package
-  version.
+- the wheel can be imported/extracted in isolation, exposes the package version,
+  and every MCP server module reports that same version via `serverInfo.version`.
 
 Compute checksums for the release notes/artifacts (do not commit `dist/`):
 
@@ -84,8 +102,11 @@ reproducible artifact check.
 
 The `Dockerfile` builds from `python:3.12-slim`, installs the package, creates a
 non-root `scout` user (UID 10001), uses `/data` for state, and runs
-`scout serve --host 0.0.0.0 --port 8765` inside the container. The Compose example
-publishes only `127.0.0.1:8765`.
+`scout serve --host 0.0.0.0 --allow-remote-ui --port 8765` inside the container.
+The explicit `--allow-remote-ui` (or `SCOUT_ALLOW_REMOTE_UI=1`) opt-in is
+required for container-internal non-loopback binding because the served page
+embeds the local owner token; the Compose example publishes only
+`127.0.0.1:8765`.
 
 ```bash
 docker compose config -q
@@ -104,8 +125,10 @@ runs `docker compose config -q`, `docker build`, and a `/api/health` smoke test.
 
 ## Tagging and release notes (maintainer)
 
-1. Update `CHANGELOG.md`, bump versions if needed, run checks, and commit
-   (`Release vX.Y.Z`).
+1. Update `CHANGELOG.md`, bump `pyproject.toml` + `src/scout/__init__.py` (and the
+   two `src/scout/api/app.py` version literals unless centralized), run checks,
+   and commit (`Release vX.Y.Z`). Confirm `scripts/check_release.py` passes as
+   the release-check step before tagging.
 2. Build artifacts and record checksums (above).
 3. Create an annotated tag: `git tag -a vX.Y.Z -m "ScoutOSINT vX.Y.Z"`.
 4. Push the commit and tag (`git push origin main`, `git push origin vX.Y.Z`) —
