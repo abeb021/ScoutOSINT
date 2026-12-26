@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import math
+import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from typing import cast
 
 from .domain.events import EventEnvelope, EventType
 
@@ -18,6 +21,114 @@ DEFAULT_FALLBACK_POLL_INTERVAL = 1.0
 DEFAULT_EVENT_BATCH_LIMIT = 200
 
 TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_CANCELLED})
+
+
+async def _resolve[T](value: T | Awaitable[T]) -> T:
+    """Await async callbacks while keeping synchronous callers supported."""
+
+    if inspect.isawaitable(value):
+        return await cast(Awaitable[T], value)
+    return value
+
+
+class CaseEventHub:
+    """Share one store event subscription and version wake-ups per case.
+
+    Multiple SSE clients can wait on the same hub instead of each subscribing
+    and polling independently. Appends wake every registered waiter; each client
+    still tracks its own ``after_seq`` cursor for exact ordering and duplicates.
+    """
+
+    def __init__(
+        self,
+        *,
+        event_version: Callable[[], int],
+        subscribe: Callable[[Callable[[int], None]], Callable[[], None]],
+    ) -> None:
+        self._lock = threading.Lock()
+        self._version = 0
+        self._closed = False
+        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._unsubscribe = subscribe(self._on_event)
+        self._observe_version(event_version())
+
+    def _observe_version(self, version: int) -> None:
+        with self._lock:
+            if version > self._version:
+                self._version = version
+
+    def _on_event(self, version: int) -> None:
+        with self._lock:
+            if version <= self._version or self._closed:
+                return
+            self._version = version
+        self._wake_waiters()
+
+    def _wake_waiters(self) -> None:
+        with self._lock:
+            waiters = tuple(self._waiters)
+        for loop, waiter in waiters:
+            try:
+                loop.call_soon_threadsafe(waiter.set)
+            except RuntimeError:
+                continue
+
+    def current_version(self) -> int:
+        with self._lock:
+            return self._version
+
+    async def wait_for_change(
+        self,
+        version: int,
+        wait_seconds: float,
+        *,
+        stop_check: Callable[[], bool] | None = None,
+        stop_poll_interval: float = 0.1,
+    ) -> None:
+        """Wait for a version change, timeout, or service stop."""
+
+        if wait_seconds <= 0 or self.current_version() != version:
+            return
+        loop = asyncio.get_running_loop()
+        waiter = asyncio.Event()
+        entry = (loop, waiter)
+        with self._lock:
+            if self._closed:
+                return
+            self._waiters.add(entry)
+        try:
+            if self.current_version() != version:
+                return
+            deadline = loop.time() + wait_seconds
+            while True:
+                if waiter.is_set() or self.current_version() != version:
+                    return
+                if stop_check is not None and stop_check():
+                    return
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                timeout = remaining
+                if stop_check is not None:
+                    timeout = min(timeout, stop_poll_interval)
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout)
+                except TimeoutError:
+                    continue
+        finally:
+            with self._lock:
+                self._waiters.discard(entry)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._unsubscribe()
+        except Exception:
+            pass
+        self._wake_waiters()
 
 
 def validate_stream_params(
@@ -60,22 +171,25 @@ def _is_terminal_for_run(event: EventEnvelope, run_id: str | None) -> bool:
 
 
 async def sse_event_stream(
-    fetch_events: Callable[[int, str | None], Sequence[EventEnvelope]],
+    fetch_events: Callable[
+        [int, str | None],
+        Sequence[EventEnvelope] | Awaitable[Sequence[EventEnvelope]],
+    ],
     *,
     after_seq: int = 0,
     run_id: str | None = None,
     timeout_seconds: float = DEFAULT_STREAM_TIMEOUT,
-    terminal_check: Callable[[], bool] | None = None,
+    terminal_check: Callable[[], bool | Awaitable[bool]] | None = None,
     heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
     fallback_poll_interval: float = DEFAULT_FALLBACK_POLL_INTERVAL,
-    event_version: Callable[[], int] | None = None,
+    event_version: Callable[[], int | Awaitable[int]] | None = None,
     wait_for_change: Callable[[int, float], Awaitable[None]] | None = None,
     batch_limit: int | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     disconnected: Callable[[], Awaitable[bool]] | None = None,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Yield SSE frames for events after ``after_seq`` until terminal/timeout.
 
     The generator uses the supplied ``fetch_events(after_seq, run_id)`` callback
@@ -97,9 +211,9 @@ async def sse_event_stream(
         while True:
             if disconnected is not None and await disconnected():
                 return
-            version = event_version() if event_version is not None else None
+            version = await _resolve(event_version()) if event_version is not None else None
             while True:
-                batch = fetch_events(last_seq, run_id)
+                batch = await _resolve(fetch_events(last_seq, run_id))
                 batch_size = len(batch)
                 if batch_size == 0:
                     break
@@ -116,7 +230,7 @@ async def sse_event_stream(
                     break
                 if batch_limit is None or batch_size < batch_limit:
                     break
-            if terminal_check is not None and terminal_check():
+            if terminal_check is not None and await _resolve(terminal_check()):
                 return
             now = clock()
             if now >= deadline:

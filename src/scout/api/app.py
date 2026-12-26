@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import html
 import os
 import secrets
 import shutil
 import tempfile
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -46,6 +46,7 @@ from ..streaming import (
     DEFAULT_EVENT_BATCH_LIMIT,
     DEFAULT_STREAM_TIMEOUT,
     TERMINAL_EVENT_TYPES,
+    CaseEventHub,
     sse_event_stream,
     validate_stream_params,
 )
@@ -119,6 +120,78 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
     if len(chunks) == 1:
         return chunks[0]
     return b"".join(chunks)
+
+
+_TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset(
+    {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+)
+
+
+class _CaseStreamHub:
+    """Per-case SSE coordinator shared by concurrent stream clients."""
+
+    def __init__(self, store: Any) -> None:
+        self.store = store
+        self.events = CaseEventHub(
+            event_version=store.event_version,
+            subscribe=store.subscribe_events,
+        )
+        self.clients = 0
+        self._terminal_cache: dict[
+            tuple[str, int],
+            tuple[RunStatus | None, bool],
+        ] = {}
+        self._terminal_lock = threading.Lock()
+
+    async def fetch_events(
+        self,
+        after_seq: int,
+        run_id: str | None,
+    ) -> list[Any]:
+        result: list[Any] = await run_in_threadpool(
+            self.store.list_events,
+            after_seq=after_seq,
+            run_id=run_id,
+            limit=DEFAULT_EVENT_BATCH_LIMIT,
+        )
+        return result
+
+    async def terminal_check(self, run_id: str) -> bool:
+        result: bool = await run_in_threadpool(self._terminal_check_sync, run_id)
+        return result
+
+    def _terminal_check_sync(self, run_id: str) -> bool:
+        with self._terminal_lock:
+            version = self.events.current_version()
+            key = (run_id, version)
+            cached = self._terminal_cache.get(key)
+            if cached is not None:
+                return cached[0] in _TERMINAL_RUN_STATUSES and cached[1]
+            run = self.store.get_run(run_id)
+            status = run.status if run is not None else None
+            if status not in _TERMINAL_RUN_STATUSES:
+                self._remember_terminal(key, (status, False))
+                return False
+            found = self.store.has_terminal_event_for_run(
+                run_id,
+                TERMINAL_EVENT_TYPES,
+            )
+            result = (status, bool(found))
+            self._remember_terminal(key, result)
+            return result[1]
+
+    def _remember_terminal(
+        self,
+        key: tuple[str, int],
+        result: tuple[RunStatus | None, bool],
+    ) -> None:
+        self._terminal_cache[key] = result
+        if len(self._terminal_cache) > 128:
+            for old_key in list(self._terminal_cache)[: len(self._terminal_cache) - 64]:
+                self._terminal_cache.pop(old_key, None)
+
+    def close(self) -> None:
+        self.events.close()
 
 
 async def _spool_limited_body(request: Request, limit: int) -> tuple[Path, int, bool]:
@@ -241,6 +314,8 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.service = svc
+    stream_hubs: dict[tuple[str, int], _CaseStreamHub] = {}
+    stream_hubs_lock = threading.Lock()
     app.add_middleware(SecurityGuardMiddleware)
 
     @app.exception_handler(KeyError)
@@ -854,85 +929,52 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         timeout_seconds: float = DEFAULT_STREAM_TIMEOUT,
     ) -> StreamingResponse:
         service_obj = current_service(request)
-        store = service_obj.manager.get_store(case_id)
+        store = await run_in_threadpool(lambda: service_obj.manager.get_store(case_id))
         validate_stream_params(after_seq=after_seq, timeout_seconds=timeout_seconds)
         if run_id is not None:
-            service_obj.get_run(case_id, run_id)
+            await run_in_threadpool(service_obj.get_run, case_id, run_id)
 
-        terminal_statuses = {
-            RunStatus.COMPLETED,
-            RunStatus.FAILED,
-            RunStatus.CANCELLED,
-        }
-        terminal_cache: dict[str, Any] = {
-            "version": -1,
-            "status": None,
-            "terminal_version": -1,
-            "has_terminal": False,
-        }
+        hub_key = (case_id, id(store))
+        with stream_hubs_lock:
+            hub = stream_hubs.get(hub_key)
+            if hub is None:
+                hub = _CaseStreamHub(store)
+                stream_hubs[hub_key] = hub
+            hub.clients += 1
 
-        def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
-            return store.list_events(
-                after_seq=after,
-                run_id=requested_run_id,
-                limit=DEFAULT_EVENT_BATCH_LIMIT,
-            )
+        async def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
+            if service_obj.stopping or service_obj.closed:
+                return []
+            try:
+                return await hub.fetch_events(after, requested_run_id)
+            except RuntimeError:
+                if service_obj.stopping or service_obj.closed:
+                    return []
+                raise
 
-        def terminal_check() -> bool:
+        async def terminal_check() -> bool:
             if run_id is None:
                 return False
-            version = store.event_version()
-            status = terminal_cache["status"]
-            if version != terminal_cache["version"] or status not in terminal_statuses:
-                run = store.get_run(run_id)
-                status = run.status if run is not None else None
-                if version != terminal_cache["version"]:
-                    terminal_cache["version"] = version
-                    terminal_cache["terminal_version"] = -1
-                    terminal_cache["has_terminal"] = False
-                terminal_cache["status"] = status
-            if status not in terminal_statuses:
-                return False
-            if terminal_cache["terminal_version"] == version:
-                return bool(terminal_cache["has_terminal"])
-            found = store.has_terminal_event_for_run(run_id, TERMINAL_EVENT_TYPES)
-            terminal_cache["terminal_version"] = version
-            terminal_cache["has_terminal"] = found
-            return found
+            if service_obj.stopping or service_obj.closed:
+                return True
+            try:
+                return await hub.terminal_check(run_id)
+            except RuntimeError:
+                if service_obj.stopping or service_obj.closed:
+                    return True
+                raise
 
         async def disconnected() -> bool:
-            if await request.is_disconnected():
+            if service_obj.stopping or service_obj.closed:
                 return True
-            stopping = getattr(service_obj, "stopping", None)
-            if stopping is not None:
-                is_set = getattr(stopping, "is_set", None)
-                if callable(is_set) and is_set():
-                    return True
-                if stopping is True:
-                    return True
-            return False
-
-        loop = asyncio.get_running_loop()
-        event_signal = asyncio.Event()
-
-        def _on_event_appended(_version: int) -> None:
-            try:
-                loop.call_soon_threadsafe(event_signal.set)
-            except RuntimeError:
-                pass
-
-        unsubscribe = store.subscribe_events(_on_event_appended)
+            return await request.is_disconnected()
 
         async def wait_for_change(version: int, wait_seconds: float) -> None:
-            if store.event_version() != version:
-                return
-            event_signal.clear()
-            if store.event_version() != version:
-                return
-            try:
-                await asyncio.wait_for(event_signal.wait(), wait_seconds)
-            except TimeoutError:
-                return
+            await hub.events.wait_for_change(
+                version,
+                wait_seconds,
+                stop_check=lambda: service_obj.stopping or service_obj.closed,
+            )
 
         generator = sse_event_stream(
             fetch_events,
@@ -940,7 +982,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             run_id=run_id,
             timeout_seconds=timeout_seconds,
             terminal_check=terminal_check,
-            event_version=store.event_version,
+            event_version=hub.events.current_version,
             wait_for_change=wait_for_change,
             batch_limit=DEFAULT_EVENT_BATCH_LIMIT,
             disconnected=disconnected,
@@ -951,7 +993,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 async for frame in generator:
                     yield frame
             finally:
-                unsubscribe()
+                with stream_hubs_lock:
+                    hub.clients = max(0, hub.clients - 1)
+                    remove_hub = hub.clients == 0
+                    if remove_hub and stream_hubs.get(hub_key) is hub:
+                        stream_hubs.pop(hub_key, None)
+                if remove_hub:
+                    hub.close()
 
         return StreamingResponse(
             event_generator(),
