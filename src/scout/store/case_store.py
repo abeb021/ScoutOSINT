@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import weakref
 import zipfile
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -60,6 +61,8 @@ __all__ = [
 ]
 
 SCHEMA_VERSION = "2"
+_EVIDENCE_FINGERPRINT_CACHE_LIMIT = 2048
+_VERIFIED_EVIDENCE_TEXT_CACHE_LIMIT = 64
 
 _MIGRATIONS: tuple[tuple[str, str], ...] = (
     (
@@ -379,6 +382,12 @@ class CaseStore:
         self._closed = False
         self._db_files_secured = False
         self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
+        self._evidence_fingerprint_cache: OrderedDict[
+            str, tuple[str, str, int, tuple[int, int, int] | None, str]
+        ] = OrderedDict()
+        self._verified_evidence_text_cache: OrderedDict[str, tuple[tuple[int, int, int], str]] = (
+            OrderedDict()
+        )
         self._event_condition = threading.Condition()
         self._event_version = 0
         self._event_subscribers: set[Callable[[int], None]] = set()
@@ -415,6 +424,8 @@ class CaseStore:
             conn = self._conn
             self._conn = None
             self._map_cache.clear()
+            self._evidence_fingerprint_cache.clear()
+            self._verified_evidence_text_cache.clear()
             if conn is not None:
                 try:
                     if getattr(conn, "in_transaction", False):
@@ -1093,6 +1104,95 @@ class CaseStore:
             ).fetchall()
         return [EvidenceRecord.model_validate_json(row["data_json"]) for row in reversed(rows)]
 
+    def get_cached_evidence_fingerprint(
+        self,
+        record: EvidenceRecord,
+        *,
+        file_signature: tuple[int, int, int] | None = None,
+    ) -> str | None:
+        """Return a cached content fingerprint for an unchanged evidence record/blob."""
+
+        with self._lock:
+            entry = self._evidence_fingerprint_cache.get(record.id)
+            if entry is None:
+                return None
+            blob_ref, sha256, size_bytes, signature, fingerprint = entry
+            if (
+                blob_ref != record.blob_ref
+                or sha256 != record.sha256
+                or size_bytes != record.size_bytes
+                or (file_signature is not None and signature != file_signature)
+            ):
+                self._evidence_fingerprint_cache.pop(record.id, None)
+                return None
+            self._evidence_fingerprint_cache.move_to_end(record.id)
+            return fingerprint
+
+    def cache_evidence_fingerprint(
+        self,
+        record: EvidenceRecord,
+        fingerprint: str,
+        *,
+        file_signature: tuple[int, int, int] | None = None,
+    ) -> None:
+        """Persist a bounded in-memory content fingerprint cache on this store."""
+
+        with self._lock:
+            self._evidence_fingerprint_cache[record.id] = (
+                record.blob_ref,
+                record.sha256,
+                record.size_bytes,
+                file_signature,
+                fingerprint,
+            )
+            self._evidence_fingerprint_cache.move_to_end(record.id)
+            while len(self._evidence_fingerprint_cache) > _EVIDENCE_FINGERPRINT_CACHE_LIMIT:
+                self._evidence_fingerprint_cache.popitem(last=False)
+
+    def read_verified_evidence_text(self, blob_ref: str) -> str | None:
+        """Read and integrity-verify an evidence blob with a bounded LRU cache.
+
+        The cache key includes the file's mtime/size/inode signature, so a
+        tampered or replaced blob forces a fresh integrity-checked read and is
+        rejected by ``BlobStore.get`` when its digest no longer matches.
+        """
+
+        try:
+            path = self.blobs.path(blob_ref)
+            stat = path.stat()
+        except (OSError, ValueError):
+            with self._lock:
+                self._verified_evidence_text_cache.pop(blob_ref, None)
+            return None
+        signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        with self._lock:
+            cached = self._verified_evidence_text_cache.get(blob_ref)
+            if cached is not None:
+                cached_signature, cached_text = cached
+                if cached_signature == signature:
+                    self._verified_evidence_text_cache.move_to_end(blob_ref)
+                    return cached_text
+                self._verified_evidence_text_cache.pop(blob_ref, None)
+        try:
+            raw = self.blobs.get(blob_ref)
+        except (OSError, ValueError):
+            with self._lock:
+                self._verified_evidence_text_cache.pop(blob_ref, None)
+            return None
+        text = raw.decode("utf-8", errors="replace")
+        try:
+            after_stat = path.stat()
+        except OSError:
+            return text
+        after_signature = (after_stat.st_mtime_ns, after_stat.st_size, after_stat.st_ino)
+        if after_signature == signature:
+            with self._lock:
+                self._verified_evidence_text_cache[blob_ref] = (signature, text)
+                self._verified_evidence_text_cache.move_to_end(blob_ref)
+                while len(self._verified_evidence_text_cache) > _VERIFIED_EVIDENCE_TEXT_CACHE_LIMIT:
+                    self._verified_evidence_text_cache.popitem(last=False)
+        return text
+
     def list_evidence_page(
         self,
         *,
@@ -1147,6 +1247,9 @@ class CaseStore:
                 raise
             self._secure_db_files_once()
             self._map_cache.clear()
+            with self._lock:
+                self._evidence_fingerprint_cache.pop(evidence_id, None)
+                self._verified_evidence_text_cache.pop(record.blob_ref, None)
             return record
 
     # -------------------------------------------------------------- attachments
@@ -1299,10 +1402,15 @@ class CaseStore:
                 )
                 return True, current
 
-    def list_runs(self) -> list[RunRecord]:
+    def list_runs(self, *, include_checkpoint: bool = True) -> list[RunRecord]:
         with self._lock:
             conn = self._connection()
-            rows = conn.execute("SELECT data_json FROM runs").fetchall()
+            if include_checkpoint:
+                rows = conn.execute("SELECT data_json FROM runs").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT json_remove(data_json, '$.checkpoint') AS data_json FROM runs"
+                ).fetchall()
         runs = [RunRecord.model_validate_json(row["data_json"]) for row in rows]
         return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
