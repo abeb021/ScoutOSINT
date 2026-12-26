@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -8,10 +9,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
-from scout.media import MediaProxy, MediaProxyError
+from scout.media import MediaProxy, MediaProxyError, MediaResult
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
 
@@ -260,3 +262,304 @@ def test_media_proxy_rejects_decode_size_without_content_length(tmp_path: Path) 
         raise AssertionError("oversized response should be rejected")
     except MediaProxyError as exc:
         assert "maximum size" in str(exc)
+
+
+def _spawn(target: Callable[[], object]) -> tuple[threading.Thread, dict[str, object]]:
+    outcome: dict[str, object] = {}
+
+    def runner() -> None:
+        try:
+            outcome["value"] = target()
+        except Exception as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def test_media_proxy_slow_fetch_does_not_block_cache_hit_or_unrelated_url(
+    tmp_path: Path,
+) -> None:
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == "/slow.png":
+            slow_started.set()
+            release_slow.wait(5)
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+        if request.url.path == "/other.png":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG_TWO)
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(
+        tmp_path / "concurrency",
+        max_cache_bytes=4096,
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        cached_url = "https://cdn.example.org/cached.png"
+        assert proxy.fetch(cached_url).from_cache is False
+
+        slow_thread, slow_outcome = _spawn(lambda: proxy.fetch("https://cdn.example.org/slow.png"))
+        try:
+            assert slow_started.wait(2.0), "slow fetch never started"
+
+            cached_thread, cached_outcome = _spawn(lambda: proxy.fetch(cached_url))
+            cached_thread.join(timeout=1.0)
+            assert not cached_thread.is_alive(), "cache hit was blocked by slow fetch"
+            assert "error" not in cached_outcome
+            cached_result = cached_outcome["value"]
+            assert isinstance(cached_result, MediaResult)
+            assert cached_result.from_cache is True
+            assert cached_result.content == PNG
+
+            other_thread, other_outcome = _spawn(
+                lambda: proxy.fetch("https://cdn.example.org/other.png")
+            )
+            other_thread.join(timeout=1.0)
+            assert not other_thread.is_alive(), "unrelated URL was blocked by slow fetch"
+            assert "error" not in other_outcome
+            other_result = other_outcome["value"]
+            assert isinstance(other_result, MediaResult)
+            assert other_result.from_cache is False
+            assert other_result.content == PNG_TWO
+        finally:
+            release_slow.set()
+            slow_thread.join(timeout=2.0)
+
+        assert "error" not in slow_outcome
+        slow_result = slow_outcome["value"]
+        assert isinstance(slow_result, MediaResult)
+        assert slow_result.content == PNG
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_same_url_fetch_coalesces(tmp_path: Path) -> None:
+    calls = {"count": 0}
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        started.set()
+        release.wait(5)
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(
+        tmp_path / "coalesce",
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        url = "https://cdn.example.org/shared.png"
+        first_thread, first_outcome = _spawn(lambda: proxy.fetch(url))
+        assert started.wait(2.0), "first fetch never started"
+        second_thread, second_outcome = _spawn(lambda: proxy.fetch(url))
+        time.sleep(0.05)
+        release.set()
+        first_thread.join(timeout=2.0)
+        second_thread.join(timeout=2.0)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+        assert "error" not in first_outcome
+        assert "error" not in second_outcome
+        assert calls["count"] == 1
+        first_result = first_outcome["value"]
+        second_result = second_outcome["value"]
+        assert isinstance(first_result, MediaResult)
+        assert isinstance(second_result, MediaResult)
+        assert {first_result.from_cache, second_result.from_cache} == {False, True}
+        assert first_result.content == PNG
+        assert second_result.content == PNG
+    finally:
+        release.set()
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_cache_hit_skips_dns_metadata_rewrite_and_content_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve_calls: list[tuple[str, int]] = []
+    calls = {"count": 0}
+
+    def resolver(host: str, port: int) -> list[str]:
+        resolve_calls.append((host, port))
+        return _resolver(host, port)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(tmp_path / "cache-hit", client=http_client, resolver=resolver)
+    try:
+        url = "https://cdn.example.org/avatar.png"
+        first = proxy.fetch(url)
+        assert first.from_cache is False
+        assert calls["count"] == 1
+        assert resolve_calls == [("cdn.example.org", 443)]
+
+        meta_files = list(proxy.meta_dir.glob("*.json"))
+        assert len(meta_files) == 1
+        meta_path = meta_files[0]
+        meta_before = meta_path.read_bytes()
+        meta_stat_before = meta_path.stat()
+
+        original_sha256 = hashlib.sha256
+        content_hashes: list[bytes] = []
+
+        def counting_sha256(data: bytes = b"") -> object:
+            if data == PNG:
+                content_hashes.append(data)
+            return original_sha256(data)
+
+        monkeypatch.setattr(hashlib, "sha256", counting_sha256)
+        second = proxy.fetch(url)
+        assert second.from_cache is True
+        assert second.content == PNG
+        assert calls["count"] == 1
+        assert resolve_calls == [("cdn.example.org", 443)]
+        assert content_hashes == []
+        assert meta_path.read_bytes() == meta_before
+        assert meta_path.stat().st_mtime_ns == meta_stat_before.st_mtime_ns
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_redirect_validates_and_resolves_once_per_hop(tmp_path: Path) -> None:
+    resolve_calls: list[tuple[str, int]] = []
+    requests: list[str] = []
+
+    def resolver(host: str, port: int) -> list[str]:
+        resolve_calls.append((host, port))
+        return _resolver(host, port)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        if request.url.path == "/redirect.png":
+            return httpx.Response(302, headers={"location": "/final.png"})
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(tmp_path / "redirect", client=http_client, resolver=resolver)
+    try:
+        result = proxy.fetch("https://cdn.example.org/redirect.png")
+        assert result.content == PNG
+        assert len(requests) == 2
+        assert resolve_calls == [("cdn.example.org", 443), ("cdn.example.org", 443)]
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_cache_hit_integrity_detects_tampered_object(tmp_path: Path) -> None:
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(tmp_path / "integrity", client=http_client, resolver=_resolver)
+    try:
+        url = "https://cdn.example.org/avatar.png"
+        first = proxy.fetch(url)
+        assert first.from_cache is False
+        object_path = proxy.objects_dir / first.sha256
+        object_path.write_bytes(PNG_TWO + b"tampered")
+
+        second = proxy.fetch(url)
+        assert second.from_cache is False
+        assert second.content == PNG
+        assert calls["count"] == 2
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_cache_hit_promotes_lru_without_metadata_rewrite(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        content = PNG if request.url.path.endswith("/one.png") else PNG_TWO
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=content)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(
+        tmp_path / "lru-hit",
+        max_cache_bytes=len(PNG) * 2,
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        url_one = "https://cdn.example.org/one.png"
+        url_two = "https://cdn.example.org/two.png"
+        url_three = "https://cdn.example.org/three.png"
+        assert proxy.fetch(url_one).from_cache is False
+        time.sleep(0.01)
+        assert proxy.fetch(url_two).from_cache is False
+        meta_one = proxy._meta_path(url_one)
+        meta_one_before = meta_one.read_bytes()
+        assert proxy.fetch(url_one).from_cache is True
+        assert meta_one.read_bytes() == meta_one_before
+
+        assert proxy.fetch(url_three).from_cache is False
+        assert proxy._meta_path(url_one).exists()
+        assert not proxy._meta_path(url_two).exists()
+        assert proxy._meta_path(url_three).exists()
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_eviction_large_shared_digest_cache(tmp_path: Path) -> None:
+    count = 300
+    data_dir = tmp_path / "eviction-stress"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    populate = MediaProxy(
+        data_dir,
+        max_cache_bytes=len(PNG) * (count + 10),
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        for index in range(count):
+            populate.fetch(f"https://cdn.example.org/image-{index}.png")
+    finally:
+        populate.close()
+
+    cache_dir = data_dir / "media_cache"
+    assert len(list((cache_dir / "meta").glob("*.json"))) == count
+    assert len(list((cache_dir / "objects").iterdir())) == 1
+
+    trim = MediaProxy(
+        data_dir,
+        max_cache_bytes=len(PNG) * 3,
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        started = time.monotonic()
+        result = trim.fetch("https://cdn.example.org/new.png")
+        elapsed = time.monotonic() - started
+        assert result.from_cache is False
+        assert elapsed < 5.0
+    finally:
+        trim.close()
+        http_client.close()
+
+    assert len(list((cache_dir / "meta").glob("*.json"))) == 3
+    assert len(list((cache_dir / "objects").iterdir())) == 1
