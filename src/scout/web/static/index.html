@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="scout-token" content="__SCOUT_TOKEN__">
-  <title>Scout — Local OSINT Harness</title>
+  <title>Scout</title>
   <script nonce="__SCOUT_NONCE__">
     (function () {
       try {
@@ -54,17 +54,16 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <div class="app-shell">
-    <aside class="sidebar" id="sidebar" aria-label="Sessions">
+    <aside class="sidebar" id="sidebar" aria-label="Cases">
       <div class="sidebar-brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <span class="brand-name">Scout</span>
-        <span class="sr-only">AI / OSINT HARNESS</span>
-        <button class="icon-btn sidebar-close-btn" id="sidebar-close-btn" type="button" title="Close sessions" aria-label="Close sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"></use></svg></button>
+        <button class="icon-btn sidebar-close-btn" id="sidebar-close-btn" type="button" title="Close sidebar" aria-label="Close sidebar"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close"></use></svg></button>
       </div>
       <div class="case-search-wrap">
-        <label class="sr-only" for="case-search">Search sessions</label>
+        <label class="sr-only" for="case-search">Search cases</label>
         <svg class="icon search-icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-        <input id="case-search" type="search" placeholder="Search" autocomplete="off" aria-label="Search sessions">
+        <input id="case-search" type="search" placeholder="Search" autocomplete="off">
       </div>
       <div class="sidebar-section-head">
         <span class="sidebar-section-label">Recent</span>
@@ -81,14 +80,14 @@
 
     <div class="workspace">
       <header class="topbar">
-        <button class="icon-btn" id="sidebar-toggle-btn" type="button" title="Sessions" aria-label="Toggle sessions" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg></button>
+        <button class="icon-btn" id="sidebar-toggle-btn" type="button" title="Toggle sidebar" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"></use></svg></button>
         <div class="topbar-current-wrap">
           <span class="topbar-current" id="topbar-case-label" title="New chat">New chat</span>
         </div>
         <button class="icon-btn" id="global-search-btn" type="button" title="Search all cases (/)" aria-label="Search all cases"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg></button>
         <details class="topbar-menu" id="topbar-menu">
-          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Session menu" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-menu-pop"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
-          <div class="topbar-menu-pop" id="topbar-menu-pop" role="menu" aria-label="Session menu">
+          <summary class="icon-btn avatar-menu-btn" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-menu-pop"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-more"></use></svg></summary>
+          <div class="topbar-menu-pop" id="topbar-menu-pop" role="menu" aria-label="Menu">
             <button class="menu-item" id="global-search-menu-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg> Search all cases</button>
             <button class="menu-item" id="open-watchlists-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-watchlist"></use></svg> Watchlists</button>
             <button class="menu-item" id="artifacts-toggle-btn" type="button" role="menuitem" title="Artifacts appear as Scout works" aria-expanded="false" aria-controls="artifacts-pane" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Artifacts <span class="menu-count hidden" id="artifact-count-badge">0</span></button>
@@ -99,7 +98,7 @@
             <button class="menu-item" id="refresh-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg> Refresh</button>
             <button class="menu-item" id="export-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-download"></use></svg> Export</button>
             <button class="menu-item" id="import-menu-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg> Import</button>
-            <button class="menu-item" id="empty-new-case-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> Advanced setup</button>
+            <button class="menu-item" id="empty-new-case-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg> New case</button>
             <button class="menu-item" id="reset-layout-btn" type="button" role="menuitem"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-panel"></use></svg> Reset layout</button>
             <div class="menu-sep" role="separator"></div>
             <button class="menu-item" id="theme-toggle-btn" type="button" role="menuitem" aria-label="Toggle light theme"><svg class="icon" aria-hidden="true" focusable="false"><use id="theme-toggle-icon" href="#i-sun"></use></svg> <span id="theme-toggle-label">Light theme</span></button>
@@ -144,7 +143,7 @@
         </section>
 
         <section id="empty-state" class="empty-state chat-empty-state">
-          <h1 class="sr-only">Start an investigation with Scout</h1>
+          <h1 class="sr-only">Start a chat with Scout</h1>
           <div class="empty-card chat-hero">
             <div class="chat-new-composer">
               <label class="sr-only" for="chat-new-input">Message Scout</label>
@@ -152,8 +151,7 @@
                 id="chat-new-input"
                 rows="2"
                 title="Drag the bottom-right corner to resize"
-                placeholder="Ask anything"
-                aria-label="Ask Scout anything"
+                placeholder="Ask a question"
               ></textarea>
               <div class="chat-new-composer-foot">
                 <div class="chat-composer-controls">
@@ -163,7 +161,7 @@
                   </select>
                   <select id="new-run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
                 </div>
-                <button class="btn btn-primary chat-send-btn" id="chat-new-send-btn" type="button" title="Send" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
+                <button class="btn btn-primary chat-send-btn" id="chat-new-send-btn" type="button" title="Send message" aria-label="Send message"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
               </div>
             </div>
           </div>
@@ -171,7 +169,7 @@
 
         <section id="case-view" class="hidden">
           <div class="session-workspace">
-            <section class="chat-pane" id="chat-pane" aria-label="Session chat">
+            <section class="chat-pane" id="chat-pane" aria-label="Chat">
               <div class="sr-only" aria-hidden="true">
                 <div id="case-id"></div>
                 <h1 id="case-title"></h1>
@@ -194,7 +192,6 @@
                     rows="1"
                     title="Drag the bottom-right corner to resize"
                     placeholder="Message"
-                    aria-label="Message Scout"
                   ></textarea>
                   <div class="chat-composer-bar">
                     <div class="chat-composer-controls">
@@ -205,7 +202,7 @@
                       <select id="run-model-select" class="model-select" title="LLM provider and model" aria-label="LLM provider and model"><option value="">Default LLM</option></select>
                       <button type="button" id="composer-delivery-btn" class="delivery-mode-btn hidden" aria-haspopup="menu" aria-controls="delivery-menu" aria-expanded="false" title="Choose how messages are delivered while the agent runs">Steer</button>
                     </div>
-                    <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send message" aria-label="Send"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
+                    <button class="btn btn-primary chat-send-btn" id="chat-message-send-btn" type="button" title="Send message" aria-label="Send message"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-up"></use></svg></button>
                   </div>
                 </div>
               </div>
@@ -252,7 +249,6 @@
                     </div>
                     <div class="row wrap gap-sm">
                       <button class="btn btn-ghost btn-sm" id="dossier-copy-ai-btn" type="button" title="Copy AI-friendly Markdown dossier">Copy AI brief</button>
-                      <div class="dossier-generated muted small" id="dossier-generated"></div>
                     </div>
                   </div>
                   <div id="dossier-body"></div>
@@ -264,13 +260,13 @@
                       <h2>Link chart</h2>
                     </div>
                     <div class="row wrap gap-sm diagram-toolbar">
-                      <button class="btn btn-primary btn-sm" id="diagram-add-entity-btn" type="button">Add identity</button>
+                      <button class="btn btn-sm" id="diagram-add-entity-btn" type="button">Add identity</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-add-relationship-btn" type="button">Add relationship</button>
                       <button class="btn btn-ghost btn-sm" id="diagram-copy-ai-btn" type="button">Copy AI brief</button>
-                      <button class="btn btn-ghost btn-sm" id="diagram-download-svg-btn" type="button">SVG</button>
-                      <button class="btn btn-ghost btn-sm" id="diagram-download-mermaid-btn" type="button">Mermaid</button>
-                      <button class="btn btn-ghost btn-sm" id="diagram-download-markdown-btn" type="button">Markdown</button>
-                      <button class="btn btn-ghost btn-sm" id="diagram-download-json-btn" type="button">JSON</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-svg-btn" type="button">Download SVG</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-mermaid-btn" type="button">Download Mermaid</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-markdown-btn" type="button">Download Markdown</button>
+                      <button class="btn btn-ghost btn-sm" id="diagram-download-json-btn" type="button">Download JSON</button>
                     </div>
                   </div>
                   <div class="identity-toolbar" id="diagram-controls" role="search" aria-label="Filter and navigate the identity graph">
@@ -413,11 +409,11 @@
                     <div class="row gap-sm wrap">
                       <button class="btn btn-ghost btn-sm" id="refresh-report-btn">Refresh</button>
                       <button class="btn btn-ghost btn-sm" id="report-copy-ai-btn" type="button">Copy AI brief</button>
-                      <button class="btn btn-primary btn-sm" id="generate-report-btn">Record report</button>
-                      <button class="btn btn-ghost btn-sm" data-download-report="json">JSON</button>
-                      <button class="btn btn-ghost btn-sm" data-download-report="markdown">Markdown</button>
-                      <button class="btn btn-ghost btn-sm" data-download-report="html">HTML</button>
-                      <button class="btn btn-ghost btn-sm" data-download-report="pdf">PDF</button>
+                      <button class="btn btn-sm" id="generate-report-btn">Generate report</button>
+                      <button class="btn btn-ghost btn-sm" data-download-report="json">Download JSON</button>
+                      <button class="btn btn-ghost btn-sm" data-download-report="markdown">Download Markdown</button>
+                      <button class="btn btn-ghost btn-sm" data-download-report="html">Download HTML</button>
+                      <button class="btn btn-ghost btn-sm" data-download-report="pdf">Download PDF</button>
                     </div>
                   </div>
                   <div id="report-body"></div>
@@ -429,7 +425,7 @@
                       <h2>Benchmark</h2>
                     </div>
                     <div class="row gap-sm wrap">
-                      <button class="btn btn-primary btn-sm" id="run-benchmark-btn">Run benchmark</button>
+                      <button class="btn btn-sm" id="run-benchmark-btn">Run benchmark</button>
                       <button class="btn btn-ghost btn-sm" id="run-live-benchmark-btn">Run live benchmark</button>
                     </div>
                   </div>
@@ -473,10 +469,10 @@
         <label class="sr-only" for="global-search-input">Search all cases</label>
         <div class="search-input-wrap">
           <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"></use></svg>
-          <input id="global-search-input" type="search" placeholder="Search cases, nodes, evidence, events, reports" autocomplete="off" spellcheck="false">
+          <input id="global-search-input" type="search" placeholder="Search cases" autocomplete="off" spellcheck="false">
         </div>
         <label class="sr-only" for="global-search-scope">Search scope</label>
-        <select id="global-search-scope" aria-label="Search scope">
+        <select id="global-search-scope">
           <option value="">All cases</option>
           <option value="current">Current case</option>
         </select>
@@ -490,7 +486,7 @@
     <div class="modal card" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
       <div class="modal-head">
         <div>
-          <h2 id="modal-title">Create investigation session</h2>
+          <h2 id="modal-title">Create case</h2>
         </div>
         <button class="btn btn-ghost btn-sm" id="close-modal-btn" type="button" title="Close dialog">Close</button>
       </div>

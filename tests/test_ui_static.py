@@ -247,7 +247,7 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
             assert response.status_code == 200, deep_link
             assert response.headers["content-type"].startswith("text/html"), deep_link
             assert 'name="scout-token" content="test-token"' in response.text
-            assert "Scout — Local OSINT Harness" in response.text
+            assert "<title>Scout</title>" in response.text
             assert 'id="artifacts-pane" class="artifacts-pane hidden"' in response.text
 
         missing_api = client.get("/api/definitely-not-a-route")
@@ -257,11 +257,11 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
 
         missing_static = client.get("/static/does-not-exist.js")
         assert missing_static.status_code == 404
-        assert "Scout — Local OSINT Harness" not in missing_static.text
+        assert "<title>Scout</title>" not in missing_static.text
 
         file_like = client.get("/favicon.ico")
         assert file_like.status_code == 404
-        assert "Scout — Local OSINT Harness" not in file_like.text
+        assert "<title>Scout</title>" not in file_like.text
 
         index = client.get("/").text
         for marker in (

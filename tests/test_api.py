@@ -73,8 +73,8 @@ def test_api_ui_auth_and_config(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         index = client.get("/")
         assert index.status_code == 200
-        assert "Scout — Local OSINT Harness" in index.text
-        assert "AI / OSINT HARNESS" in index.text
+        assert "<title>Scout</title>" in index.text
+        assert '<span class="brand-name">Scout</span>' in index.text
         assert 'name="scout-token" content="test-token"' in index.text
         for feature_marker in [
             'data-tab="dossier"',
