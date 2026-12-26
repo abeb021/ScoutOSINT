@@ -1148,7 +1148,7 @@ function renderProviderCard(profile, { builtin = false } = {}) {
   else subBits.push(profile.available ? "ready" : "needs setup");
   const actions = [];
   if (!isDefault) {
-    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider" aria-label="Use ${esc(title)} as default provider">Use</button>`);
+    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Set as default provider" aria-label="Set ${esc(title)} as default provider">Set as default</button>`);
   }
   if (!builtin) {
     actions.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
