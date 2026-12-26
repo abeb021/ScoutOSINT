@@ -147,9 +147,7 @@ def open_database(db_path: Path, passphrase: str | None) -> Any:
                 _migrate_legacy_key(db_path, passphrase)
                 conn = _connect_standard_key(db_path, passphrase)
             except Exception as legacy_exc:
-                raise RuntimeError(
-                    _open_error(db_path, encrypted=True, exc=exc)
-                ) from legacy_exc
+                raise RuntimeError(_open_error(db_path, encrypted=True, exc=exc)) from legacy_exc
         conn.row_factory = sqlcipher3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")

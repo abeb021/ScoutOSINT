@@ -612,9 +612,7 @@ def test_odd_length_non_ascii_passphrase_round_trips_with_standard_kdf(
     conn = sqlcipher3.connect(str(db_path), timeout=10)
     try:
         conn.execute(f"PRAGMA key = {_standard_key_literal(passphrase)}")
-        row = conn.execute(
-            "SELECT data_json FROM case_info WHERE id = ?", (case.id,)
-        ).fetchone()
+        row = conn.execute("SELECT data_json FROM case_info WHERE id = ?", (case.id,)).fetchone()
         assert row is not None and SECRET_TITLE in row[0]
     finally:
         conn.close()
