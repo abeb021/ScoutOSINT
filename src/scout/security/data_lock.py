@@ -8,13 +8,18 @@ so it follows the actual directory inode across ``TMPDIR`` changes, private
 ``/tmp`` mount namespaces, bind mounts, and path aliases.
 
 When the target data directory does not exist yet, the lock is held on a
-pre-creation lock file in the nearest existing ancestor directory.  Once the
-data directory is created the caller performs a gap-free :meth:`handoff`:
-acquire the in-directory lock while still holding the ancestor lock, then
-release the ancestor lock.  Existing-directory acquirers also probe ancestor
-pre-creation locks, so a directory created externally (without a caller
-handoff) cannot be claimed by a second process while the original owner still
-holds its ancestor lock.  Validation/preflight never creates the target.
+pre-creation lock file in a stable existing ancestor directory: the highest
+existing same-filesystem ancestor owned and writable by the current user (or,
+if none exists, the highest writable same-filesystem ancestor).  Newly created
+intermediate parent directories therefore cannot move the lock or split
+ownership between processes targeting the same path.  Once the data directory
+is created the caller performs a gap-free :meth:`handoff`: acquire the
+in-directory lock while still holding the ancestor lock, then release the
+ancestor lock.  Every acquirer also probes all ancestor pre-creation locks
+before and after acquiring, so a directory created externally (without a
+caller handoff) or a split ancestor cannot be claimed by a second process
+while the original owner still holds its ancestor lock.  Validation/preflight
+never creates the target.
 
 In-process ownership is tracked separately from the OS lock so a second service
 in the same process fails just like a second process would.  Maintenance helpers
@@ -96,6 +101,51 @@ def _nearest_existing_ancestor(path: Path) -> Path:
             raise FileNotFoundError(errno.ENOENT, "no existing ancestor directory", str(path))
         current = parent
     return current
+
+
+def _precreation_anchor(path: Path) -> Path:
+    """Return a stable existing ancestor for the pre-creation lock.
+
+    Walk upward from the nearest existing ancestor within the same filesystem
+    and choose the highest directory owned and writable by the current user
+    (falling back to the highest writable directory, then the nearest existing
+    ancestor).  Creating intermediate directories below the returned anchor
+    does not change this choice, so all processes targeting the same path
+    resolve to the same pre-creation lock file regardless of when parents are
+    created.
+    """
+
+    nearest = _nearest_existing_ancestor(path)
+    try:
+        nearest_info = os.lstat(nearest)
+    except OSError:
+        return nearest
+    if not stat.S_ISDIR(nearest_info.st_mode):
+        return nearest
+    uid = os.getuid()
+    highest_writable: Path | None = None
+    highest_owned_writable: Path | None = None
+    current = nearest
+    while True:
+        try:
+            info = os.lstat(current)
+        except OSError:
+            break
+        if not stat.S_ISDIR(info.st_mode) or info.st_dev != nearest_info.st_dev:
+            break
+        if os.access(current, os.W_OK | os.X_OK):
+            highest_writable = current
+            if info.st_uid == uid:
+                highest_owned_writable = current
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    if highest_owned_writable is not None:
+        return highest_owned_writable
+    if highest_writable is not None:
+        return highest_writable
+    return nearest
 
 
 def _prelock_name(target: Path, ancestor: Path) -> str:
@@ -248,11 +298,13 @@ class DataDirLock:
             except OSError:
                 pass
 
-    def _check_foreign_prelocks(self, target: Path) -> None:
+    def _check_foreign_prelocks(self, target: Path, *, ignore: Path | None = None) -> None:
         """Refuse if a pre-creation owner still holds an ancestor lock."""
 
         for ancestor in _ancestor_dirs(target):
             prelock_path = ancestor / _prelock_name(target, ancestor)
+            if ignore is not None and prelock_path == ignore:
+                continue
             flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
             try:
                 fd = os.open(prelock_path, flags)
@@ -299,7 +351,7 @@ class DataDirLock:
 
     def _acquire_prelock(self, target: Path) -> tuple[int, Path]:
         try:
-            ancestor = _nearest_existing_ancestor(target)
+            ancestor = _precreation_anchor(target)
             ancestor_fd = _open_dir_nofollow(ancestor)
         except OSError as exc:
             raise DataDirectoryLockedError(target) from exc
@@ -339,10 +391,18 @@ class DataDirLock:
                     ) != (info.st_dev, info.st_ino):
                         _unlock_and_close(fd)
                         continue
-                    return fd, prelock_path
                 except BaseException:
                     _unlock_and_close(fd)
                     raise
+                try:
+                    # Re-check every ancestor after locking.  This closes any
+                    # split-anchor window (including a parent that appeared
+                    # between ancestor resolution and lock acquisition).
+                    self._check_foreign_prelocks(target, ignore=prelock_path)
+                except BaseException:
+                    _cleanup_prelock(fd, prelock_path)
+                    raise
+                return fd, prelock_path
             raise DataDirectoryLockedError(target)
         except OSError as exc:
             raise DataDirectoryLockedError(target) from exc
@@ -370,6 +430,12 @@ class DataDirLock:
                 except OSError as exc:
                     _cleanup_prelock(prelock_fd, prelock_path)
                     raise DataDirectoryLockedError(target) from exc
+                try:
+                    self._check_foreign_prelocks(target, ignore=prelock_path)
+                except BaseException:
+                    _unlock_and_close(in_dir_fd)
+                    _cleanup_prelock(prelock_fd, prelock_path)
+                    raise
                 # Acquire the in-directory lock before releasing the ancestor
                 # lock so no second process can observe a gap.
                 _cleanup_prelock(prelock_fd, prelock_path)
@@ -415,6 +481,11 @@ class DataDirLock:
                 raise DataDirectoryLockedError(self.data_dir) from exc
             old_fd = self._fd
             old_prelock = self._prelock_path
+            try:
+                self._check_foreign_prelocks(self.data_dir, ignore=old_prelock)
+            except BaseException:
+                _unlock_and_close(in_dir_fd)
+                raise
             self._fd = in_dir_fd
             self._in_dir = True
             self._prelock_path = None

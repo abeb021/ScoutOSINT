@@ -163,12 +163,15 @@ Under `<data_dir>/`:
   descriptor with `O_CLOEXEC`/`O_NOFOLLOW`, rejecting symlink/non-owner lock
   files). Because it lives on the shared data filesystem it is independent of
   `TMPDIR`, systemd `PrivateTmp`, bind mounts, and path aliases. When the data
-  directory does not exist yet, a pre-creation lock is held in the nearest
-  existing ancestor and handed off gap-free (acquire in-dir lock, then release
-  ancestor) once the directory is created; existing-directory acquirers also
-  probe ancestor prelocks, so validation/preflight never creates the target and
-  first-time startup/restore contend for the same lock. It is held by the single
-  write-enabled `ScoutService` or maintenance process, with in-process ownership
+  directory does not exist yet, a pre-creation lock is held in a stable highest
+  existing same-filesystem owned/writable ancestor (falling back to the highest
+  writable ancestor) and handed off gap-free (acquire in-dir lock, then release
+  ancestor) once the directory is created, so newly created intermediate parent
+  directories cannot move or split the prelock; existing-directory acquirers
+  also probe ancestor prelocks, so validation/preflight never creates the target
+  and first-time startup/restore contend for the same lock. It is held by the
+  single write-enabled `ScoutService` or maintenance process, with in-process
+  ownership
   tracking so two services in one process also conflict. A second service on the
   same data dir is refused (`DataDirectoryLockedError`); CLI
   encrypt/decrypt/backup/restore/verify and secondary serve/init/prune processes
