@@ -1,7 +1,7 @@
 import { downloadReport, exportCase, generateReport, importCaseBundle, loadReport, steerActiveRun } from "./actions.js";
 import { loadBenchmark, runBenchmark, runLiveBenchmark } from "./benchmark.js";
 import { handleComposerSend, initChatJumpLatest, initComposerDeliveryMenu, resetToNewChat, sendNewChat, updateComposerState } from "./chat.js";
-import { parseAppRoute, state, syncRoute, toast } from "./core.js";
+import { isAdmin, parseAppRoute, state, syncRoute, toast } from "./core.js";
 import { initDiagramControls } from "./diagram.js";
 import { initEvidenceCompare } from "./evidence.js";
 import { renderGraphView, renderMap } from "./map.js";
@@ -11,7 +11,7 @@ import { initResizableLayout, resetResizableLayout } from "./resize.js";
 import { decideEdge, initBulkReview } from "./review.js";
 import { renderReplay, startRun } from "./runs.js";
 import { initGlobalSearch } from "./search.js";
-import { applyAppRoute, closeModal, loadCases, loadConfig, openNewCaseModal, refreshCaseData, renderCaseList, switchTab, toggleArtifactsPane } from "./shell.js";
+import { applyAppRoute, applyRoleUi, closeModal, loadCases, loadConfig, openNewCaseModal, refreshCaseData, renderCaseList, switchTab, toggleArtifactsPane } from "./shell.js";
 import { initKeyboardShortcuts } from "./shortcuts.js";
 import { stopLiveUpdates } from "./stream.js";
 import { loadMe, renderTeam } from "./team.js";
@@ -194,18 +194,8 @@ async function init() {
     overlayPointerDown = false;
   });
   document.getElementById("open-config-btn").addEventListener("click", openConfigModal);
-  document.getElementById("open-providers-btn").addEventListener("click", openProvidersModal);
-  const bannerProvidersBtn = document.getElementById("open-providers-banner-btn");
-  if (bannerProvidersBtn) bannerProvidersBtn.addEventListener("click", openProvidersModal);
-  const providerBadge = document.getElementById("provider-badge");
-  if (providerBadge) {
-    providerBadge.addEventListener("click", openProvidersModal);
-    providerBadge.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openProvidersModal();
-      }
-    });
+  if (document.getElementById("open-providers-btn")) {
+    document.getElementById("open-providers-btn").addEventListener("click", openProvidersModal);
   }
   document.getElementById("open-mcp-btn").addEventListener("click", openMCPModal);
   document.getElementById("refresh-btn").addEventListener("click", async () => {
@@ -331,9 +321,10 @@ async function init() {
     });
   });
 
-  await loadConfig();
-  await loadProviders();
   await loadMe();
+  applyRoleUi();
+  if (isAdmin()) await loadConfig();
+  await loadProviders();
   await loadCases();
   await loadBenchmark();
   window.addEventListener("popstate", () => {

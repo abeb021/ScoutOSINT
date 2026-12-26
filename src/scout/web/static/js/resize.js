@@ -323,6 +323,7 @@ function initSidebarToggle() {
       if (isNarrow()) {
         shell.classList.remove("sidebar-hidden");
         setDrawerBackgroundInert(shell.classList.contains("sidebar-open"));
+        button.setAttribute("aria-expanded", String(shell.classList.contains("sidebar-open")));
       } else {
         shell.classList.remove("sidebar-open");
         if (backdrop) backdrop.classList.add("hidden");

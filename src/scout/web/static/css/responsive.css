@@ -83,7 +83,6 @@
   .compare-grid,
   .config-grid,
   .provider-small-grid { grid-template-columns: 1fr; }
-  .ai-banner { margin: 10px 16px 0; }
   .report-summary-grid { grid-template-columns: repeat(3, 1fr); }
   .metrics-grid { grid-template-columns: repeat(2, 1fr); }
   .main { padding: 18px 16px 64px; }
@@ -93,7 +92,6 @@
 }
 
 @media (max-width: 640px) {
-  .topbar-badges { justify-content: flex-start; }
   .report-summary-grid,
   .diag-grid { grid-template-columns: repeat(2, 1fr); }
   .timeline-item { grid-template-columns: 1fr; gap: 4px; }
@@ -107,7 +105,6 @@
   .dossier-timeline-dot { display: none; }
   .run-panel-head { flex-direction: column; }
   .source-actions .btn { flex: 1 1 auto; justify-content: center; }
-  .ai-banner-copy { flex-direction: column; gap: 6px; }
   .provider-form-card { padding: 10px; }
   .steer-row { flex-wrap: wrap; }
   body .modal-overlay { padding: 10px; }

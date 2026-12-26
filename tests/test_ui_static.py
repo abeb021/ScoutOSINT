@@ -691,3 +691,64 @@ def test_final_ui_ux_polish_markers_states_and_a11y(tmp_path: Path) -> None:
         assert "#watchlists-nav-btn" in client.get("/static/js/resize.js").text
         assert "Loading session" in client.get("/static/js/shell.js").text
         assert "Move through menus" in client.get("/static/js/shortcuts.js").text
+
+
+def test_final_role_aware_ui_and_cleanup_markers(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        index = client.get("/").text
+        assert 'id="role-readonly-notice"' in index
+        for dead in (
+            "ai-fallback-banner",
+            "open-providers-banner-btn",
+            "provider-badge",
+            "actor-badge",
+        ):
+            assert dead not in index, dead
+        chat_pane = index.split('id="chat-pane"', 1)[1].split("</section>", 1)[0]
+        assert 'class="sr-only" aria-hidden="true"' not in chat_pane
+        assert 'id="case-title"' in chat_pane
+        assert 'id="case-meta"' in chat_pane
+
+        core_js = client.get("/static/js/core.js").text
+        for marker in (
+            "function actorRole",
+            "function isAdmin",
+            "function isAnalyst",
+            "function canWrite",
+            "function readOnlyMessage",
+            "function readApiError",
+        ):
+            assert marker in core_js, marker
+        shell_js = client.get("/static/js/shell.js").text
+        assert "include_checkpoint=false" in shell_js
+        assert "status ${esc(humanizeStatusLabel(c.status))}" in shell_js
+        team_js = client.get("/static/js/team.js").text
+        assert "Admin role required to manage team members." in team_js
+        assert 'api("/api/team")' in team_js
+        modals_js = client.get("/static/js/modals.js").text
+        for marker in (
+            "No sandbox (host)",
+            "Bubblewrap sandbox (recommended)",
+            "Docker container",
+            "Admin role required to view local settings and diagnostics.",
+            "Admin role required to view MCP configuration and tools.",
+        ):
+            assert marker in modals_js, marker
+        app_js = client.get("/static/js/app.js").text
+        assert "await loadMe();" in app_js
+        assert "if (isAdmin()) await loadConfig();" in app_js
+        assert app_js.index("await loadMe();") < app_js.index("if (isAdmin()) await loadConfig();")
+        search_js = client.get("/static/js/search.js").text
+        assert "showing saved results" in search_js
+        assert "server search unavailable" not in search_js
+        assert "searchNavigationFocusTarget" in search_js
+        benchmark_js = client.get("/static/js/benchmark.js").text
+        assert "/api/benchmarks/live/latest" in benchmark_js
+        assert "selectBenchmarkResult" in benchmark_js
+        watchlists_js = client.get("/static/js/watchlists.js").text
+        assert "watchlistSkipMessage" in watchlists_js
+        assert "watchlistChangeValue" in watchlists_js
+        diagram_js = client.get("/static/js/diagram.js").text
+        assert "diagramIdentityStatusMarkup" in diagram_js
+        map_js = client.get("/static/js/map.js").text
+        assert "defaultOpen" in map_js

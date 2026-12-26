@@ -341,7 +341,7 @@ function renderSearchResults() {
   const results = (Array.isArray(state.searchResults.results) ? state.searchResults.results : [])
     .filter((item) => item && typeof item === "object");
   const total = Number(state.searchResults.total || results.length) || 0;
-  const fallbackNote = state.searchFallback ? ", local fallback (server search unavailable)" : "";
+  const fallbackNote = state.searchFallback ? ", showing saved results" : "";
   status.textContent = total
     ? `${total} result${total === 1 ? "" : "s"} for "${query}"${fallbackNote}`
     : `No results for "${query}"${fallbackNote}`;
@@ -388,6 +388,17 @@ function renderSearchResults() {
       if (result) navigateToSearchResult(result);
     });
   });
+}
+
+function searchNavigationFocusTarget(tab = null) {
+  if (tab) {
+    const panel = document.getElementById(`tab-${tab}`);
+    if (panel && !panel.classList.contains("hidden")) return panel;
+  } else {
+    const composer = document.getElementById("chat-message-input");
+    if (composer && !composer.disabled) return composer;
+  }
+  return document.getElementById("main-content");
 }
 
 async function navigateToSearchResult(result) {
@@ -468,6 +479,10 @@ async function navigateToSearchResult(result) {
   } finally {
     state._routeApplying = false;
     syncRoute();
+    const focusTarget = searchNavigationFocusTarget(tab);
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -563,4 +578,4 @@ function initGlobalSearch() {
   }
 }
 
-export { SEARCH_KIND_ORDER, SEARCH_KIND_LABELS, searchDebounceTimer, highlightSearchText, searchResultFocusables, focusSearchResult, clearSearchQuery, searchActiveCaseId, updateSearchScopeSelect, openSearchOverlay, closeSearchOverlay, localSearchFallback, runGlobalSearch, searchResultGroups, renderSearchResults, navigateToSearchResult, initGlobalSearch };
+export { SEARCH_KIND_ORDER, SEARCH_KIND_LABELS, searchDebounceTimer, highlightSearchText, searchResultFocusables, focusSearchResult, clearSearchQuery, searchActiveCaseId, updateSearchScopeSelect, openSearchOverlay, closeSearchOverlay, localSearchFallback, runGlobalSearch, searchResultGroups, renderSearchResults, searchNavigationFocusTarget, navigateToSearchResult, initGlobalSearch };

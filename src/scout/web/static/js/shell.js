@@ -1,7 +1,7 @@
 import { loadReport } from "./actions.js";
 import { loadBenchmark } from "./benchmark.js";
 import { closeDeliveryMenu, processQueuedMessages, renderChat, resetToNewChat, updateComposerState } from "./chat.js";
-import { SINGLE_FLIGHT_NO_MERGE, api, createSingleFlight, esc, eventDataDirtyFlags, fmtTime, humanizeStatusLabel, mergeEventLists, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
+import { SINGLE_FLIGHT_NO_MERGE, actorRole, api, canWrite, createSingleFlight, esc, eventDataDirtyFlags, fmtTime, humanizeStatusLabel, isAdmin, isAnalyst, isViewer, mergeEventLists, parseAppRoute, prefersReducedMotion, readOnlyMessage, requireWrite, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
 import { renderDiagram } from "./diagram.js";
 import { renderDossier } from "./dossier.js";
 import { renderEvidenceCompare, renderEvidenceDetail, renderEvidenceList, selectEvidence } from "./evidence.js";
@@ -25,7 +25,10 @@ function renderCaseList() {
     return `${item.title} ${item.selector} ${item.question || ""}`.toLowerCase().includes(query);
   });
   if (!state.cases.length) {
-    container.innerHTML = `<div class="empty-note">No cases yet. Start a chat to begin.</div>`;
+    const emptyCopy = canWrite()
+      ? "No cases yet. Start a chat to begin."
+      : "No cases yet. Ask an Analyst or Admin to create one.";
+    container.innerHTML = `<div class="empty-note">${emptyCopy}</div>`;
     return;
   }
   if (!items.length) {
@@ -72,7 +75,7 @@ function renderHeader() {
   document.getElementById("case-title").textContent = c.title;
   document.getElementById("case-meta").innerHTML = `
     <span class="muted small">selector ${esc(c.selector)}</span>
-    <span class="muted small">mode ${esc(c.status)}</span>
+    ${c.status ? `<span class="muted small">status ${esc(humanizeStatusLabel(c.status))}</span>` : ""}
     <span class="muted small">created ${esc(fmtTime(c.created_at))}</span>
   `;
   const latest = state.runs[0];
@@ -97,6 +100,14 @@ function renderHeader() {
 const PRIMARY_ARTIFACT_TABS = ["dossier", "map", "diagram", "evidence", "review", "runs", "report"];
 const SECONDARY_ARTIFACT_TABS = ["benchmark", "team"];
 const ALL_ARTIFACT_TABS = [...PRIMARY_ARTIFACT_TABS, ...SECONDARY_ARTIFACT_TABS];
+
+function artifactTabAllowed(name) {
+  return name !== "team" || isAdmin();
+}
+
+function visibleSecondaryTabs() {
+  return SECONDARY_ARTIFACT_TABS.filter(artifactTabAllowed);
+}
 
 function dossierHasContent(dossier) {
   if (!dossier || typeof dossier !== "object") return false;
@@ -207,6 +218,13 @@ function resetArtifactVisibility() {
       btn.classList.remove("active");
     }
   });
+  if (!artifactTabAllowed("team")) {
+    document.querySelectorAll('.tab[data-tab="team"]').forEach((btn) => {
+      btn.classList.add("hidden");
+      btn.classList.remove("active");
+    });
+    document.getElementById("tab-team")?.classList.add("hidden");
+  }
   syncArtifactTabAria();
 }
 
@@ -235,10 +253,18 @@ function syncArtifactTabAria() {
 function updateArtifactVisibility() {
   const avail = artifactAvailability();
   const primaryTabs = PRIMARY_ARTIFACT_TABS;
+  const secondaryTabs = visibleSecondaryTabs();
   const availableTabs = primaryTabs.filter((name) => Boolean(avail[name]));
-  const forcedTab = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
+  const teamAllowed = artifactTabAllowed("team");
+  document.querySelectorAll('.tab[data-tab="team"]').forEach((btn) => {
+    btn.classList.toggle("hidden", !teamAllowed);
+    if (!teamAllowed) btn.classList.remove("active");
+  });
+  if (!teamAllowed) document.getElementById("tab-team")?.classList.add("hidden");
+  const forcedTabCandidate = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
     ? state.forcedArtifactsTab
     : null;
+  const forcedTab = forcedTabCandidate && artifactTabAllowed(forcedTabCandidate) ? forcedTabCandidate : null;
   const hasAny = availableTabs.length > 0 || Boolean(forcedTab);
   const pane = document.getElementById("artifacts-pane");
   const workspace = document.querySelector(".session-workspace");
@@ -272,7 +298,7 @@ function updateArtifactVisibility() {
   if (pane) pane.classList.toggle("hidden", !showPane);
   if (workspace) workspace.classList.toggle("artifacts-visible", showPane);
 
-  const activeIsSecondary = SECONDARY_ARTIFACT_TABS.includes(state.activeTab);
+  const activeIsSecondary = secondaryTabs.includes(state.activeTab);
   const activeValid = activeIsSecondary
     || (primaryTabs.includes(state.activeTab) && (Boolean(avail[state.activeTab]) || state.activeTab === forcedTab));
   if (!showPane) {
@@ -294,14 +320,16 @@ function updateArtifactVisibility() {
 
 function toggleArtifactsPane() {
   const avail = artifactAvailability();
-  const forcedTab = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
+  const secondaryTabs = visibleSecondaryTabs();
+  const forcedCandidate = state.forcedArtifactsTab && ALL_ARTIFACT_TABS.includes(state.forcedArtifactsTab)
     ? state.forcedArtifactsTab
     : null;
+  const forcedTab = forcedCandidate && artifactTabAllowed(forcedCandidate) ? forcedCandidate : null;
   const hasAny = PRIMARY_ARTIFACT_TABS.some((name) => Boolean(avail[name])) || Boolean(forcedTab);
   state.artifactsOpen = hasAny ? !state.artifactsOpen : false;
   if (state.artifactsOpen) {
     const current = state.activeTab;
-    const activeOk = SECONDARY_ARTIFACT_TABS.includes(current)
+    const activeOk = secondaryTabs.includes(current)
       || (PRIMARY_ARTIFACT_TABS.includes(current) && (Boolean(avail[current]) || current === forcedTab));
     if (!activeOk) {
       switchTab(PRIMARY_ARTIFACT_TABS.find((name) => Boolean(avail[name])) || forcedTab || "dossier");
@@ -405,15 +433,130 @@ function isFallbackProvider(provider) {
 function updateProviderIndicators() {
   const provider = state.config?.provider || null;
   const fallback = isFallbackProvider(provider);
-  const badge = document.getElementById("provider-badge");
-  if (badge) badge.textContent = "";
-  const banner = document.getElementById("ai-fallback-banner");
-  if (banner) banner.classList.add("hidden");
   const connectButton = document.getElementById("open-providers-btn");
   if (connectButton) connectButton.classList.toggle("is-fallback", fallback);
 }
 
+function setRoleDisabled(id, disabled, reason = "") {
+  const element = document.getElementById(id);
+  if (!element) return;
+  const next = Boolean(disabled);
+  element.disabled = next;
+  if (next) {
+    if (element.dataset.roleTitle === undefined) {
+      element.dataset.roleTitle = element.getAttribute("title") || "";
+    }
+    if (reason) element.title = reason;
+    element.setAttribute("aria-disabled", "true");
+  } else {
+    element.removeAttribute("aria-disabled");
+    if (element.dataset.roleTitle !== undefined) {
+      const original = element.dataset.roleTitle;
+      if (original) element.title = original;
+      else element.removeAttribute("title");
+      delete element.dataset.roleTitle;
+    }
+  }
+}
+
+function applyRoleUi() {
+  if (typeof document === "undefined") return;
+  const writable = canWrite();
+  const admin = isAdmin();
+  const roleReason = readOnlyMessage();
+  const notice = document.getElementById("role-readonly-notice");
+  if (notice) {
+    if (!writable) {
+      notice.textContent = state.actor
+        ? `Read-only access: ${roleReason} You can view cases, evidence, and reports.`
+        : "Role unavailable: editing is disabled until your role loads.";
+    }
+    notice.classList.toggle("hidden", writable);
+  }
+  [
+    "new-case-btn",
+    "empty-new-case-btn",
+    "chat-new-input",
+    "new-run-mode",
+    "new-run-model-select",
+    "chat-new-send-btn",
+    "chat-message-input",
+    "run-mode",
+    "run-model-select",
+    "chat-message-send-btn",
+    "composer-delivery-btn",
+    "steer-note",
+    "steer-btn",
+    "generate-report-btn",
+    "run-benchmark-btn",
+    "run-live-benchmark-btn",
+    "diagram-add-entity-btn",
+    "diagram-add-relationship-btn",
+    "run-provider",
+    "run-playbook",
+    "run-max-steps",
+    "run-budget-tool-calls",
+    "run-budget-tokens",
+    "run-budget-cost",
+    "run-budget-seconds",
+    "start-run-btn",
+    "new-watchlist-btn",
+  ].forEach((id) => setRoleDisabled(id, !writable, roleReason));
+
+  const exportBtn = document.getElementById("export-btn");
+  if (exportBtn) {
+    exportBtn.disabled = !writable;
+    exportBtn.classList.toggle("hidden", !writable);
+    if (!writable) {
+      exportBtn.title = roleReason;
+      exportBtn.setAttribute("aria-disabled", "true");
+    } else {
+      exportBtn.removeAttribute("aria-disabled");
+      exportBtn.removeAttribute("title");
+    }
+  }
+  const importBtn = document.getElementById("import-menu-btn");
+  if (importBtn) {
+    importBtn.disabled = !admin;
+    importBtn.classList.toggle("hidden", !admin);
+    if (!admin) {
+      importBtn.title = "Admin role required to import case bundles.";
+      importBtn.setAttribute("aria-disabled", "true");
+    } else {
+      importBtn.removeAttribute("aria-disabled");
+      importBtn.removeAttribute("title");
+    }
+  }
+  const importFile = document.getElementById("import-file");
+  if (importFile) importFile.disabled = !admin;
+  const configBtn = document.getElementById("open-config-btn");
+  if (configBtn) {
+    configBtn.disabled = !admin;
+    if (!admin) {
+      configBtn.title = "Admin role required to view local settings and diagnostics.";
+      configBtn.setAttribute("aria-disabled", "true");
+    } else {
+      configBtn.removeAttribute("aria-disabled");
+      configBtn.removeAttribute("title");
+    }
+  }
+  const mcpBtn = document.getElementById("open-mcp-btn");
+  if (mcpBtn) {
+    mcpBtn.disabled = !admin;
+    if (!admin) {
+      mcpBtn.title = "Admin role required to view MCP tools.";
+      mcpBtn.setAttribute("aria-disabled", "true");
+    } else {
+      mcpBtn.removeAttribute("aria-disabled");
+      mcpBtn.removeAttribute("title");
+    }
+  }
+  updateArtifactVisibility();
+  updateComposerState();
+}
+
 async function loadConfig(options = {}) {
+  if (!isAdmin()) return { ok: false, forbidden: true, error: "Admin role required to view local configuration" };
   const isCurrent = typeof options?.isCurrent === "function" ? options.isCurrent : null;
   try {
     const config = await api("/api/config");
@@ -758,7 +901,7 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent, skipCase = 
     if (flags.map) requests.push(["map", api(`/api/cases/${caseId}/map`, { signal: controller.signal })]);
     if (flags.evidence) requests.push(["evidence", api(`/api/cases/${caseId}/evidence`, { signal: controller.signal })]);
     if (flags.approvals) requests.push(["approvals", api(`/api/cases/${caseId}/approvals`, { signal: controller.signal })]);
-    if (flags.runs) requests.push(["runs", api(`/api/cases/${caseId}/runs`, { signal: controller.signal })]);
+    if (flags.runs) requests.push(["runs", api(`/api/cases/${caseId}/runs?include_checkpoint=false`, { signal: controller.signal })]);
     if (flags.identity) {
       requests.push(["identityResult", sliceRequest(`/api/cases/${caseId}/identity/candidates`, controller.signal)]);
     }
@@ -931,6 +1074,7 @@ async function pollTick() {
 }
 
 function switchTab(tab) {
+  if (!artifactTabAllowed(tab)) tab = "dossier";
   state.activeTab = tab;
   const moreMenu = document.getElementById("artifact-more-menu");
   if (moreMenu) moreMenu.classList.add("hidden");
@@ -1195,6 +1339,7 @@ function closeModal() {
 }
 
 function openNewCaseModal() {
+  if (!requireWrite()) return;
   state.modalMode = "new-case";
   openModal("Create investigation case", `
     <form id="new-case-form" class="form-grid">
@@ -1259,4 +1404,4 @@ function openNewCaseModal() {
   });
 }
 
-export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, contiguousEventCursor, fetchCaseEventsIncremental, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };
+export { renderCaseList, renderHeader, actorRole, isAdmin, isAnalyst, isViewer, canWrite, readOnlyMessage, requireWrite, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, artifactTabAllowed, visibleSecondaryTabs, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, setRoleDisabled, applyRoleUi, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, contiguousEventCursor, fetchCaseEventsIncremental, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };

@@ -387,9 +387,8 @@ a:focus-visible {
 .artifact-more-menu .tab { min-height: 34px; padding: 7px 9px; }
 .artifact-more-menu .tab:focus-visible { outline-offset: -2px; }
 
-/* Primary artifact tabs already carry a visible underline; keep active state
-   readable without relying on color alone. */
-.artifacts-pane .tab[aria-selected="true"] { font-weight: 650; }
+/* Primary artifact tabs carry a visible underline, background and color cue
+   without changing font weight on selection. */
 
 /* --------------------------------------------------------------------------
    Panels, cards, tables and empty/error states

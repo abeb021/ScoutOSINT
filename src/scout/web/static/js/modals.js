@@ -1,4 +1,4 @@
-import { TOKEN, api, esc, state, toast } from "./core.js";
+import { TOKEN, api, esc, isAdmin, readApiError, state, toast } from "./core.js";
 import { captureModalFocusToken, isFallbackProvider, loadConfig, openModal, refreshCaseData, restoreModalFocusToken } from "./shell.js";
 
 function modalRequestToken() {
@@ -41,8 +41,25 @@ function renderConfigLoadError(message = "") {
   }
 }
 
+const MCP_SANDBOX_LABELS = {
+  direct: "No sandbox (host)",
+  bubblewrap: "Bubblewrap sandbox (recommended)",
+  docker: "Docker container",
+};
+
+function mcpSandboxLabel(value) {
+  const key = String(value || "bubblewrap").trim();
+  return MCP_SANDBOX_LABELS[key] || key;
+}
+
 async function openConfigModal() {
   state.modalMode = "config";
+  if (!isAdmin()) {
+    openModal("System & diagnostics", `
+      <div class="empty-note" role="status">Admin role required to view local settings and diagnostics.</div>
+    `);
+    return;
+  }
   const config = state.config;
   if (!config) {
     renderConfigLoadError();
@@ -181,7 +198,7 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
     backupBtn.addEventListener("click", async () => {
       try {
         const response = await fetch("/api/backup", { headers: { "X-Scout-Token": TOKEN } });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw new Error(await readApiError(response));
         const blob = await response.blob();
         if (!isCurrent()) return;
         const url = URL.createObjectURL(blob);
@@ -255,6 +272,12 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
 
 async function openMCPModal() {
   state.modalMode = "mcp";
+  if (!isAdmin()) {
+    openModal("MCP servers & tools", `
+      <div class="empty-note" role="status">Admin role required to view MCP configuration and tools.</div>
+    `);
+    return;
+  }
   openModal("MCP servers & tools", `<div class="muted">Loading MCP configuration…</div>`);
   const token = modalRequestToken();
   const isCurrent = () => isCurrentModalRequest(token, "mcp");
@@ -423,7 +446,7 @@ function renderMCPModal(token = null) {
       <div class="mcp-card">
         <div class="row wrap gap-sm">
           <span class="item-card-title">${esc(server.id)}</span>
-          <span class="muted small">${esc(server.sandbox || "bubblewrap")}</span>
+          <span class="muted small">${esc(mcpSandboxLabel(server.sandbox || "bubblewrap"))}</span>
           <span class="muted small">${server.allow_network === true ? "network: allowed" : "network: none"}</span>
         </div>
         <div class="mcp-meta">
@@ -472,7 +495,7 @@ function renderMCPModal(token = null) {
             <div class="field"><label for="mcp-id">Server ID</label><input id="mcp-id" value="${esc(initial.id)}"></div>
             <div class="field"><label for="mcp-sandbox">Sandbox</label>
               <select id="mcp-sandbox" title="Default bubblewrap sandbox with network disabled.">
-                ${["direct", "bubblewrap", "docker"].map((mode) => `<option value="${mode}" ${initial.sandbox === mode ? "selected" : ""}>${mode}</option>`).join("")}
+                ${["direct", "bubblewrap", "docker"].map((mode) => `<option value="${mode}" ${initial.sandbox === mode ? "selected" : ""}>${esc(mcpSandboxLabel(mode))}</option>`).join("")}
               </select>
             </div>
           </div>
@@ -704,4 +727,4 @@ function renderMCPModal(token = null) {
 
 // ------------------------------------------------------------------ BYO AI providers
 
-export { modalRequestToken, isCurrentModalRequest, openConfigModal, openMCPModal, setMcpFormError, mcpFormDefaults, fillMCPForm, mcpFormConfig, renderMCPModal };
+export { modalRequestToken, isCurrentModalRequest, MCP_SANDBOX_LABELS, mcpSandboxLabel, openConfigModal, openMCPModal, setMcpFormError, mcpFormDefaults, fillMCPForm, mcpFormConfig, renderMCPModal };

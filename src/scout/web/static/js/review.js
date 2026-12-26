@@ -1,5 +1,5 @@
 import { decideFinding, loadReport, resolveApproval } from "./actions.js";
-import { api, esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, signatureHash, state, toast } from "./core.js";
+import { api, canWrite, esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, readOnlyMessage, signatureHash, state, toast } from "./core.js";
 import { refreshCaseData, schedulePoll } from "./shell.js";
 
 function reviewRenderSignature() {
@@ -69,6 +69,7 @@ function reviewRenderSignature() {
     edges,
     candidates,
     Boolean(state.bulkReviewRunning),
+    Boolean(canWrite()),
     state.identityError || "",
   ]);
 }
@@ -84,6 +85,7 @@ function renderReview(options = {}) {
     state.reviewSelectedApprovals = [];
     state.reviewSelectedFindings = [];
   }
+  const writable = canWrite();
   const pending = state.approvals.filter((item) => item.status === "pending");
   const pendingApprovalIds = new Set(pending.map((item) => item.id));
   state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => pendingApprovalIds.has(id));
@@ -94,21 +96,27 @@ function renderReview(options = {}) {
   } else {
     approvalsBox.innerHTML = pending.map((item) => {
       const checked = state.reviewSelectedApprovals.includes(item.id);
-      return `
-      <div class="item-card">
-        <div class="review-select-line">
+      const controls = writable
+        ? `<div class="review-select-line">
           <input type="checkbox" id="bulk-approval-select-${esc(item.id)}" data-review-approval-select="${esc(item.id)}" ${checked ? "checked" : ""} aria-label="Select approval ${esc(item.id)} for bulk decision">
           <label for="bulk-approval-select-${esc(item.id)}">Select for bulk decision</label>
-        </div>
+        </div>`
+        : "";
+      const actions = writable
+        ? `<div class="item-card-actions">
+          <input id="approval-note-${esc(item.id)}" placeholder="Optional decision note…" aria-label="Decision note for ${esc(item.tool_id)}">
+          <button class="btn btn-green btn-sm" data-approve="${esc(item.id)}">Approve</button>
+          <button class="btn btn-danger btn-sm" data-deny="${esc(item.id)}">Deny</button>
+        </div>`
+        : "";
+      return `
+      <div class="item-card">
+        ${controls}
         <div class="item-card-title">${esc(item.tool_id)}</div>
         <div class="item-card-meta">approval ${esc(item.id)}, run ${esc(item.run_id)}, ${esc(fmtTime(item.created_at))}</div>
         <p class="muted small" style="margin-top:6px">${esc(item.rationale || "Analyst approval required")}</p>
         <pre class="raw" style="margin-top:8px;max-height:120px">${esc(JSON.stringify(item.arguments, null, 2))}</pre>
-        <div class="item-card-actions">
-          <input id="approval-note-${esc(item.id)}" placeholder="Optional decision note…" aria-label="Decision note for ${esc(item.tool_id)}">
-          <button class="btn btn-green btn-sm" data-approve="${esc(item.id)}">Approve</button>
-          <button class="btn btn-danger btn-sm" data-deny="${esc(item.id)}">Deny</button>
-        </div>
+        ${actions}
       </div>
     `;
     }).join("");
@@ -222,9 +230,9 @@ function renderReview(options = {}) {
           </div>
           ${signalsHtml}
           <div class="suggestion-reasons">${reasons.map(esc).join(", ")}</div>
-          <div class="item-card-actions">
+          ${writable ? `<div class="item-card-actions">
             <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc(reasons.join("; "))}">Create candidate link</button>
-          </div>
+          </div>` : ""}
         </div>
       `;
     }).join("")}`;
@@ -257,12 +265,12 @@ function renderReview(options = {}) {
             <span class="item-card-title">${esc(left.name)} to ${esc(right.name)}</span>
           </div>
           <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) to ${esc(right.name)} (${esc(edge.target_id)}), ${esc(edge.id)}${edge.note ? `, ${esc(edge.note)}` : ""}</div>
-          <input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…" aria-label="Analyst note for identity edge ${esc(edge.id)}">
+          ${writable ? `<input id="edge-note-${esc(edge.id)}" placeholder="Analyst note…" aria-label="Analyst note for identity edge ${esc(edge.id)}">
           <div class="item-card-actions">
             <button class="btn btn-green btn-sm" data-edge-decision="confirm" data-edge="${esc(edge.id)}">Confirm match</button>
             <button class="btn btn-danger btn-sm" data-edge-decision="reject" data-edge="${esc(edge.id)}">Reject</button>
             <button class="btn btn-ghost btn-sm" data-edge-decision="needs_review" data-edge="${esc(edge.id)}">Needs review</button>
-          </div>
+          </div>` : ""}
         </div>
       `;
     }).join("");
@@ -290,6 +298,7 @@ function updateBulkReviewBar() {
   const approvalCount = state.reviewSelectedApprovals.length;
   const findingCount = state.reviewSelectedFindings.length;
   const running = Boolean(state.bulkReviewRunning);
+  const writable = canWrite();
   const bar = document.getElementById("bulk-review-bar");
   if (bar) bar.setAttribute("aria-busy", running ? "true" : "false");
   const status = document.getElementById("bulk-review-status");
@@ -297,21 +306,23 @@ function updateBulkReviewBar() {
     const bits = [];
     if (approvalCount) bits.push(`${approvalCount} approval${approvalCount === 1 ? "" : "s"}`);
     if (findingCount) bits.push(`${findingCount} finding${findingCount === 1 ? "" : "s"}`);
-    status.textContent = running
-      ? "Applying bulk decisions…"
-      : bits.length
-        ? `Selected ${bits.join(" and ")} for bulk review.`
-        : "Select pending approvals or findings for bulk review.";
+    status.textContent = !writable
+      ? "Read-only role: approval decisions require an Analyst role."
+      : running
+        ? "Applying bulk decisions…"
+        : bits.length
+          ? `Selected ${bits.join(" and ")} for bulk review.`
+          : "Select pending approvals or findings for bulk review.";
   }
   const setDisabled = (id, disabled) => {
     const button = document.getElementById(id);
     if (button) button.disabled = Boolean(disabled);
   };
-  setDisabled("bulk-approve-approvals", running || approvalCount === 0);
-  setDisabled("bulk-deny-approvals", running || approvalCount === 0);
-  setDisabled("bulk-confirm-findings", running || findingCount === 0);
-  setDisabled("bulk-reject-findings", running || findingCount === 0);
-  setDisabled("bulk-clear-review", running || (approvalCount === 0 && findingCount === 0));
+  setDisabled("bulk-approve-approvals", !writable || running || approvalCount === 0);
+  setDisabled("bulk-deny-approvals", !writable || running || approvalCount === 0);
+  setDisabled("bulk-confirm-findings", !writable || running || findingCount === 0);
+  setDisabled("bulk-reject-findings", !writable || running || findingCount === 0);
+  setDisabled("bulk-clear-review", !writable || running || (approvalCount === 0 && findingCount === 0));
 }
 
 function clearReviewSelection() {
@@ -335,6 +346,10 @@ function showBulkReviewResult(message, options = {}) {
 
 async function bulkResolveApprovals(approved) {
   if (state.bulkReviewRunning || !state.activeCaseId) return;
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const caseId = state.activeCaseId;
   const pendingIds = new Set(state.approvals.filter((item) => item.status === "pending").map((item) => item.id));
   const ids = state.reviewSelectedApprovals.filter((id) => pendingIds.has(id));
@@ -383,6 +398,10 @@ async function bulkResolveApprovals(approved) {
 
 async function bulkDecideFindings(decision) {
   if (state.bulkReviewRunning || !state.activeCaseId) return;
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   const caseId = state.activeCaseId;
   const pendingIds = new Set((state.map?.nodes || [])
     .filter((node) => node.kind === "finding" && node.status !== "confirmed" && node.status !== "rejected")
@@ -457,6 +476,10 @@ function entityInfo(entityId) {
 }
 
 async function proposeIdentityCandidate(sourceId, targetId, score, reasons) {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   try {
     await api(`/api/cases/${state.activeCaseId}/identity/propose`, {
       method: "POST",
@@ -475,12 +498,16 @@ async function proposeIdentityCandidate(sourceId, targetId, score, reasons) {
 }
 
 async function decideEdge(edgeId, decision, note) {
+  if (!canWrite()) {
+    toast(readOnlyMessage(), true);
+    return;
+  }
   try {
     await api(`/api/cases/${state.activeCaseId}/edge-decisions`, {
       method: "POST",
       body: { edge_id: edgeId, decision, note: note || null },
     });
-    toast(`Identity edge decision recorded: ${decision}`);
+    toast(`Identity edge decision recorded: ${humanizeStatusLabel(decision)}`);
     await refreshCaseData(false);
     if (state.activeTab === "report") await loadReport(true);
   } catch (error) {
@@ -490,7 +517,7 @@ async function decideEdge(edgeId, decision, note) {
 
 function findingCard(node, withActions) {
   const statusClass = node.status === "rejected" ? "fail" : "status-awaiting_approval";
-  const actions = withActions ? `
+  const actions = withActions && canWrite() ? `
     <div class="review-select-line">
       <input type="checkbox" id="bulk-finding-select-${esc(node.id)}" data-review-finding-select="${esc(node.id)}" ${state.reviewSelectedFindings.includes(node.id) ? "checked" : ""} aria-label="Select finding ${esc(node.id)} for bulk decision">
       <label for="bulk-finding-select-${esc(node.id)}">Select for bulk decision</label>

@@ -196,6 +196,8 @@ test("benchmark errors distinguish load and run failures and label stale results
     benchmarkAvailable: state.benchmarkAvailable,
     benchmarkError: state.benchmarkError,
     benchmarkErrorKind: state.benchmarkErrorKind,
+    benchmarkSuite: state.benchmarkSuite,
+    actor: state.actor,
   };
   const container = {
     innerHTML: "",
@@ -219,6 +221,8 @@ test("benchmark errors distinguish load and run failures and label stale results
     state.benchmarkAvailable = false;
     state.benchmarkError = "";
     state.benchmarkErrorKind = "";
+    state.benchmarkSuite = "hermetic";
+    state.actor = { id: "test-admin", name: "Test Admin", role: "admin", owner: true };
     globalThis.fetch = async () => errorResponse(503, "service unavailable");
     await loadBenchmark();
     assert.match(container.innerHTML, /Could not load benchmark: service unavailable/);
@@ -265,6 +269,8 @@ test("benchmark errors distinguish load and run failures and label stale results
       benchmarkAvailable: snapshot.benchmarkAvailable,
       benchmarkError: snapshot.benchmarkError,
       benchmarkErrorKind: snapshot.benchmarkErrorKind,
+      benchmarkSuite: snapshot.benchmarkSuite,
+      actor: snapshot.actor,
     });
     resetRenderCache();
   }

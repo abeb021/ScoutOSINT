@@ -1,6 +1,6 @@
 import { loadReport } from "./actions.js";
 import { readRunOptions, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, signatureHash, state, statusMarkup, syncRoute, toast } from "./core.js";
+import { api, canWrite, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, requireWrite, signatureHash, state, statusMarkup, syncRoute, toast } from "./core.js";
 import { providerLabelForRun } from "./providers.js";
 import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
@@ -139,17 +139,22 @@ function renderRuns() {
   if (!state.runs.length) {
     list.innerHTML = `<div class="empty-note">No runs yet. Start a run from the composer.</div>`;
   } else {
+    const writable = canWrite();
     list.innerHTML = state.runs.map((run) => {
       const canPause = ["running", "awaiting_approval"].includes(run.status);
       const canResume = ["paused", "awaiting_approval"].includes(run.status);
       const canCancel = !["completed", "failed", "cancelled"].includes(run.status);
       const buttons = [];
-      if (canResume) buttons.push(`<button class="btn btn-green btn-sm" data-resume="${esc(run.id)}">Resume</button>`);
-      if (canPause) buttons.push(`<button class="btn btn-amber btn-sm" data-pause="${esc(run.id)}">Pause</button>`);
-      if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
+      if (writable) {
+        if (canResume) buttons.push(`<button class="btn btn-green btn-sm" data-resume="${esc(run.id)}">Resume</button>`);
+        if (canPause) buttons.push(`<button class="btn btn-amber btn-sm" data-pause="${esc(run.id)}">Pause</button>`);
+        if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
+      }
       buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect run</button>`);
-      buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
-      if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Review branch changes</button>`);
+      if (writable) {
+        buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
+        if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Review branch changes</button>`);
+      }
       return `
         <div class="run-item">
           <div class="run-item-head">
@@ -265,6 +270,7 @@ function buildBranchChanges(mapDiff) {
 }
 
 async function openBranchMergePanel(runId) {
+  if (!requireWrite()) return;
   const caseId = state.activeCaseId;
   if (!caseId || !runId) return;
   const run = state.runs.find((item) => item.id === runId);
@@ -553,6 +559,7 @@ function branchMergeResultMarkup(bd) {
 
 async function submitBranchMerge(bd, body) {
   if (!bd || bd.merging || !state.activeCaseId) return;
+  if (!requireWrite()) return;
   const caseId = state.activeCaseId;
   bd.merging = true;
   bd.mergeError = "";
@@ -589,6 +596,7 @@ async function submitBranchMerge(bd, body) {
 async function mergeBranchSelection() {
   const bd = state.branchDiff;
   if (!bd || bd.merging || !state.activeCaseId) return;
+  if (!requireWrite()) return;
   if (!bd.mapDiff) {
     await submitBranchMerge(bd, { conflict_policy: state.branchConflictPolicy || "prefer_branch" });
     return;
@@ -611,7 +619,7 @@ async function mergeBranchSelection() {
 }
 
 async function startRun() {
-  if (!state.activeCaseId) return;
+  if (!state.activeCaseId || !requireWrite()) return;
   const button = document.getElementById("start-run-btn");
   if (button) button.disabled = true;
   try {
@@ -631,6 +639,7 @@ async function startRun() {
 }
 
 async function runAction(runId, action) {
+  if (!requireWrite()) return;
   try {
     await api(`/api/cases/${state.activeCaseId}/runs/${runId}/${action}`, { method: "POST" });
     toast(`Run ${action} requested`);
@@ -642,6 +651,7 @@ async function runAction(runId, action) {
 }
 
 async function forkRun(runId) {
+  if (!requireWrite()) return;
   try {
     const run = await api(`/api/cases/${state.activeCaseId}/runs/${runId}/fork`, {
       method: "POST",
@@ -655,6 +665,7 @@ async function forkRun(runId) {
 }
 
 async function mergeRun(runId, options = null) {
+  if (!requireWrite()) return null;
   try {
     const request = { method: "POST" };
     if (options && options.body) request.body = options.body;

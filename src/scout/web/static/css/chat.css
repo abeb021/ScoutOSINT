@@ -140,39 +140,6 @@
   border-radius: 0;
   box-shadow: none;
 }
-.chat-pane-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
-  width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.chat-pane-title {
-  min-width: 0;
-  flex: 1 1 200px;
-}
-.chat-pane-title h1 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 3px 0 5px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.chat-pane-title .case-meta { gap: 4px; }
-.chat-pane-title .case-meta .pill {
-  font-size: 11px;
-  padding: 1px 6px;
-  background: transparent;
-  border-color: var(--border);
-  color: var(--muted);
-}
-.chat-pane-head .case-actions { align-items: center; flex-shrink: 0; }
 .run-status-pill {
   font-family: var(--sans);
   font-size: 11px;
@@ -202,21 +169,6 @@
 .chat-msg { display: flex; gap: 9px; max-width: 100%; min-width: 0; }
 .chat-msg.user { justify-content: flex-end; }
 .chat-msg.assistant { justify-content: flex-start; align-items: flex-start; }
-.chat-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  display: grid;
-  place-items: center;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
 .chat-bubble {
   border-radius: 10px;
   padding: 8px 11px;
@@ -270,7 +222,6 @@
   padding: 0 2px;
 }
 .chat-msg.user .chat-msg-meta { justify-content: flex-end; }
-.chat-bubble-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 
 /* Investigation activity / steps ----------------------------------------- */
 .chat-activity-wrap { margin-left: 35px; max-width: calc(100% - 35px); min-width: 0; }
