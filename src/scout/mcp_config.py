@@ -27,6 +27,31 @@ from .tools.gateway import (
 )
 
 _PLACEHOLDER_FULL = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-.*)?\}$")
+_PLACEHOLDER_ANY = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]*))?\}")
+_SECRET_TOKEN_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{10,}"),
+    re.compile(
+        r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|authorization)"
+        r"\s*[=:]\s*(?!\$\{)[^\s'\"]+"
+    ),
+)
+_SECRET_FLAGS = {
+    "--api-key",
+    "--apikey",
+    "--auth-token",
+    "--access-token",
+    "--password",
+    "--passwd",
+    "--secret",
+    "--token",
+}
 
 
 class MCPTemplate(ScoutModel):
@@ -541,9 +566,13 @@ class MCPConfigStore:
         if not isinstance(raw, list):
             raise ValueError(f"invalid MCP config file {path}: expected list or servers object")
         configs = [MCPServerConfig.model_validate(item) for item in raw]
+        validate_unique_server_ids(configs)
         return configs or default_mcp_configs()
 
     def save(self, configs: list[MCPServerConfig]) -> None:
+        validate_unique_server_ids(configs)
+        for config in configs:
+            validate_config_for_api(config)
         with self._lock:
             payload = [config.model_dump(mode="json") for config in configs]
             secure_write_text(
@@ -604,25 +633,92 @@ class MCPConfigStore:
             return True
 
 
+def _looks_like_literal_secret(value: str) -> bool:
+    return any(pattern.search(value) for pattern in _SECRET_TOKEN_PATTERNS)
+
+
+def _has_malformed_placeholder(value: str) -> bool:
+    stripped = _PLACEHOLDER_ANY.sub("", value)
+    return "${" in stripped
+
+
+def _mask_value(value: str) -> str:
+    if _looks_like_literal_secret(value):
+        return "***"
+    if _PLACEHOLDER_FULL.match(value):
+        return value
+    return value
+
+
+def _mask_env_value(value: str) -> str:
+    if _looks_like_literal_secret(value):
+        return "***"
+    return value if _PLACEHOLDER_FULL.match(value) else "***"
+
+
+def validate_unique_server_ids(configs: list[MCPServerConfig]) -> None:
+    seen: set[str] = set()
+    for config in configs:
+        if config.id in seen:
+            raise ValueError(f"duplicate MCP server id: {config.id}")
+        seen.add(config.id)
+
+
 def mask_server_config(config: MCPServerConfig) -> dict[str, Any]:
-    """Mask literal env values in API output; placeholders remain visible."""
+    """Mask literal env/argv secrets in API output; placeholders remain visible."""
 
     data = config.model_dump(mode="json")
     env = dict(data.get("env") or {})
-    data["env"] = {
-        key: (value if _PLACEHOLDER_FULL.match(str(value)) else "***") for key, value in env.items()
-    }
+    data["env"] = {key: _mask_env_value(str(value)) for key, value in env.items()}
+    data["args"] = [_mask_value(str(arg)) for arg in data.get("args") or []]
+    data["command"] = _mask_value(str(data.get("command") or ""))
     return data
 
 
 def validate_config_for_api(config: MCPServerConfig) -> None:
-    """Reject raw secret values sent via the config UI; require ${ENV_VAR} refs."""
+    """Validate user-supplied configs before persistence.
+
+    Env values must be ``${ENV_VAR}`` style references (no raw literals), argv
+    must not embed literal secret-looking values, and all referenced env vars
+    must be set or have ``:-`` defaults. Prevents storing secrets or configs
+    that cannot resolve at reload time.
+    """
 
     for key, value in config.env.items():
-        if not _PLACEHOLDER_FULL.match(str(value)):
+        if not _PLACEHOLDER_FULL.match(str(value)) or _looks_like_literal_secret(str(value)):
             raise ValueError(
                 f"env value for '{key}' must be an environment reference like ${{{key}}}"
             )
+    if _has_malformed_placeholder(str(config.command)):
+        raise ValueError("command contains a malformed environment reference")
+    for arg in config.args:
+        if _has_malformed_placeholder(arg):
+            raise ValueError("args contain a malformed environment reference")
+    if _looks_like_literal_secret(str(config.command)):
+        raise ValueError("command must not contain a literal secret; use an environment reference")
+    for index, arg in enumerate(config.args):
+        if _looks_like_literal_secret(arg):
+            raise ValueError("args must not contain a literal secret; use an environment reference")
+        flag, sep, inline_value = arg.partition("=")
+        if flag.lower() in _SECRET_FLAGS:
+            if sep:
+                if inline_value and "${" not in inline_value:
+                    raise ValueError(
+                        f"value for {flag} must be an environment reference like ${{ENV_VAR}}"
+                    )
+            elif index + 1 < len(config.args):
+                next_arg = config.args[index + 1]
+                if next_arg and "${" not in next_arg and not next_arg.startswith("-"):
+                    raise ValueError(
+                        f"value for {flag} must be an environment reference like ${{ENV_VAR}}"
+                    )
+    missing = unresolved_env_references(config)
+    if missing:
+        raise ValueError(
+            "unresolved environment reference(s): "
+            + ", ".join(missing)
+            + "; set the variable(s) or add defaults like ${VAR:-}"
+        )
 
 
 def check_sandbox_available(config: MCPServerConfig) -> tuple[bool, str]:
@@ -656,7 +752,7 @@ def test_server_config(config: MCPServerConfig) -> dict[str, Any]:
         return result
     try:
         resolved = resolve_server_config(config)
-    except ValueError as exc:
+    except (ToolGatewayError, ValueError, OSError) as exc:
         result["error"] = str(exc)
         return result
     gateway = MCPGateway([resolved], timeout=min(config.timeout_seconds, 10.0))

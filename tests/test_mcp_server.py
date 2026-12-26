@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from scout.tools.gateway import MCPGateway, MCPServerConfig, ToolGatewayError
+from scout.tools.gateway import MCPGateway, MCPServerConfig, SandboxMode, ToolGatewayError
 
 READ_ONLY_TOOL_NAMES = {
     "scout_list_cases",
@@ -78,6 +78,7 @@ def test_scout_mcp_server_exposes_case_workflow(tmp_path: Path) -> None:
         id="scout",
         command=sys.executable,
         args=["-m", "scout.mcp_server.server"],
+        sandbox=SandboxMode.DIRECT,
         env={
             "SCOUT_DATA_DIR": str(tmp_path / "data"),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),

@@ -12,7 +12,7 @@ from scout.providers.base import LLMProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
 from scout.store.models import RunStatus
-from scout.tools.gateway import MCPGateway, MCPServerConfig, ToolOverride
+from scout.tools.gateway import MCPGateway, MCPServerConfig, SandboxMode, ToolOverride
 
 
 @contextmanager
@@ -94,6 +94,7 @@ def test_per_tool_rate_limit_enforced_between_calls(tmp_path: Path) -> None:
                 id="fixture",
                 command="/run/current-system/sw/bin/python3",
                 args=["-m", "scout.mcp_fixture.server"],
+                sandbox=SandboxMode.DIRECT,
                 tool_overrides={
                     "search_username": ToolOverride(
                         rate_limit=RateLimit(max_calls=1, per_seconds=60)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scout.benchmarks.live import _compute_live_metrics, run_live_benchmark
 from scout.providers.demo import DemoProvider
-from scout.tools.gateway import MCPServerConfig
+from scout.tools.gateway import MCPServerConfig, SandboxMode
 
 
 def test_live_benchmark_runs_snapshots_and_cache_reuse(tmp_path: Path) -> None:
@@ -15,6 +15,7 @@ def test_live_benchmark_runs_snapshots_and_cache_reuse(tmp_path: Path) -> None:
             id="fixture",
             command=sys.executable,
             args=["-m", "scout.mcp_fixture.server"],
+            sandbox=SandboxMode.DIRECT,
         )
     ]
     first = run_live_benchmark(
