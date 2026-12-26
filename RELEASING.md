@@ -23,6 +23,11 @@ manual actions outside agent/CI automation.
     fields still contain literal package versions in the current tree — update
     both on a release bump, or centralize them to `__version__` as a follow-up;
     `scripts/check_release.py` verifies any literal fields match);
+  - `src/scout/runtime/engine.py` still falls back to a literal
+    `f"{server_id}.{tool_name}@0.1.0"` parser version when a manifest supplies no
+    `parser_version` — update that fallback on a release bump (or centralize it
+    to `__version__`) until removed; `scripts/check_release.py` does not
+    currently check this fallback;
   - `CHANGELOG.md` (`## [Unreleased]` moved to `## [x.y.z] - YYYY-MM-DD`).
 - `scripts/check_release.py` is the release-check gate for version consistency:
   it compares `pyproject.toml` vs `scout.__version__`, verifies the MCP/gateway
@@ -51,8 +56,9 @@ scripts/check.sh --release
 `scripts/check.sh` runs hermetic `pytest`, Ruff lint/format, strict mypy, static
 JS syntax/module/unit checks when Node is installed, and optional `tsc`;
 `--release` additionally builds and verifies distributions plus version
-consistency. The release commit should also have green CI
-(lint/type/pytest/static/JS/container jobs).
+consistency. The release commit should also have green CI (lint/type, one pytest
+run including static/forbidden-substring tests after Node.js setup, JS
+syntax/module/unit, and container jobs).
 
 ## Build and verify distributions
 
@@ -102,17 +108,17 @@ reproducible artifact check.
 
 The `Dockerfile` builds from `python:3.12-slim`, installs the package, creates a
 non-root `scout` user (UID 10001), uses `/data` for state, and runs
-`scout serve --host 0.0.0.0 --allow-remote-ui --port 8765` inside the container.
-The explicit `--allow-remote-ui` (or `SCOUT_ALLOW_REMOTE_UI=1`) opt-in is
-required for container-internal non-loopback binding because the served page
-embeds the local owner token; the Compose example publishes only
-`127.0.0.1:8765`.
+`scout serve --host 0.0.0.0 --port 8765` inside the container without a
+hardcoded remote-UI opt-in. Non-loopback binding requires explicit
+`SCOUT_ALLOW_REMOTE_UI=1` (set by `docker-compose.yml`) or `--allow-remote-ui`
+because the served page embeds the local owner token; both the Compose example
+and the smoke command publish only `127.0.0.1:8765`.
 
 ```bash
 docker compose config -q
 docker build --tag scout-osint:<version> .
-docker run --rm --name scout-release-smoke -p 127.0.0.1:18765:8765 scout-osint:<version>
-# In another terminal:
+docker run --rm --name scout-release-smoke -e SCOUT_ALLOW_REMOTE_UI=1 -p 127.0.0.1:18765:8765 scout-osint:<version>
+# In another terminal (returns 200 only when ready; 503 if degraded/restoring):
 curl -fsS http://127.0.0.1:18765/api/health
 docker stop scout-release-smoke
 ```
@@ -125,10 +131,11 @@ runs `docker compose config -q`, `docker build`, and a `/api/health` smoke test.
 
 ## Tagging and release notes (maintainer)
 
-1. Update `CHANGELOG.md`, bump `pyproject.toml` + `src/scout/__init__.py` (and the
-   two `src/scout/api/app.py` version literals unless centralized), run checks,
-   and commit (`Release vX.Y.Z`). Confirm `scripts/check_release.py` passes as
-   the release-check step before tagging.
+1. Update `CHANGELOG.md`, bump `pyproject.toml` + `src/scout/__init__.py` (and
+   the two `src/scout/api/app.py` version literals plus the
+   `src/scout/runtime/engine.py` parser-version fallback unless centralized), run
+   checks, and commit (`Release vX.Y.Z`). Confirm `scripts/check_release.py`
+   passes as the release-check step before tagging.
 2. Build artifacts and record checksums (above).
 3. Create an annotated tag: `git tag -a vX.Y.Z -m "ScoutOSINT vX.Y.Z"`.
 4. Push the commit and tag (`git push origin main`, `git push origin vX.Y.Z`) —
