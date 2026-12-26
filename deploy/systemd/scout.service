@@ -24,10 +24,25 @@ EnvironmentFile=-%h/.config/scout/env
 ExecStart=%h/.local/bin/scout serve --host 127.0.0.1 --port 8765 --data-dir %h/.local/share/scout --log-level info
 Restart=on-failure
 RestartSec=5
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
 ReadWritePaths=%h/.local/share/scout
 
 [Install]
