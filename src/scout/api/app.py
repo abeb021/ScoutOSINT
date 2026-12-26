@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from .. import __version__
 from ..attachment_sandbox import sanitize_filename
 from ..branch_ops import MergeConflictError
 from ..dossier import format_dossier_markdown
@@ -305,7 +306,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     docs_enabled = _api_docs_enabled()
     app = FastAPI(
         title="Scout AI Local API",
-        version="0.1.0",
+        version=__version__,
         description="Local-first, auditable agentic OSINT harness API.",
         lifespan=lifespan,
         docs_url="/docs" if docs_enabled else None,
@@ -431,7 +432,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             "status": "ok" if ready else "degraded",
             "ready": ready,
             "service": "scout-local-api",
-            "version": "0.1.0",
+            "version": __version__,
             "schema_version": SCHEMA_VERSION,
         }
         return JSONResponse(status_code=200 if ready else 503, content=payload)

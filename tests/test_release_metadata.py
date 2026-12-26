@@ -31,14 +31,23 @@ def test_release_version_sources_match_pyproject() -> None:
     assert f'__version__ = "{version}"' in init_text
 
     app_text = (ROOT / "src/scout/api/app.py").read_text(encoding="utf-8")
+    assert "from .. import __version__" in app_text
+    assert re.search(r"\bversion\s*=\s*__version__", app_text)
+    assert re.search(r'"version"\s*:\s*__version__', app_text)
     app_versions = [
         *re.findall(r'\bversion\s*=\s*["\']([^"\']+)["\']', app_text),
         *re.findall(r'"version"\s*:\s*["\']([^"\']+)["\']', app_text),
     ]
-    if app_versions:
-        assert set(app_versions) == {version}
-    else:
-        assert "__version__" in app_text
+    assert app_versions == []
+
+    engine_text = (ROOT / "src/scout/runtime/engine.py").read_text(encoding="utf-8")
+    assert "from .. import __version__" in engine_text
+    assert re.search(
+        r"manifest\.parser_version\s+or\s+"
+        r'f"\{manifest\.server_id\}\.\{manifest\.name\}@\{__version__\}"',
+        engine_text,
+    )
+    assert re.findall(r"@([0-9]+\.[0-9]+\.[0-9]+)", engine_text) == []
 
 
 def test_release_checks_require_all_packaged_static_assets() -> None:

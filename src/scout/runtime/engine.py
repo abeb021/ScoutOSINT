@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 
+from .. import __version__
 from ..domain.base import Actor, new_id, utc_now
 from ..domain.events import EventType
 from ..domain.evidence import EvidenceRecord
@@ -1209,7 +1210,7 @@ class RunEngine:
             tool_call_id=tool_call_id,
             tool_inputs=arguments,
             parser_version=(
-                manifest.parser_version or f"{manifest.server_id}.{manifest.name}@0.1.0"
+                manifest.parser_version or f"{manifest.server_id}.{manifest.name}@{__version__}"
             ),
             retention_policy=self.retention_policy,
             expires_at=expires_at,

@@ -63,6 +63,8 @@ __all__ = [
 SCHEMA_VERSION = "2"
 _EVIDENCE_FINGERPRINT_CACHE_LIMIT = 2048
 _VERIFIED_EVIDENCE_TEXT_CACHE_LIMIT = 64
+_MAP_CACHE_LIMIT = 16
+_STORE_CACHE_LIMIT = 16
 
 _MIGRATIONS: tuple[tuple[str, str], ...] = (
     (
@@ -463,7 +465,7 @@ class CaseStore:
         self._db_files_secured = False
         self._verify_only = verify_only
         self._data_lock = data_lock
-        self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
+        self._map_cache: OrderedDict[tuple[str, str | None], _MapProjection] = OrderedDict()
         self._evidence_fingerprint_cache: OrderedDict[
             str, tuple[str, str, int, tuple[int, int, int] | None, str]
         ] = OrderedDict()
@@ -1148,6 +1150,18 @@ class CaseStore:
         state.last_seq = latest_seq
         return state
 
+    def _cache_map_projection_locked(
+        self,
+        key: tuple[str, str | None],
+        state: _MapProjection,
+    ) -> None:
+        """Store one map projection and evict the least-recently-used branch."""
+
+        self._map_cache[key] = state
+        self._map_cache.move_to_end(key)
+        while len(self._map_cache) > _MAP_CACHE_LIMIT:
+            self._map_cache.popitem(last=False)
+
     def _update_map_cache_for_event(self, event: EventEnvelope) -> None:
         for key in list(self._map_cache):
             case_id, branch_id = key
@@ -1179,9 +1193,11 @@ class CaseStore:
             conn = self._connection()
             latest = self._latest_seq_for_conn(conn)
             state = self._map_cache.get(key)
+            if state is not None:
+                self._map_cache.move_to_end(key)
             if state is None or latest < state.last_seq:
                 state = self._build_projection(conn, branch_id, latest_seq=latest)
-                self._map_cache[key] = state
+                self._cache_map_projection_locked(key, state)
             elif latest > state.last_seq:
                 try:
                     rebuild = False
@@ -1198,7 +1214,7 @@ class CaseStore:
                         state.last_seq = event.seq
                     if rebuild:
                         state = self._build_projection(conn, branch_id, latest_seq=latest)
-                        self._map_cache[key] = state
+                        self._cache_map_projection_locked(key, state)
                     elif state.last_seq < latest:
                         state.last_seq = latest
                 except BaseException:
@@ -1760,8 +1776,14 @@ class StoreManager:
         self.cases_dir = (
             ensure_private_dir(self.data_dir / "cases") if create else self.data_dir / "cases"
         )
-        self._stores: dict[str, CaseStore] = {}
+        self._stores: OrderedDict[str, CaseStore] = OrderedDict()
         self._lock = threading.RLock()
+        self._opens_cond = threading.Condition(self._lock)
+        self._closing = False
+        self._active_opens = 0
+        self._active_open_threads: dict[int, int] = {}
+        self._generation = 0
+        self._case_generations: dict[str, int] = {}
         self.last_list_errors: list[dict[str, str]] = []
         self._verify_only = verify_only
         self._data_lock = data_lock
@@ -1776,24 +1798,69 @@ class StoreManager:
     def close(self) -> None:
         """Close and clear every cached case store."""
 
-        with self._lock:
-            stores = list(self._stores.values())
-            self._stores.clear()
-            for store in stores:
-                store.close()
+        with self._opens_cond:
+            while self._closing:
+                self._opens_cond.wait()
+            self._closing = True
+            try:
+                own_opens = self._active_open_threads.get(threading.get_ident(), 0)
+                while self._active_opens > own_opens:
+                    self._opens_cond.wait()
+                self._generation += 1
+                self._case_generations.clear()
+                stores = list(self._stores.values())
+                self._stores.clear()
+                for store in stores:
+                    store.close()
+            finally:
+                self._closing = False
+                self._opens_cond.notify_all()
 
     def invalidate(self, case_id: str | None = None) -> None:
         """Close cached store(s) so the next access reopens from disk."""
 
         with self._lock:
             if case_id is None:
+                self._generation += 1
+                self._case_generations.clear()
                 stores = list(self._stores.values())
                 self._stores.clear()
             else:
+                self._case_generations[case_id] = self._case_generations.get(case_id, 0) + 1
                 store = self._stores.pop(case_id, None)
                 stores = [store] if store is not None else []
             for store in stores:
                 store.close()
+
+    def _insert_store_locked(self, case_id: str, store: CaseStore) -> list[CaseStore]:
+        """Insert a store into the bounded LRU cache and return evicted stores.
+
+        The caller holds ``self._lock`` and closes the returned stores after
+        releasing the manager lock so eviction I/O cannot stall unrelated work.
+        """
+
+        evicted: list[CaseStore] = []
+        existing = self._stores.get(case_id)
+        if existing is not None and existing is not store:
+            self._stores.pop(case_id, None)
+            evicted.append(existing)
+        self._stores[case_id] = store
+        self._stores.move_to_end(case_id)
+        while len(self._stores) > _STORE_CACHE_LIMIT:
+            _, old = self._stores.popitem(last=False)
+            if old is not store:
+                evicted.append(old)
+        return evicted
+
+    def _leave_open_locked(self) -> None:
+        self._active_opens -= 1
+        thread_id = threading.get_ident()
+        remaining = self._active_open_threads.get(thread_id, 1) - 1
+        if remaining:
+            self._active_open_threads[thread_id] = remaining
+        else:
+            self._active_open_threads.pop(thread_id, None)
+        self._opens_cond.notify_all()
 
     def event_version(self, case_id: str) -> int:
         """Return the in-process event version for a case store."""
@@ -1867,38 +1934,113 @@ class StoreManager:
                 Actor.ANALYST,
                 {"node": question_node.model_dump(mode="json")},
             )
-            self._stores[case_id] = store
-            return case
+            evicted = self._insert_store_locked(case_id, store)
+        for old in evicted:
+            old.close()
+        return case
 
     def get_store(self, case_id: str) -> CaseStore:
         self._validate_case_id(case_id)
-        with self._lock:
-            cached = self._stores.get(case_id)
+        while True:
+            cached: CaseStore | None = None
+            generation = 0
+            case_generation = 0
+            with self._opens_cond:
+                while self._closing:
+                    self._opens_cond.wait()
+                cached = self._stores.get(case_id)
+                if cached is not None:
+                    if cached.closed:
+                        self._stores.pop(case_id, None)
+                        cached = None
+                    else:
+                        self._stores.move_to_end(case_id)
+                generation = self._generation
+                case_generation = self._case_generations.get(case_id, 0)
+                if cached is None:
+                    case_dir = self.case_dir(case_id)
+                    if not (case_dir / "case.sqlite").exists():
+                        raise KeyError(f"case not found: {case_id}")
+                    self._active_opens += 1
+                    thread_id = threading.get_ident()
+                    self._active_open_threads[thread_id] = (
+                        self._active_open_threads.get(thread_id, 0) + 1
+                    )
             if cached is not None:
-                if cached.closed:
-                    self._stores.pop(case_id, None)
-                else:
-                    if not self._verify_only:
+                if not self._verify_only:
+                    try:
                         cached.ensure_schema()
-                    return cached
-            case_dir = self.case_dir(case_id)
-            if not (case_dir / "case.sqlite").exists():
-                raise KeyError(f"case not found: {case_id}")
-            store = CaseStore(
-                case_dir,
-                passphrase=self.passphrase,
-                migrate=False,
-                verify_only=self._verify_only,
-                data_lock=self._data_lock,
-            )
+                    except RuntimeError:
+                        with self._lock:
+                            if self._stores.get(case_id) is cached:
+                                self._stores.pop(case_id, None)
+                        continue
+                with self._lock:
+                    if (
+                        self._stores.get(case_id) is cached
+                        and not cached.closed
+                        and self._generation == generation
+                        and self._case_generations.get(case_id, 0) == case_generation
+                    ):
+                        self._stores.move_to_end(case_id)
+                        return cached
+                    if self._stores.get(case_id) is cached and cached.closed:
+                        self._stores.pop(case_id, None)
+                continue
+
+            store: CaseStore | None = None
+            released = False
             try:
+                case_dir = self.case_dir(case_id)
+                store = CaseStore(
+                    case_dir,
+                    passphrase=self.passphrase,
+                    migrate=False,
+                    verify_only=self._verify_only,
+                    data_lock=self._data_lock,
+                )
                 if not self._verify_only:
                     store.ensure_schema()
+                evicted: list[CaseStore] = []
+                stale = False
+                winner: CaseStore | None = None
+                with self._opens_cond:
+                    self._leave_open_locked()
+                    released = True
+                    if (
+                        self._generation != generation
+                        or self._case_generations.get(case_id, 0) != case_generation
+                    ):
+                        stale = True
+                    else:
+                        existing = self._stores.get(case_id)
+                        if existing is not None and not existing.closed:
+                            self._stores.move_to_end(case_id)
+                            winner = existing
+                        else:
+                            if existing is not None:
+                                self._stores.pop(case_id, None)
+                                evicted.append(existing)
+                            evicted.extend(self._insert_store_locked(case_id, store))
+                if stale:
+                    store.close()
+                    store = None
+                    continue
+                if winner is not None:
+                    store.close()
+                    store = None
+                    continue
+                for old in evicted:
+                    old.close()
+                return store
             except BaseException:
-                store.close()
+                if store is not None:
+                    store.close()
                 raise
-            self._stores[case_id] = store
-            return store
+            finally:
+                if not released:
+                    with self._opens_cond:
+                        self._leave_open_locked()
 
     def _case_db_entries(self) -> list[Path]:
         if not self.cases_dir.exists():
@@ -1915,48 +2057,74 @@ class StoreManager:
         with self._lock:
             return len(self._case_db_entries())
 
+    def _cached_store_for_listing(self, case_id: str) -> CaseStore | None:
+        with self._lock:
+            cached = self._stores.get(case_id)
+            if cached is None:
+                return None
+            if cached.closed:
+                self._stores.pop(case_id, None)
+                return None
+            self._stores.move_to_end(case_id)
+            return cached
+
+    def _read_case_for_listing(
+        self,
+        path: Path,
+    ) -> tuple[CaseRecord | None, str | None]:
+        case_id = path.name
+        for _attempt in range(2):
+            cached = self._cached_store_for_listing(case_id)
+            if cached is not None:
+                try:
+                    return cached.get_case(), None
+                except Exception as exc:
+                    if cached.closed:
+                        # Concurrent invalidation closed the cached store; retry.
+                        continue
+                    with self._lock:
+                        if self._stores.get(case_id) is cached:
+                            self._stores.pop(case_id, None)
+                    cached.close()
+                    return None, str(exc)
+            transient: CaseStore | None = None
+            try:
+                # Listing must stay read-only: open without running migrations;
+                # get_store() migrates lazily when needed. Transient stores are
+                # closed immediately so listing many cases never retains
+                # connections.
+                transient = CaseStore(path, passphrase=self.passphrase, migrate=False)
+                return transient.get_case(), None
+            except Exception as exc:
+                return None, str(exc)
+            finally:
+                if transient is not None:
+                    transient.close()
+        return None, "case store was invalidated while listing"
+
     def list_cases_with_errors(self) -> tuple[list[CaseRecord], list[dict[str, str]]]:
         """List readable cases, returning per-case errors for corrupt stores."""
 
         cases: list[CaseRecord] = []
         errors: list[dict[str, str]] = []
-        with self._lock:
-            for path in self._case_db_entries():
-                case_id = path.name
-                new_store: CaseStore | None = None
-                cached = self._stores.get(case_id)
-                if cached is not None and cached.closed:
-                    self._stores.pop(case_id, None)
-                    cached = None
-                try:
-                    if cached is None:
-                        # Listing must stay read-only: open without running
-                        # migrations; get_store() migrates lazily when needed.
-                        new_store = CaseStore(path, passphrase=self.passphrase, migrate=False)
-                        case = new_store.get_case()
-                        self._stores[case_id] = new_store
-                    else:
-                        case = cached.get_case()
-                    cases.append(case)
-                except Exception as exc:
-                    if new_store is not None:
-                        new_store.close()
-                    elif cached is not None:
-                        self._stores.pop(case_id, None)
-                        cached.close()
-                    errors.append(
-                        {
-                            "case_id": case_id,
-                            "path": str(path),
-                            "error": str(exc),
-                        }
-                    )
-            if not cases and errors and self.passphrase is not None:
-                auth_errors = [
-                    item["error"] for item in errors if "wrong passphrase" in item["error"].lower()
-                ]
-                if auth_errors:
-                    raise RuntimeError(auth_errors[0])
+        for path in self._case_db_entries():
+            case, error = self._read_case_for_listing(path)
+            if case is not None:
+                cases.append(case)
+            else:
+                errors.append(
+                    {
+                        "case_id": path.name,
+                        "path": str(path),
+                        "error": error or "unknown case listing error",
+                    }
+                )
+        if not cases and errors and self.passphrase is not None:
+            auth_errors = [
+                item["error"] for item in errors if "wrong passphrase" in item["error"].lower()
+            ]
+            if auth_errors:
+                raise RuntimeError(auth_errors[0])
         cases.sort(key=lambda c: c.created_at, reverse=True)
         return cases, errors
 
@@ -2260,7 +2428,9 @@ class StoreManager:
                 for attachment in attachments.values():
                     store.save_attachment(attachment)
                 with self._lock:
-                    self._stores[case.id] = store
+                    evicted = self._insert_store_locked(case.id, store)
+                for old in evicted:
+                    old.close()
                 return case
         except BaseException as exc:
             if store is not None:

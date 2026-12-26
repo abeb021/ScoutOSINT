@@ -252,6 +252,7 @@ class ScoutService:
     def manager(self, value: StoreManager) -> None:
         old = getattr(self, "_manager", None)
         if old is not None and old is not value:
+            clear_search_cache(old)
             old.close()
         self._manager = value
 
@@ -1058,7 +1059,9 @@ class ScoutService:
     def invalidate_stores(self) -> None:
         """Close cached case stores so subsequent reads reopen from disk."""
 
-        self.manager.invalidate()
+        manager = self.manager
+        clear_search_cache(manager)
+        manager.invalidate()
 
     # -------------------------------------------------------------------- media
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +34,8 @@ from scout.runtime.engine import (
 from scout.runtime.report import ReportBuilder
 from scout.runtime.service import ScoutService
 from scout.store.case_store import (
+    _MAP_CACHE_LIMIT,
+    _STORE_CACHE_LIMIT,
     CaseStore,
     StoreManager,
     decrypt_data_dir,
@@ -243,6 +246,144 @@ def test_manager_invalidate_reopens_store_and_service_close_releases_stores(
     service.close()
     assert service_store.closed
     assert service.manager._stores == {}
+
+
+def _bulk_lightweight_cases(
+    tmp_path: Path,
+    manager: StoreManager,
+    count: int,
+) -> list[str]:
+    template_manager = StoreManager(tmp_path / "template")
+    try:
+        template_case = _create_case(template_manager)
+    finally:
+        template_manager.close()
+    template_db = tmp_path / "template" / "cases" / template_case.id / "case.sqlite"
+    conn = sqlite3.connect(template_db)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    template_bytes = template_db.read_bytes()
+    case_ids: list[str] = []
+    for index in range(count):
+        case_id = f"case_bulk_{index:04d}"
+        case_dir = manager.cases_dir / case_id
+        case_dir.mkdir(parents=True)
+        db_path = case_dir / "case.sqlite"
+        db_path.write_bytes(template_bytes)
+        db_path.chmod(0o600)
+        bulk_case = template_case.model_copy(update={"id": case_id})
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("DELETE FROM case_info")
+            conn.execute(
+                "INSERT INTO case_info(id, data_json) VALUES (?, ?)",
+                (case_id, bulk_case.model_dump_json()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        case_ids.append(case_id)
+    return case_ids
+
+
+def test_store_manager_lru_cache_bounds_stores_and_closes_evicted(tmp_path: Path) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        first = _create_case(manager)
+        first_store = manager.get_store(first.id)
+        cases = [_create_case(manager) for _ in range(_STORE_CACHE_LIMIT + 4)]
+        assert len(manager._stores) <= _STORE_CACHE_LIMIT
+        assert first.id not in manager._stores
+        assert first_store.closed
+
+        newest = cases[-1]
+        cached = manager.get_store(newest.id)
+        assert manager.get_store(newest.id) is cached
+        assert manager._stores[newest.id] is cached
+
+        manager.invalidate(newest.id)
+        assert cached.closed
+        assert newest.id not in manager._stores
+        reopened = manager.get_store(newest.id)
+        assert reopened is not cached
+        assert reopened.get_case().id == newest.id
+    finally:
+        manager.close()
+
+
+def test_listing_many_cases_is_transient_and_bounded(tmp_path: Path) -> None:
+    manager = StoreManager(tmp_path / "data")
+    total = 120
+    try:
+        expected_ids = set(_bulk_lightweight_cases(tmp_path, manager, total))
+        fd_dir = Path("/proc/self/fd")
+        baseline_fds = len(os.listdir(fd_dir)) if fd_dir.exists() else 0
+        for _ in range(2):
+            cases, errors = manager.list_cases_with_errors()
+            assert errors == []
+            assert {case.id for case in cases} == expected_ids
+            assert manager._stores == {}
+            if fd_dir.exists():
+                assert len(os.listdir(fd_dir)) <= baseline_fds + 2
+        assert manager.case_count() == total
+    finally:
+        manager.close()
+
+
+def test_map_cache_is_bounded_across_branches_and_evicts_safely(tmp_path: Path) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        case = _create_case(manager)
+        store = manager.get_store(case.id)
+        store.append_event(
+            EventType.NODE_ADDED,
+            Actor.AGENT,
+            {"node": _entity(case.id, "ent_main", "Main entity").model_dump(mode="json")},
+        )
+        fork_snapshot = store.get_map(case.id)
+        branches: list[str] = []
+        total = _MAP_CACHE_LIMIT + 6
+        for index in range(total):
+            branch_id = f"branch_cap_{index:02d}"
+            store.append_event(
+                EventType.BRANCH_FORKED,
+                Actor.ANALYST,
+                {
+                    "branch_id": branch_id,
+                    "map": fork_snapshot.model_dump(mode="json"),
+                },
+                branch_id=branch_id,
+            )
+            store.append_event(
+                EventType.NODE_ADDED,
+                Actor.AGENT,
+                {
+                    "node": _entity(
+                        case.id, f"ent_branch_{index:02d}", f"Branch {index}"
+                    ).model_dump(mode="json")
+                },
+                branch_id=branch_id,
+            )
+            branches.append(branch_id)
+
+        for index, branch_id in enumerate(branches):
+            branch_map = store.get_map(case.id, branch_id=branch_id)
+            assert any(node.id == f"ent_branch_{index:02d}" for node in branch_map.nodes)
+            assert len(store._map_cache) <= _MAP_CACHE_LIMIT
+            assert all(key[0] == case.id for key in store._map_cache)
+
+        assert (case.id, branches[-1]) in store._map_cache
+        refreshed = store.get_map(case.id, branch_id=branches[0])
+        assert any(node.id == "ent_branch_00" for node in refreshed.nodes)
+        assert (case.id, branches[0]) in store._map_cache
+        assert len(store._map_cache) <= _MAP_CACHE_LIMIT
+        main_map = store.get_map(case.id)
+        assert any(node.id == "ent_main" for node in main_map.nodes)
+        assert len(store._map_cache) <= _MAP_CACHE_LIMIT
+    finally:
+        manager.close()
 
 
 def test_concurrent_append_and_get_map_are_serialized_and_consistent(tmp_path: Path) -> None:
