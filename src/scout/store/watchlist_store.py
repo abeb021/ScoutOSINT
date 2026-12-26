@@ -9,7 +9,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from .models import WatchlistChangeRecord, WatchlistRecord, WatchlistRunRecord
+
+MAX_RUNS_PER_WATCHLIST = 100
+MAX_CHANGES_PER_WATCHLIST = 100
 
 
 class WatchlistStore:
@@ -22,10 +27,22 @@ class WatchlistStore:
 
     VERSION = "1"
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        max_runs_per_watchlist: int = MAX_RUNS_PER_WATCHLIST,
+        max_changes_per_watchlist: int = MAX_CHANGES_PER_WATCHLIST,
+    ) -> None:
+        if max_runs_per_watchlist < 1:
+            raise ValueError("max_runs_per_watchlist must be positive")
+        if max_changes_per_watchlist < 1:
+            raise ValueError("max_changes_per_watchlist must be positive")
         self.data_dir = Path(data_dir).expanduser()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "watchlists.json"
+        self.max_runs_per_watchlist = max_runs_per_watchlist
+        self.max_changes_per_watchlist = max_changes_per_watchlist
         self._lock = threading.RLock()
         self._watchlists: list[WatchlistRecord] = []
         self._runs: list[WatchlistRunRecord] = []
@@ -41,7 +58,7 @@ class WatchlistStore:
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(f"invalid watchlist store: {self.path}: {exc}") from exc
             if not isinstance(raw, dict):
-                raise ValueError("invalid watchlist store: expected a JSON object")
+                raise ValueError(f"invalid watchlist store {self.path}: expected a JSON object")
             watchlists = raw.get("watchlists", [])
             runs = raw.get("runs", [])
             changes = raw.get("changes", [])
@@ -50,20 +67,52 @@ class WatchlistStore:
                 and isinstance(runs, list)
                 and isinstance(changes, list)
             ):
-                raise ValueError("invalid watchlist store: lists expected")
-            self._watchlists = [
-                WatchlistRecord.model_validate(item)
-                for item in watchlists
-                if isinstance(item, dict)
-            ]
-            self._runs = [
-                WatchlistRunRecord.model_validate(item) for item in runs if isinstance(item, dict)
-            ]
-            self._changes = [
-                WatchlistChangeRecord.model_validate(item)
-                for item in changes
-                if isinstance(item, dict)
-            ]
+                raise ValueError(
+                    f"invalid watchlist store {self.path}: expected watchlists, runs, "
+                    "and changes lists"
+                )
+            for label, items in (
+                ("watchlist", watchlists),
+                ("run", runs),
+                ("change", changes),
+            ):
+                if any(not isinstance(item, dict) for item in items):
+                    raise ValueError(
+                        f"invalid watchlist store {self.path}: every {label} entry "
+                        "must be a JSON object"
+                    )
+            try:
+                self._watchlists = [WatchlistRecord.model_validate(item) for item in watchlists]
+                self._runs = [WatchlistRunRecord.model_validate(item) for item in runs]
+                self._changes = [WatchlistChangeRecord.model_validate(item) for item in changes]
+            except ValidationError as exc:
+                raise ValueError(
+                    f"invalid watchlist store {self.path}: corrupt record ({exc})"
+                ) from exc
+            before = (len(self._runs), len(self._changes))
+            self._prune_history_locked()
+            if (len(self._runs), len(self._changes)) != before:
+                self._persist_locked()
+
+    @staticmethod
+    def _prune_records(records: list[Any], limit: int, id_attribute: str) -> list[Any]:
+        seen: dict[str, int] = {}
+        kept_reversed: list[Any] = []
+        for record in reversed(records):
+            owner = str(getattr(record, id_attribute))
+            count = seen.get(owner, 0)
+            if count >= limit:
+                continue
+            seen[owner] = count + 1
+            kept_reversed.append(record)
+        kept_reversed.reverse()
+        return kept_reversed
+
+    def _prune_history_locked(self) -> None:
+        self._runs = self._prune_records(self._runs, self.max_runs_per_watchlist, "watchlist_id")
+        self._changes = self._prune_records(
+            self._changes, self.max_changes_per_watchlist, "watchlist_id"
+        )
 
     def _persist_locked(self) -> None:
         payload: dict[str, Any] = {
@@ -136,6 +185,7 @@ class WatchlistStore:
                     break
             else:
                 self._runs.append(record)
+            self._prune_history_locked()
             self._persist_locked()
 
     def get_run(self, watchlist_run_id: str) -> WatchlistRunRecord:
@@ -196,6 +246,7 @@ class WatchlistStore:
                     break
             else:
                 self._changes.append(record)
+            self._prune_history_locked()
             self._persist_locked()
 
     def get_change(self, change_id: str) -> WatchlistChangeRecord:
