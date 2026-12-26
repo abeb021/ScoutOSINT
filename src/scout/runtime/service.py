@@ -597,6 +597,18 @@ class ScoutService:
         secure_write_text(token_path, token + "\n", mode=0o600)
         return token
 
+    @property
+    def stopping(self) -> bool:
+        """Return whether the service has started shutting down."""
+
+        return self._stopping.is_set()
+
+    @property
+    def closed(self) -> bool:
+        """Return whether :meth:`close` has begun closing the service."""
+
+        return self._closed
+
     def __enter__(self) -> ScoutService:
         return self
 
