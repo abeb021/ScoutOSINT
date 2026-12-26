@@ -133,6 +133,15 @@ _NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
 _EDGE_ADAPTER: TypeAdapter[ResearchEdge] = TypeAdapter(ResearchEdge)
 _LIVE_STORES: weakref.WeakSet[Any] = weakref.WeakSet()
 _LIVE_MANAGERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_OPENING_LOCAL = threading.local()
+
+
+def _opening_store_ids() -> set[int]:
+    ids = getattr(_OPENING_LOCAL, "ids", None)
+    if ids is None:
+        ids = set()
+        _OPENING_LOCAL.ids = ids
+    return ids
 
 
 class _MapProjection:
@@ -371,6 +380,8 @@ class CaseStore:
         passphrase: str | None = None,
         *,
         migrate: bool = True,
+        verify_only: bool = False,
+        data_lock: Any | None = None,
     ) -> None:
         self.case_dir = Path(case_dir)
         self.db_path = self.case_dir / "case.sqlite"
@@ -381,6 +392,8 @@ class CaseStore:
         self._conn: Any | None = None
         self._closed = False
         self._db_files_secured = False
+        self._verify_only = verify_only
+        self._data_lock = data_lock
         self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
         self._evidence_fingerprint_cache: OrderedDict[
             str, tuple[str, str, int, tuple[int, int, int] | None, str]
@@ -438,7 +451,8 @@ class CaseStore:
                     conn.close()
                 except Exception:
                     pass
-            self._secure_db_files()
+            if not self._verify_only:
+                self._secure_db_files()
 
     def invalidate_map_cache(self, *, branch_id: str | None = None) -> None:
         with self._lock:
@@ -489,14 +503,33 @@ class CaseStore:
     def _connect(self) -> Any:
         """Open a fresh database connection owned by the caller."""
 
-        return open_database(self.db_path, self.passphrase, check_same_thread=False)
+        opening = _opening_store_ids()
+        store_id = id(self)
+        opening.add(store_id)
+        try:
+            if self._verify_only:
+                return open_database(
+                    self.db_path,
+                    self.passphrase,
+                    check_same_thread=False,
+                    allow_legacy_migration=False,
+                    configure=False,
+                )
+            data_lock = self._data_lock
+            if data_lock is not None and getattr(data_lock, "held", False):
+                with data_lock.maintenance():
+                    return open_database(self.db_path, self.passphrase, check_same_thread=False)
+            return open_database(self.db_path, self.passphrase, check_same_thread=False)
+        finally:
+            opening.discard(store_id)
 
     def _connection(self) -> Any:
         if self._closed:
             raise RuntimeError("case store is closed")
         if self._conn is None:
             self._conn = self._connect()
-            self._secure_db_files()
+            if not self._verify_only:
+                self._secure_db_files()
         return self._conn
 
     def _discard_connection(self) -> None:
@@ -1598,13 +1631,25 @@ class CaseStore:
 class StoreManager:
     """Manage per-case directories under a local data root."""
 
-    def __init__(self, data_dir: Path, passphrase: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        passphrase: str | None = None,
+        *,
+        create: bool = True,
+        verify_only: bool = False,
+        data_lock: Any | None = None,
+    ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.passphrase = resolve_passphrase(passphrase)
-        self.cases_dir = ensure_private_dir(self.data_dir / "cases")
+        self.cases_dir = (
+            ensure_private_dir(self.data_dir / "cases") if create else self.data_dir / "cases"
+        )
         self._stores: dict[str, CaseStore] = {}
         self._lock = threading.RLock()
         self.last_list_errors: list[dict[str, str]] = []
+        self._verify_only = verify_only
+        self._data_lock = data_lock
         _LIVE_MANAGERS.add(self)
 
     def __enter__(self) -> StoreManager:
@@ -1718,14 +1763,22 @@ class StoreManager:
                 if cached.closed:
                     self._stores.pop(case_id, None)
                 else:
-                    cached.ensure_schema()
+                    if not self._verify_only:
+                        cached.ensure_schema()
                     return cached
             case_dir = self.case_dir(case_id)
             if not (case_dir / "case.sqlite").exists():
                 raise KeyError(f"case not found: {case_id}")
-            store = CaseStore(case_dir, passphrase=self.passphrase, migrate=False)
+            store = CaseStore(
+                case_dir,
+                passphrase=self.passphrase,
+                migrate=False,
+                verify_only=self._verify_only,
+                data_lock=self._data_lock,
+            )
             try:
-                store.ensure_schema()
+                if not self._verify_only:
+                    store.ensure_schema()
             except BaseException:
                 store.close()
                 raise
@@ -2050,6 +2103,7 @@ class StoreManager:
 
 def _invalidate_live_stores_under(data_dir: Path) -> None:
     target = Path(data_dir).expanduser().resolve()
+    opening = _opening_store_ids()
     for manager in list(_LIVE_MANAGERS):
         try:
             manager_dir = manager.data_dir
@@ -2063,6 +2117,8 @@ def _invalidate_live_stores_under(data_dir: Path) -> None:
             continue
     for store in list(_LIVE_STORES):
         try:
+            if id(store) in opening:
+                continue
             db_path = store.db_path.resolve()
             if db_path == target or db_path.is_relative_to(target):
                 store.close()

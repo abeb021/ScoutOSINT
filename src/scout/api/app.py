@@ -296,16 +296,20 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         app.mount("/static", StaticFiles(directory=WEB_STATIC_DIR), name="static")
 
     @app.get("/api/health")
-    def health(request: Request) -> dict[str, Any]:
+    def health(request: Request) -> JSONResponse:
         svc = current_service(request)
-        ready = svc.data_dir.is_dir() and os.access(svc.data_dir, os.W_OK)
-        return {
+        writable = svc.data_dir.is_dir() and os.access(svc.data_dir, os.W_OK)
+        with svc._restore_cond:
+            available = not svc._closed and not svc._stopping.is_set() and not svc._restoring
+        ready = bool(writable and available)
+        payload = {
             "status": "ok" if ready else "degraded",
             "ready": ready,
             "service": "scout-local-api",
             "version": "0.1.0",
             "schema_version": SCHEMA_VERSION,
         }
+        return JSONResponse(status_code=200 if ready else 503, content=payload)
 
     @app.get("/api/search", dependencies=[Depends(require_token)])
     def search(
@@ -512,7 +516,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_admin)],
     ) -> dict[str, Any]:
         service_obj = current_service(request)
-        member, token = service_obj.team.add_member(body.name, body.role)
+        member, token = service_obj.add_team_member(body.name, body.role)
         service_obj.diagnostics.log(
             "info",
             "team_member_added",
@@ -530,7 +534,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_admin)],
     ) -> dict[str, Any]:
         service_obj = current_service(request)
-        member = service_obj.team.update_member(member_id, body.role)
+        member = service_obj.update_team_member(member_id, body.role)
         service_obj.diagnostics.log(
             "info",
             "team_member_updated",
@@ -547,7 +551,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_admin)],
     ) -> dict[str, Any]:
         service_obj = current_service(request)
-        service_obj.team.remove_member(member_id)
+        service_obj.delete_team_member(member_id)
         service_obj.diagnostics.log(
             "info",
             "team_member_removed",
@@ -587,8 +591,14 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         if not body:
             raise ValueError("empty case bundle body")
         service_obj = current_service(request)
-        case = await run_in_threadpool(service_obj.import_case, body)
-        return case.model_dump(mode="json")
+
+        def _import_guarded() -> Any:
+            with service_obj._mutation_guard():
+                return service_obj.import_case(body)
+
+        case = await run_in_threadpool(_import_guarded)
+        payload: dict[str, Any] = case.model_dump(mode="json")
+        return payload
 
     @app.get("/api/cases/{case_id}", dependencies=[Depends(require_token)])
     def get_case(case_id: str, request: Request) -> dict[str, Any]:
@@ -1288,7 +1298,8 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         service_obj = current_service(request)
 
         def _build_report_response() -> Response:
-            report = service_obj.build_report(case_id, branch_id=branch_id)
+            with service_obj._mutation_guard():
+                report = service_obj.build_report(case_id, branch_id=branch_id)
             if format == "markdown" or format == "md":
                 return PlainTextResponse(
                     ReportBuilder.to_markdown(report), media_type="text/markdown; charset=utf-8"
@@ -1324,7 +1335,12 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.post("/api/cases/{case_id}/report/generate", dependencies=[Depends(require_analyst)])
     async def generate_report(case_id: str, request: Request) -> dict[str, Any]:
         service_obj = current_service(request)
-        return await run_in_threadpool(service_obj.build_report, case_id, record_event=True)
+
+        def _generate_guarded() -> dict[str, Any]:
+            with service_obj._mutation_guard():
+                return service_obj.build_report(case_id, record_event=True)
+
+        return await run_in_threadpool(_generate_guarded)
 
     # ---------------------------------------------------------- export/import
 
@@ -1360,16 +1376,13 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         request: Request,
         _: Annotated[ActorContext, Depends(require_admin)],
     ) -> Response:
-        from ..backup import create_backup
-
         service_obj = current_service(request)
 
         def _build_backup_file() -> tuple[str, Path]:
             tmp_dir = tempfile.mkdtemp(prefix="scout-backup-")
             archive_path = Path(tmp_dir) / "scout-backup.zip"
             try:
-                with service_obj.data_lock.maintenance():
-                    create_backup(service_obj.data_dir, archive_path)
+                service_obj.create_backup_archive(archive_path)
             except BaseException:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 raise
@@ -1422,10 +1435,8 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     @app.get("/api/verify", dependencies=[Depends(require_admin)])
     async def verify_data(request: Request) -> dict[str, Any]:
-        from ..backup import verify_data_dir
-
-        data_dir = current_service(request).data_dir
-        return await run_in_threadpool(verify_data_dir, data_dir)
+        service_obj = current_service(request)
+        return await run_in_threadpool(service_obj.verify_data)
 
     # -------------------------------------------------------------- watchlists
 
