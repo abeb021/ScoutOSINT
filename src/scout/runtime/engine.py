@@ -85,10 +85,9 @@ _VOLATILE_EVIDENCE_KEYS_NORMALIZED = frozenset(
     key.replace("_", "").replace("-", "") for key in _VOLATILE_EVIDENCE_KEYS
 )
 _CALL_SIGNATURE_PREFIX = "hmac-sha256:"
-_CALL_SIGNATURE_KEY = (
-    os.environ.get("SCOUT_TOOL_CALL_HMAC_KEY", "").encode("utf-8")
-    or secrets.token_bytes(32)
-)
+_CALL_SIGNATURE_KEY = os.environ.get("SCOUT_TOOL_CALL_HMAC_KEY", "").encode(
+    "utf-8"
+) or secrets.token_bytes(32)
 _PENDING_ARGUMENT_CACHE_LIMIT = 256
 _PENDING_ARGUMENT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _PENDING_ARGUMENT_CACHE_LOCK = threading.Lock()
@@ -787,9 +786,7 @@ class RunEngine:
         payload = f"{manifest_id}\x00{_canonical_json(arguments)}"
         return _hmac_text(payload)
 
-    def _completed_call_signature(
-        self, manifest_id: str, arguments: dict[str, Any]
-    ) -> str:
+    def _completed_call_signature(self, manifest_id: str, arguments: dict[str, Any]) -> str:
         return (
             f"{manifest_id}:{_CALL_SIGNATURE_PREFIX}"
             f"{self._signature_digest(manifest_id, arguments)}"
@@ -823,9 +820,7 @@ class RunEngine:
             return f"{manifest_id}:{_CALL_SIGNATURE_PREFIX}{_hmac_text(suffix)}"
         return f"{_CALL_SIGNATURE_PREFIX}{_hmac_text(key)}"
 
-    def _sanitize_checkpoint(
-        self, checkpoint: dict[str, Any]
-    ) -> tuple[dict[str, Any], bool]:
+    def _sanitize_checkpoint(self, checkpoint: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         sanitized = dict(checkpoint)
         changed = False
         pending = sanitized.get("pending_action")
@@ -1113,9 +1108,7 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(
-                source_url, redacted_arguments, fingerprint, evidence_id
-            )
+            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,
@@ -1218,9 +1211,7 @@ class RunEngine:
             evidence_id = record.id
             size_bytes = record.size_bytes
             content_type = record.content_type
-            self._remember_fingerprint(
-                source_url, redacted_arguments, fingerprint, evidence_id
-            )
+            self._remember_fingerprint(source_url, redacted_arguments, fingerprint, evidence_id)
         executed_payload: dict[str, Any] = {
             "tool_call_id": tool_call_id,
             "tool_id": manifest.id,

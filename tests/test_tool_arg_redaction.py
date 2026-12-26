@@ -74,9 +74,7 @@ def _manifest(*, active: bool = False) -> ToolManifest:
 
 
 @contextmanager
-def _service(
-    tmp_path: Path, provider: LLMProvider, gateway: _Gateway
-) -> Iterator[ScoutService]:
+def _service(tmp_path: Path, provider: LLMProvider, gateway: _Gateway) -> Iterator[ScoutService]:
     service = ScoutService(
         data_dir=tmp_path / f"redaction-{uuid4().hex}",
         provider=provider,
@@ -167,9 +165,7 @@ def test_tool_arguments_are_redacted_in_events_evidence_and_checkpoint(tmp_path:
         assert gateway.calls == [("fixture.search", arguments)]
         store = service.manager.get_store(case_id)
         events = store.list_events(run_id=run.id)
-        requested = next(
-            event for event in events if event.type is EventType.TOOL_CALL_REQUESTED
-        )
+        requested = next(event for event in events if event.type is EventType.TOOL_CALL_REQUESTED)
         redacted = requested.payload["arguments"]
         assert isinstance(redacted, dict)
         assert redacted["query"] == "alice"
@@ -181,13 +177,17 @@ def test_tool_arguments_are_redacted_in_events_evidence_and_checkpoint(tmp_path:
         assert redacted["note"] == "[REDACTED:bearer_token]"
         nested = redacted["nested"]
         assert isinstance(nested, dict)
-        assert nested["items"][0] == {
+        items = nested["items"]
+        assert isinstance(items, list)
+        first_item = items[0]
+        assert isinstance(first_item, dict)
+        assert first_item == {
             "password": "[REDACTED:sensitive_argument]",
             "count": 7,
             "active": True,
         }
-        assert nested["items"][1] == "[REDACTED:bearer_token]"
-        assert nested["items"][2] is None
+        assert items[1] == "[REDACTED:bearer_token]"
+        assert items[2] is None
 
         model_turns = [event for event in events if event.type is EventType.MODEL_TURN]
         assert all(
@@ -288,7 +288,9 @@ def test_tool_error_path_redacts_arguments_and_error_payload(tmp_path: Path) -> 
         records = store.list_evidence()
         assert len(records) == 1
         assert records[0].tool_inputs["api_key"] == "[REDACTED:sensitive_argument]"
-        assert "[REDACTED:bearer_token]" in records[0].tool_inputs["note"]
+        note = records[0].tool_inputs["note"]
+        assert isinstance(note, str)
+        assert "[REDACTED:bearer_token]" in note
         assert "sensitive_argument" in records[0].redactions
         _assert_persisted_artifacts_clean(service, case_id, run.id)
 
@@ -296,7 +298,7 @@ def test_tool_error_path_redacts_arguments_and_error_payload(tmp_path: Path) -> 
 def test_legacy_checkpoint_argument_keys_and_pending_action_are_migrated(
     tmp_path: Path,
 ) -> None:
-    arguments = {"query": "alice", "api_key": "supersecret123"}
+    arguments: dict[str, Any] = {"query": "alice", "api_key": "supersecret123"}
     legacy_key = "fixture.search:" + json.dumps(arguments, sort_keys=True)
     provider = ScriptedProvider(
         [
@@ -311,14 +313,10 @@ def test_legacy_checkpoint_argument_keys_and_pending_action_are_migrated(
     gateway = _Gateway(_manifest())
     with _service(tmp_path, provider, gateway) as service:
         case_id = _case(service)
-        run = service.create_run_record(
-            case_id, mode=AutonomyMode.RESTRICTED, max_steps=6
-        )
+        run = service.create_run_record(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
         store = service.manager.get_store(case_id)
         run.checkpoint = {
-            "completed_tool_calls": {
-                legacy_key: {"evidence_id": "evi_legacy", "status": "ok"}
-            }
+            "completed_tool_calls": {legacy_key: {"evidence_id": "evi_legacy", "status": "ok"}}
         }
         store.save_run(run)
         engine = RunEngine(
@@ -344,9 +342,7 @@ def test_legacy_checkpoint_argument_keys_and_pending_action_are_migrated(
     gateway2 = _Gateway(_manifest(active=True))
     with _service(tmp_path, provider2, gateway2) as service:
         case_id = _case(service)
-        run = service.create_run_record(
-            case_id, mode=AutonomyMode.RESTRICTED, max_steps=6
-        )
+        run = service.create_run_record(case_id, mode=AutonomyMode.RESTRICTED, max_steps=6)
         store = service.manager.get_store(case_id)
         approval = ApprovalRecord(
             id="appr_legacy",
