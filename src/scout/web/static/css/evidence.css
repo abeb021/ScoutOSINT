@@ -70,7 +70,6 @@
 .evidence-detail h3 {
   font-size: 11.5px;
   letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: var(--faint);
   margin: 0 0 8px;
 }
@@ -92,9 +91,8 @@
 .kv-table td:first-child {
   width: 140px;
   color: var(--faint);
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: 11px;
-  text-transform: uppercase;
   letter-spacing: 0.05em;
   padding-right: 12px;
 }
