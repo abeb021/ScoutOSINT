@@ -392,25 +392,34 @@ class RunEngine:
         retention_policy: str = "local-case",
         retention_ttl_days: int | None = None,
         stopping: threading.Event | None = None,
+        *,
+        store_pin_held: bool = False,
     ) -> None:
         self.store = store
-        self.provider = provider
-        self.gateway = gateway
-        self.policy = policy or PolicyEngine()
-        self.redactor = redactor or Redactor()
-        self.retention_policy = retention_policy
-        self.retention_ttl_days = retention_ttl_days
-        self.stopping = stopping
-        self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
-        self.verify_claims = os.environ.get(
-            "SCOUT_CLAIM_VERIFICATION", "1"
-        ).strip().lower() not in {"0", "false", "off", "no"}
-        self.reporter = ReportBuilder(store)
-        self.case = store.get_case()
-        self._fingerprint_index: OrderedDict[tuple[str, str, str], str] = OrderedDict()
-        self._fingerprint_scanned = False
-        store.acquire_pin()
-        self._store_pin_held = True
+        if store_pin_held:
+            self._store_pin_held = True
+        else:
+            store.acquire_pin()
+            self._store_pin_held = True
+        try:
+            self.provider = provider
+            self.gateway = gateway
+            self.policy = policy or PolicyEngine()
+            self.redactor = redactor or Redactor()
+            self.retention_policy = retention_policy
+            self.retention_ttl_days = retention_ttl_days
+            self.stopping = stopping
+            self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
+            self.verify_claims = os.environ.get(
+                "SCOUT_CLAIM_VERIFICATION", "1"
+            ).strip().lower() not in {"0", "false", "off", "no"}
+            self.reporter = ReportBuilder(store)
+            self.case = store.get_case()
+            self._fingerprint_index: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+            self._fingerprint_scanned = False
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Release the run-lifetime store pin (idempotent)."""

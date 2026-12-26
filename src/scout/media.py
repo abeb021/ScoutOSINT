@@ -367,8 +367,11 @@ class MediaProxy:
         def match(_key: str, entry: _CacheEntry) -> bool:
             raw_url = entry.raw.get("url")
             url_value = raw_url.strip() if isinstance(raw_url, str) else ""
+            protected = bool(excluded_urls) and url_value in excluded_urls
             case_owners = self._entry_strings(entry.raw, "case_ids")
             evidence_owners = self._entry_strings(entry.raw, "evidence_ids")
+            if protected:
+                return False
             if wanted_evidence and evidence_owners & wanted_evidence:
                 return True
             if wanted_cases and case_owners & wanted_cases:
@@ -376,10 +379,6 @@ class MediaProxy:
                     return False
                 return True
             if wanted_urls and url_value in wanted_urls:
-                if excluded_cases and case_owners & excluded_cases:
-                    return False
-                if excluded_urls and url_value in excluded_urls:
-                    return False
                 return True
             return False
 

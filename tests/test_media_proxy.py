@@ -23,6 +23,7 @@ from scout.domain.evidence import EvidenceRecord
 from scout.media import MediaProxy, MediaProxyError, MediaResult
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
+from scout.store.case_store import _STORE_CACHE_LIMIT
 
 HEADERS = {"X-Scout-Token": "test-token"}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 48
@@ -805,3 +806,57 @@ def test_media_proxy_validates_and_records_optional_case_ownership(tmp_path: Pat
             invalid = client.get("/api/media", params=params, headers=HEADERS)
             assert invalid.status_code == expected_status, (params, invalid.text)
         assert len(requests) == calls_before
+
+
+def test_media_ownership_resolution_pins_store_across_lru_eviction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    with make_client(tmp_path, handler) as (client, service, _requests):
+        case = service.create_case(
+            title="Owned media eviction",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        evidence = _seed_evidence(service, case.id, "eviction")
+        target_store = service.manager.get_store(case.id)
+        original_get_evidence = target_store.get_evidence
+        evicted = False
+
+        def evicting_get_evidence(evidence_id: str) -> EvidenceRecord | None:
+            nonlocal evicted
+            if not evicted:
+                evicted = True
+                for index in range(_STORE_CACHE_LIMIT + 2):
+                    service.manager.create_case(
+                        title=f"Media ownership evictor {index}",
+                        question="q",
+                        selector="@demo",
+                        scope="s",
+                        authorization="a",
+                    )
+            return original_get_evidence(evidence_id)
+
+        monkeypatch.setattr(target_store, "get_evidence", evicting_get_evidence)
+        url = "https://cdn.example.org/owned.png"
+        response = client.get(
+            "/api/media",
+            params={"url": url, "case_id": case.id, "evidence_id": evidence.id},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200, response.text
+        assert response.content == PNG
+        assert evicted is True
+        assert target_store.closed
+        assert target_store.pin_count == 0
+        assert all(store.pin_count == 0 for store in service.manager._stores.values())
+        key = service.media_proxy._meta_key(url)
+        metadata = json.loads(
+            (service.data_dir / "media_cache" / "meta" / f"{key}.json").read_text(encoding="utf-8")
+        )
+        assert metadata["case_ids"] == [case.id]
+        assert metadata["evidence_ids"] == [evidence.id]

@@ -1086,15 +1086,15 @@ class ScoutService:
             if not normalized_evidence:
                 raise ValueError("evidence_id must not be empty")
         if normalized_case is not None:
-            store = self.manager.get_store(normalized_case)
-            case = store.get_case()
-            normalized_case = case.id
-            if normalized_evidence is not None:
-                record = store.get_evidence(normalized_evidence)
-                if record is None:
-                    raise KeyError(f"evidence not found: {normalized_evidence}")
-                if record.case_id != normalized_case:
-                    raise ValueError("evidence does not belong to case")
+            with self.manager.lease_store(normalized_case) as store:
+                case = store.get_case()
+                normalized_case = case.id
+                if normalized_evidence is not None:
+                    record = store.get_evidence(normalized_evidence)
+                    if record is None:
+                        raise KeyError(f"evidence not found: {normalized_evidence}")
+                    if record.case_id != normalized_case:
+                        raise ValueError("evidence does not belong to case")
         elif normalized_evidence is not None:
             resolved_case_id: str | None = None
             for case in self.manager.list_cases():
@@ -1140,8 +1140,8 @@ class ScoutService:
         perceptual dHash, and persist ``attributes["avatar_dhash"]`` through
         the normal entity update/NODE_UPDATED audit path.
         """
-        store = self.manager.get_store(case_id)
-        research_map = store.get_map(case_id)
+        with self.manager.lease_store(case_id) as store:
+            research_map = store.get_map(case_id)
         node = next((item for item in research_map.nodes if item.id == entity_id), None)
         if node is None:
             raise KeyError(f"entity not found: {entity_id}")
@@ -2207,49 +2207,49 @@ class ScoutService:
                 return None
             try:
                 with self._bypass_restore_guard():
-                    store = self.manager.get_store(case_id)
+                    with self.manager.lease_store(case_id) as store:
 
-                    def fail_unhandled(current: RunRecord) -> bool:
-                        if current.status in {
-                            RunStatus.COMPLETED,
-                            RunStatus.FAILED,
-                            RunStatus.CANCELLED,
-                        }:
-                            return False
-                        current.status = RunStatus.FAILED
-                        current.error = error_text
-                        current.ended_at = utc_now()
-                        return True
+                        def fail_unhandled(current: RunRecord) -> bool:
+                            if current.status in {
+                                RunStatus.COMPLETED,
+                                RunStatus.FAILED,
+                                RunStatus.CANCELLED,
+                            }:
+                                return False
+                            current.status = RunStatus.FAILED
+                            current.error = error_text
+                            current.ended_at = utc_now()
+                            return True
 
-                    with store._lock:
-                        run, changed = store.update_run(run_id, fail_unhandled)
-                        if run is not None and changed:
-                            if not store.has_run_event(run_id, EventType.RUN_COMPLETED):
-                                store.append_event(
-                                    EventType.RUN_COMPLETED,
-                                    Actor.SYSTEM,
-                                    {
-                                        "run_id": run_id,
-                                        "status": "failed",
-                                        "error": error_text,
-                                    },
-                                    run_id=run_id,
-                                )
-                        elif run is not None and run.status in {
-                            RunStatus.FAILED,
-                            RunStatus.CANCELLED,
-                        }:
-                            if not store.has_run_event(run_id, EventType.RUN_COMPLETED):
-                                store.append_event(
-                                    EventType.RUN_COMPLETED,
-                                    Actor.SYSTEM,
-                                    {
-                                        "run_id": run_id,
-                                        "status": run.status.value,
-                                        "error": run.error,
-                                    },
-                                    run_id=run_id,
-                                )
+                        with store._lock:
+                            run, changed = store.update_run(run_id, fail_unhandled)
+                            if run is not None and changed:
+                                if not store.has_run_event(run_id, EventType.RUN_COMPLETED):
+                                    store.append_event(
+                                        EventType.RUN_COMPLETED,
+                                        Actor.SYSTEM,
+                                        {
+                                            "run_id": run_id,
+                                            "status": "failed",
+                                            "error": error_text,
+                                        },
+                                        run_id=run_id,
+                                    )
+                            elif run is not None and run.status in {
+                                RunStatus.FAILED,
+                                RunStatus.CANCELLED,
+                            }:
+                                if not store.has_run_event(run_id, EventType.RUN_COMPLETED):
+                                    store.append_event(
+                                        EventType.RUN_COMPLETED,
+                                        Actor.SYSTEM,
+                                        {
+                                            "run_id": run_id,
+                                            "status": run.status.value,
+                                            "error": run.error,
+                                        },
+                                        run_id=run_id,
+                                    )
             except Exception:
                 pass
             return None
@@ -2283,25 +2283,40 @@ class ScoutService:
             if self._stopping.is_set() or self._closed or self._engine_stop.is_set():
                 raise RuntimeError("Scout service is shutting down")
             generation = self._state_generation
-            store = self.manager.get_store(case_id)
-            run_record = store.get_run(run_id)
-            profile_id = (
-                run_record.provider_profile if run_record is not None else None
-            ) or self.provider_store.default_profile_id()
-            provider, _ = self.get_provider_profile(
-                profile_id,
-                model_override=run_record.model_name if run_record is not None else None,
-            )
-            engine = RunEngine(
-                store,
-                provider,
-                cast(Any, _ServiceGatewayProxy(self)),
-                self.policy,
-                redactor=self.redactor,
-                retention_policy=self.retention_policy,
-                retention_ttl_days=self.retention_ttl_days,
-                stopping=self._engine_stop,
-            )
+            store = self.manager.acquire_store(case_id)
+            pin_transferred = False
+            try:
+                run_record = store.get_run(run_id)
+                profile_id = (
+                    run_record.provider_profile if run_record is not None else None
+                ) or self.provider_store.default_profile_id()
+                provider, _ = self.get_provider_profile(
+                    profile_id,
+                    model_override=run_record.model_name if run_record is not None else None,
+                )
+                # Hand the setup pin directly to the engine. The engine adopts it
+                # as its run-lifetime pin instead of acquiring a second pin, which
+                # also stays valid if the store was evicted (closing) during setup.
+                pin_transferred = True
+                try:
+                    engine = RunEngine(
+                        store,
+                        provider,
+                        cast(Any, _ServiceGatewayProxy(self)),
+                        self.policy,
+                        redactor=self.redactor,
+                        retention_policy=self.retention_policy,
+                        retention_ttl_days=self.retention_ttl_days,
+                        stopping=self._engine_stop,
+                        store_pin_held=True,
+                    )
+                except BaseException:
+                    if provider is not self.provider:
+                        self._safe_close_resource(provider)
+                    raise
+            finally:
+                if not pin_transferred:
+                    store.release_pin()
             started = time.monotonic()
             try:
                 try:
@@ -2342,6 +2357,7 @@ class ScoutService:
                 )
                 return result
             finally:
+                engine.close()
                 if thread_key is not None:
                     with self._thread_lock:
                         self._threads.pop(thread_key, None)
