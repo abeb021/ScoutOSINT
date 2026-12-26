@@ -20,7 +20,9 @@ import re
 import socket
 import tempfile
 import threading
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,6 +82,28 @@ class MediaResult:
     sha256: str
     from_cache: bool
     url: str
+
+
+class _Flight:
+    """Per-URL single-flight lock plus waiter count for cleanup."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.waiters = 0
+
+
+@dataclass
+class _CacheEntry:
+    """In-memory view of an on-disk cache metadata entry."""
+
+    meta_path: Path
+    raw: dict[str, object]
+    size: int
+    digest: str | None
+    last_accessed: str
+    meta_mtime_ns: int
+    meta_size: int
+    dirty: bool = False
 
 
 def _default_resolver(host: str, port: int) -> list[str]:
@@ -160,14 +184,24 @@ class MediaProxy:
         self.timeout = float(timeout)
         self.max_redirects = max(0, int(max_redirects))
         self._client = client
+        self._owned_client: httpx.Client | None = None
         self._resolver = resolver or _default_resolver
         self._lock = threading.RLock()
+        self._url_flights: dict[str, _Flight] = {}
+        self._validation_local = threading.local()
+        self._lru: OrderedDict[str, _CacheEntry] = OrderedDict()
+        self._digest_refs: dict[str, int] = {}
+        self._verified_objects: dict[str, tuple[int, int, int]] = {}
+        self._total_size = 0
+        self._index_loaded = False
 
     # ------------------------------------------------------------------ public
 
     def fetch(self, url: str) -> MediaResult:
-        with self._lock:
-            cleaned, _, _ = self._validate_url(url)
+        # Cheap syntactic/blocked-host validation only. Full DNS validation is
+        # deferred to the network path so cache hits never resolve hostnames.
+        cleaned, _, _ = self._parse_url(url)
+        with self._url_flight(cleaned):
             cached = self._cache_read(cleaned)
             if cached is not None:
                 return cached
@@ -182,11 +216,54 @@ class MediaProxy:
                 url=cleaned,
             )
 
+    def close(self) -> None:
+        """Flush lazy metadata updates and close the internally-owned HTTP client."""
+        with self._lock:
+            client = self._owned_client
+            self._owned_client = None
+            self._flush_dirty_locked()
+        if client is not None:
+            client.close()
+
+    # ------------------------------------------------------------ concurrency
+
+    @contextmanager
+    def _url_flight(self, url: str) -> Iterator[None]:
+        with self._lock:
+            flight = self._url_flights.get(url)
+            if flight is None:
+                flight = _Flight()
+                self._url_flights[url] = flight
+            flight.waiters += 1
+        try:
+            flight.lock.acquire()
+            try:
+                yield
+            finally:
+                flight.lock.release()
+        finally:
+            with self._lock:
+                flight.waiters -= 1
+                if flight.waiters <= 0 and self._url_flights.get(url) is flight:
+                    del self._url_flights[url]
+
+    def _get_client(self) -> httpx.Client:
+        with self._lock:
+            if self._client is not None:
+                return self._client
+            if self._owned_client is None:
+                self._owned_client = httpx.Client(
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=PinnedHTTPTransport(self._validate_connection_target),
+                )
+            return self._owned_client
+
     # -------------------------------------------------------------- validation
 
-    def _resolve_validated_host(
-        self, raw_host: str, effective_port: int
-    ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    @staticmethod
+    def _normalize_host(raw_host: str, effective_port: int) -> str:
         host = raw_host.strip().rstrip(".").lower()
         if not host:
             raise MediaProxyError("media URL must include a host")
@@ -201,6 +278,12 @@ class MediaProxy:
             raise MediaProxyError("media URL host is not allowed")
         if effective_port not in _ALLOWED_PORTS:
             raise MediaProxyError("media URL port is not allowed")
+        return host
+
+    def _resolve_validated_host(
+        self, raw_host: str, effective_port: int
+    ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        host = self._normalize_host(raw_host, effective_port)
         literal_ip = _parse_ip(host)
         addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
         if literal_ip is not None:
@@ -221,12 +304,32 @@ class MediaProxy:
                 raise MediaProxyError("media URL must resolve to a public internet address")
         return addresses
 
+    @staticmethod
+    def _connection_key(host: str, port: int) -> tuple[str, int]:
+        normalized = host.strip().rstrip(".").lower()
+        if any(ord(ch) > 127 for ch in normalized):
+            try:
+                normalized = normalized.encode("idna").decode("ascii").lower().rstrip(".")
+            except UnicodeError:
+                pass
+        return normalized, port
+
     def _validate_connection_target(
         self, host: str, port: int
     ) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        # Reuse the preflight resolution for the current hop so a single fetch
+        # or redirect resolves each host once, while still connecting only to
+        # the validated addresses (no second DNS lookup at connect time).
+        hop_cache = getattr(self._validation_local, "hop_cache", None)
+        if isinstance(hop_cache, dict):
+            cached = hop_cache.get(self._connection_key(host, port))
+            if cached is not None:
+                addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = cached
+                return addresses
         return self._resolve_validated_host(host, port)
 
-    def _validate_url(self, url: str) -> tuple[str, str, int]:
+    def _parse_url(self, url: str) -> tuple[str, str, int]:
+        """Cheap URL syntax, scheme, port and blocked-host validation (no DNS)."""
         try:
             cleaned = safe_http_url(url)
         except ValueError as exc:
@@ -248,14 +351,15 @@ class MediaProxy:
         )
         if effective_port not in _ALLOWED_PORTS:
             raise MediaProxyError("media URL port is not allowed")
-        host = raw_host
-        if any(ord(ch) > 127 for ch in host):
-            try:
-                host = host.encode("idna").decode("ascii").lower().rstrip(".")
-            except UnicodeError as exc:
-                raise MediaProxyError("media URL host is not allowed") from exc
-        if "%" in host or host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
-            raise MediaProxyError("media URL host is not allowed")
+        host = self._normalize_host(raw_host, effective_port)
+        literal_ip = _parse_ip(host)
+        if literal_ip is not None and not _is_public_ip(literal_ip):
+            raise MediaProxyError("media URL must resolve to a public internet address")
+        return cleaned, host, effective_port
+
+    def _validate_url(self, url: str) -> tuple[str, str, int]:
+        """Full URL + DNS validation (used for network fetches)."""
+        cleaned, host, effective_port = self._parse_url(url)
         self._resolve_validated_host(host, effective_port)
         return cleaned, host, effective_port
 
@@ -264,21 +368,20 @@ class MediaProxy:
     def _download(self, url: str) -> tuple[bytes, str]:
         current = url
         redirects = 0
-        client = self._client or httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=False,
-            trust_env=False,
-            transport=PinnedHTTPTransport(self._validate_connection_target),
-        )
-        owns_client = self._client is None
+        client = self._get_client()
         headers = {
             "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.1",
             "Accept-Encoding": "identity",
             "User-Agent": "ScoutMediaProxy/0.1",
         }
-        try:
-            while True:
-                current, _, _ = self._validate_url(current)
+        while True:
+            current, host, effective_port = self._parse_url(current)
+            addresses = self._resolve_validated_host(host, effective_port)
+            previous_cache = getattr(self._validation_local, "hop_cache", None)
+            self._validation_local.hop_cache = {
+                self._connection_key(host, effective_port): addresses
+            }
+            try:
                 try:
                     with client.stream(
                         "GET",
@@ -348,52 +451,250 @@ class MediaProxy:
                         return content, sniffed
                 except httpx.HTTPError as exc:
                     raise MediaProxyError(f"media fetch failed: {exc}") from exc
-        finally:
-            if owns_client:
-                client.close()
+            finally:
+                self._validation_local.hop_cache = previous_cache
 
     # ------------------------------------------------------------------- cache
 
+    @staticmethod
+    def _meta_key(url: str) -> str:
+        return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
     def _meta_path(self, url: str) -> Path:
-        key = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        return self.meta_dir / f"{key}.json"
+        return self.meta_dir / f"{self._meta_key(url)}.json"
 
     def _object_path(self, digest: str) -> Path:
         if not _DIGEST_RE.fullmatch(digest):
             raise MediaProxyError("invalid media cache digest")
         return self.objects_dir / digest
 
-    def _cache_read(self, url: str) -> MediaResult | None:
-        meta_path = self._meta_path(url)
+    @staticmethod
+    def _raw_size(raw: dict[str, object]) -> int:
+        value = raw.get("size")
+        return value if isinstance(value, int) and value > 0 else 0
+
+    @staticmethod
+    def _raw_digest(raw: dict[str, object]) -> str | None:
+        digest = raw.get("sha256")
+        if isinstance(digest, str) and _DIGEST_RE.fullmatch(digest):
+            return digest
+        return None
+
+    @staticmethod
+    def _raw_timestamp(raw: dict[str, object]) -> str:
+        last_accessed = raw.get("last_accessed")
+        return str(last_accessed) if last_accessed is not None else ""
+
+    def _entry_from_raw(
+        self,
+        meta_path: Path,
+        raw: dict[str, object],
+        *,
+        mtime_ns: int,
+        size: int,
+    ) -> _CacheEntry:
+        return _CacheEntry(
+            meta_path=meta_path,
+            raw=raw,
+            size=self._raw_size(raw),
+            digest=self._raw_digest(raw),
+            last_accessed=self._raw_timestamp(raw),
+            meta_mtime_ns=mtime_ns,
+            meta_size=size,
+        )
+
+    def _ensure_index_locked(self) -> None:
+        if self._index_loaded:
+            return
+        self._index_loaded = True
+        if not self.meta_dir.exists():
+            return
+        loaded: list[_CacheEntry] = []
+        for meta_path in self.meta_dir.glob("*.json"):
+            try:
+                stat = meta_path.stat()
+                raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta_path.unlink(missing_ok=True)
+                continue
+            if not isinstance(raw, dict):
+                meta_path.unlink(missing_ok=True)
+                continue
+            loaded.append(
+                self._entry_from_raw(
+                    meta_path,
+                    raw,
+                    mtime_ns=stat.st_mtime_ns,
+                    size=stat.st_size,
+                )
+            )
+        loaded.sort(key=lambda entry: (entry.last_accessed, entry.meta_path.name))
+        for entry in loaded:
+            key = entry.meta_path.name
+            self._lru[key] = entry
+            self._total_size += entry.size
+            if entry.digest is not None:
+                self._digest_refs[entry.digest] = self._digest_refs.get(entry.digest, 0) + 1
+
+    def _drop_entry_locked(
+        self,
+        key: str,
+        *,
+        unlink_meta: bool = False,
+        unlink_object: bool = False,
+    ) -> _CacheEntry | None:
+        entry = self._lru.pop(key, None)
+        if entry is None:
+            return None
+        self._total_size = max(0, self._total_size - entry.size)
+        if entry.digest is not None:
+            remaining = self._digest_refs.get(entry.digest, 0) - 1
+            if remaining <= 0:
+                self._digest_refs.pop(entry.digest, None)
+                if unlink_object:
+                    self._verified_objects.pop(entry.digest, None)
+                    self._object_path(entry.digest).unlink(missing_ok=True)
+            else:
+                self._digest_refs[entry.digest] = remaining
+        if unlink_meta:
+            entry.meta_path.unlink(missing_ok=True)
+        return entry
+
+    def _upsert_entry_locked(
+        self,
+        key: str,
+        raw: dict[str, object],
+        meta_path: Path,
+        *,
+        mtime_ns: int,
+        size: int,
+    ) -> _CacheEntry:
+        old = self._lru.pop(key, None)
+        new_digest = self._raw_digest(raw)
+        if old is not None:
+            self._total_size = max(0, self._total_size - old.size)
+            if old.digest is not None:
+                remaining = self._digest_refs.get(old.digest, 0) - 1
+                if remaining <= 0:
+                    self._digest_refs.pop(old.digest, None)
+                    if old.digest != new_digest:
+                        self._verified_objects.pop(old.digest, None)
+                        self._object_path(old.digest).unlink(missing_ok=True)
+                else:
+                    self._digest_refs[old.digest] = remaining
+        entry = self._entry_from_raw(meta_path, raw, mtime_ns=mtime_ns, size=size)
+        self._lru[key] = entry
+        self._total_size += entry.size
+        if entry.digest is not None:
+            self._digest_refs[entry.digest] = self._digest_refs.get(entry.digest, 0) + 1
+        return entry
+
+    def _reload_entry_locked(self, key: str, meta_path: Path) -> _CacheEntry | None:
         try:
-            raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            stat = meta_path.stat()
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            meta_path.unlink(missing_ok=True)
+            self._drop_entry_locked(key, unlink_object=True)
             return None
-        if not isinstance(raw_meta, dict):
+        if not isinstance(raw, dict):
+            meta_path.unlink(missing_ok=True)
+            self._drop_entry_locked(key, unlink_object=True)
             return None
-        digest = raw_meta.get("sha256")
-        content_type = raw_meta.get("content_type")
+        digest = raw.get("sha256")
+        content_type = raw.get("content_type")
         if (
             not isinstance(digest, str)
             or not _DIGEST_RE.fullmatch(digest)
             or not isinstance(content_type, str)
         ):
             meta_path.unlink(missing_ok=True)
+            self._drop_entry_locked(key, unlink_object=True)
             return None
-        if content_type not in ALLOWED_MEDIA_TYPES:
-            return None
-        object_path = self._object_path(digest)
+        return self._upsert_entry_locked(
+            key,
+            raw,
+            meta_path,
+            mtime_ns=stat.st_mtime_ns,
+            size=stat.st_size,
+        )
+
+    def _cache_read(self, url: str) -> MediaResult | None:
+        key = self._meta_key(url)
+        meta_path = self.meta_dir / f"{key}.json"
+        with self._lock:
+            self._ensure_index_locked()
+            entry = self._lru.get(key)
+            if entry is not None and entry.meta_path != meta_path:
+                entry = None
+            if entry is not None:
+                try:
+                    stat = meta_path.stat()
+                except OSError:
+                    self._drop_entry_locked(key, unlink_object=True)
+                    return None
+                if (
+                    stat.st_mtime_ns != entry.meta_mtime_ns
+                    or stat.st_size != entry.meta_size
+                ):
+                    entry = self._reload_entry_locked(key, meta_path)
+            elif meta_path.exists():
+                entry = self._reload_entry_locked(key, meta_path)
+            if entry is None:
+                return None
+            raw_meta = entry.raw
+            digest = raw_meta.get("sha256")
+            content_type = raw_meta.get("content_type")
+            if (
+                not isinstance(digest, str)
+                or not _DIGEST_RE.fullmatch(digest)
+                or not isinstance(content_type, str)
+            ):
+                meta_path.unlink(missing_ok=True)
+                self._drop_entry_locked(key, unlink_object=True)
+                return None
+            if content_type not in ALLOWED_MEDIA_TYPES:
+                return None
+            object_path = self._object_path(digest)
+            verified = self._verified_objects.get(digest)
+
         try:
+            before = object_path.stat()
             content = object_path.read_bytes()
+            after = object_path.stat()
         except OSError:
-            meta_path.unlink(missing_ok=True)
+            with self._lock:
+                self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
             return None
-        if hashlib.sha256(content).hexdigest() != digest:
-            meta_path.unlink(missing_ok=True)
-            object_path.unlink(missing_ok=True)
-            return None
-        raw_meta["last_accessed"] = datetime.now(UTC).isoformat()
-        self._atomic_write_text(meta_path, json.dumps(raw_meta, sort_keys=True))
+
+        object_stat = (after.st_size, after.st_mtime_ns, after.st_ino)
+        stat_stable = (
+            before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns
+            and before.st_ino == after.st_ino
+            and len(content) == after.st_size
+        )
+        if not (stat_stable and verified == object_stat):
+            if hashlib.sha256(content).hexdigest() != digest:
+                with self._lock:
+                    self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
+                return None
+            if stat_stable:
+                with self._lock:
+                    self._verified_objects[digest] = object_stat
+
+        now = datetime.now(UTC).isoformat()
+        with self._lock:
+            current = self._lru.get(key)
+            if (
+                current is not None
+                and current.meta_path == meta_path
+                and current.digest == digest
+            ):
+                current.last_accessed = now
+                current.raw["last_accessed"] = now
+                current.dirty = True
+                self._lru.move_to_end(key)
         return MediaResult(
             content=content,
             content_type=content_type,
@@ -408,10 +709,12 @@ class MediaProxy:
         self.objects_dir.mkdir(parents=True, exist_ok=True)
         self.meta_dir.mkdir(parents=True, exist_ok=True)
         object_path = self._object_path(digest)
+        wrote_object = False
         if not object_path.exists():
             self._atomic_write_bytes(object_path, content)
+            wrote_object = True
         now = datetime.now(UTC).isoformat()
-        meta = {
+        meta: dict[str, object] = {
             "url": url,
             "sha256": digest,
             "content_type": content_type,
@@ -419,50 +722,66 @@ class MediaProxy:
             "stored_at": now,
             "last_accessed": now,
         }
-        self._atomic_write_text(self._meta_path(url), json.dumps(meta, sort_keys=True))
-        self._evict()
+        key = self._meta_key(url)
+        meta_path = self.meta_dir / f"{key}.json"
+        with self._lock:
+            self._ensure_index_locked()
+            if not object_path.exists():
+                self._atomic_write_bytes(object_path, content)
+                wrote_object = True
+            if wrote_object:
+                object_stat = object_path.stat()
+                self._verified_objects[digest] = (
+                    object_stat.st_size,
+                    object_stat.st_mtime_ns,
+                    object_stat.st_ino,
+                )
+            self._atomic_write_text(meta_path, json.dumps(meta, sort_keys=True))
+            meta_stat = meta_path.stat()
+            self._upsert_entry_locked(
+                key,
+                meta,
+                meta_path,
+                mtime_ns=meta_stat.st_mtime_ns,
+                size=meta_stat.st_size,
+            )
+            self._evict_locked()
+
+    def _flush_dirty_locked(self) -> None:
+        for entry in self._lru.values():
+            if not entry.dirty:
+                continue
+            try:
+                self._atomic_write_text(entry.meta_path, json.dumps(entry.raw, sort_keys=True))
+                stat = entry.meta_path.stat()
+            except OSError:
+                continue
+            entry.meta_mtime_ns = stat.st_mtime_ns
+            entry.meta_size = stat.st_size
+            entry.dirty = False
+
+    def _evict_locked(self) -> None:
+        evicted = False
+        while self._total_size > self.max_cache_bytes and self._lru:
+            evicted = True
+            _key, entry = self._lru.popitem(last=False)
+            self._total_size = max(0, self._total_size - entry.size)
+            entry.meta_path.unlink(missing_ok=True)
+            if entry.digest is not None:
+                remaining = self._digest_refs.get(entry.digest, 0) - 1
+                if remaining <= 0:
+                    self._digest_refs.pop(entry.digest, None)
+                    self._verified_objects.pop(entry.digest, None)
+                    self._object_path(entry.digest).unlink(missing_ok=True)
+                else:
+                    self._digest_refs[entry.digest] = remaining
+        if evicted:
+            self._flush_dirty_locked()
 
     def _evict(self) -> None:
-        entries: list[tuple[str, Path, dict[str, object]]] = []
-        if not self.meta_dir.exists():
-            return
-        for meta_path in self.meta_dir.glob("*.json"):
-            try:
-                raw = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                meta_path.unlink(missing_ok=True)
-                continue
-            if not isinstance(raw, dict):
-                meta_path.unlink(missing_ok=True)
-                continue
-            last_accessed = raw.get("last_accessed")
-            timestamp = str(last_accessed) if last_accessed is not None else ""
-            entries.append((timestamp, meta_path, raw))
-
-        def _raw_size(raw: dict[str, object]) -> int:
-            value = raw.get("size")
-            return value if isinstance(value, int) and value > 0 else 0
-
-        total = sum(_raw_size(entry[2]) for entry in entries)
-        if total <= self.max_cache_bytes:
-            return
-        entries.sort(key=lambda item: item[0])
-        while total > self.max_cache_bytes and entries:
-            _, meta_path, raw = entries.pop(0)
-            size = _raw_size(raw)
-            total -= size
-            meta_path.unlink(missing_ok=True)
-            digest = raw.get("sha256")
-            if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
-                continue
-            still_referenced = any(
-                isinstance(item[2].get("sha256"), str)
-                and _DIGEST_RE.fullmatch(str(item[2].get("sha256")))
-                and item[2].get("sha256") == digest
-                for item in entries
-            )
-            if not still_referenced:
-                self._object_path(digest).unlink(missing_ok=True)
+        with self._lock:
+            self._ensure_index_locked()
+            self._evict_locked()
 
     @staticmethod
     def _atomic_write_bytes(path: Path, content: bytes) -> None:
