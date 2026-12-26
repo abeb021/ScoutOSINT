@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from scout.domain.base import Actor
 from scout.domain.events import EventType
@@ -188,3 +189,114 @@ def test_service_suggests_and_proposes_identity_candidate(tmp_path: Path) -> Non
             assert "already exists" in str(exc)
     finally:
         service.close()
+
+
+def test_embedding_matcher_disables_env_and_redirects_for_owned_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.Client
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:11434/v1/embeddings"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": 0, "embedding": [1.0, 0.0]},
+                    {"index": 1, "embedding": [0.0, 1.0]},
+                ]
+            },
+        )
+
+    def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        captured_kwargs.append(dict(kwargs))
+        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    matcher = EmbeddingIdentityMatcher(
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-embed",
+        timeout=15.0,
+    )
+    assert matcher._embed(["alpha", "beta"]) == [[1.0, 0.0], [0.0, 1.0]]
+    assert captured_kwargs
+    assert captured_kwargs[0]["trust_env"] is False
+    assert captured_kwargs[0]["follow_redirects"] is False
+    assert captured_kwargs[0]["timeout"] == 15.0
+
+
+def test_embedding_matcher_rejects_redirect_without_following() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if len(requested) == 1:
+            return httpx.Response(302, headers={"Location": "https://evil.test/steal"})
+        raise AssertionError("redirect should not be followed")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+    )
+    matcher = EmbeddingIdentityMatcher(
+        base_url="https://embed.test/v1",
+        model="embed-test",
+        client=client,
+    )
+    try:
+        with pytest.raises(ValueError, match="redirect"):
+            matcher._embed(["hello"])
+    finally:
+        client.close()
+    assert requested == ["https://embed.test/v1/embeddings"]
+
+
+def test_embedding_matcher_rejects_oversized_response() -> None:
+    payload = b'{"data":[]}' + b" " * 2_000_100
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json", "content-length": str(len(payload))},
+            content=payload,
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    matcher = EmbeddingIdentityMatcher(
+        base_url="https://embed.test/v1",
+        model="embed-test",
+        client=client,
+    )
+    try:
+        with pytest.raises(ValueError, match="exceeds"):
+            matcher._embed(["hello"])
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///etc",
+        "ftp://embed.test/v1",
+        "https://user:pass@embed.test/v1",
+        "https://embed.test/v1 bad",
+    ],
+)
+def test_embedding_matcher_rejects_unsafe_endpoint_urls(base_url: str) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("unsafe endpoint must not be requested")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    matcher = EmbeddingIdentityMatcher(
+        base_url=base_url,
+        model="embed-test",
+        client=client,
+    )
+    try:
+        with pytest.raises(ValueError):
+            matcher._embed(["hello"])
+    finally:
+        client.close()
