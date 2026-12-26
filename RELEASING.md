@@ -19,23 +19,24 @@ manual actions outside agent/CI automation.
     `serverInfo`/`clientInfo`/parser versions from `scout.__version__` — do not
     hardcode version strings there; bumping `pyproject.toml` and
     `src/scout/__init__.py` keeps them in sync;
-  - `src/scout/api/app.py` (`FastAPI(version=...)` and `/api/health` `"version"`
-    fields still contain literal package versions in the current tree — update
-    both on a release bump, or centralize them to `__version__` as a follow-up;
-    `scripts/check_release.py` verifies any literal fields match);
-  - `src/scout/runtime/engine.py` still falls back to a literal
-    `f"{server_id}.{tool_name}@0.1.0"` parser version when a manifest supplies no
-    `parser_version` — update that fallback on a release bump (or centralize it
-    to `__version__`) until removed; `scripts/check_release.py` does not
-    currently check this fallback;
+  - `src/scout/api/app.py` derives `FastAPI(version=...)` and `/api/health`
+    `"version"` from `scout.__version__` — do not hardcode version literals
+    there; bumping `pyproject.toml` and `src/scout/__init__.py` keeps them in
+    sync;
+  - `src/scout/runtime/engine.py` derives its fallback
+    `f"{server_id}.{tool_name}@{__version__}"` parser version from
+    `scout.__version__` when a manifest supplies no `parser_version` — do not
+    hardcode a parser-version fallback; bumping `pyproject.toml` and
+    `src/scout/__init__.py` keeps it in sync;
   - `CHANGELOG.md` (`## [Unreleased]` moved to `## [x.y.z] - YYYY-MM-DD`).
 - `scripts/check_release.py` is the release-check gate for version consistency:
-  it compares `pyproject.toml` vs `scout.__version__`, verifies the MCP/gateway
-  version sources import `scout.__version__`, checks any hardcoded
-  `api/app.py` version fields, and in isolated wheel smoke verifies each MCP
-  server's `__version__` and `initialize` `serverInfo.version` match the package
-  version. Run it before tagging (and via the manual **Release artifact check**
-  workflow) so drift fails the release.
+  it compares `pyproject.toml` vs `scout.__version__`, verifies the MCP/gateway,
+  API app, and engine version sources import and use `scout.__version__`
+  (rejecting hardcoded version literals), and in isolated wheel smoke verifies
+  each MCP server's `__version__`, `clientInfo`/`serverInfo`, and the
+  API/engine version bindings match the package version. Run it before tagging
+  (and via the manual **Release artifact check** workflow) so drift fails the
+  release.
 - Benchmark suite versions (`osint_playbooks_starter` / `osint_live_web` report
   `version: "0.2.0"`) are independent of the package version. Bump them only
   when benchmark task/result schema semantics change, and document the change in
@@ -70,9 +71,9 @@ uv run python scripts/check_release.py --dist-dir dist
 `uv build` produces a wheel and source distribution (`scout_osint-<version>`).
 `scripts/check_release.py` verifies:
 
-- the project version matches `scout.__version__`, MCP server/gateway modules
-  derive versions from `scout.__version__`, and any literal `api/app.py` version
-  fields match;
+- the project version matches `scout.__version__`, and MCP server/gateway,
+  API app, and engine version sources derive versions from
+  `scout.__version__` without hardcoded literals;
 - both a `.whl` and `.tar.gz` are present for that version;
 - the wheel includes the Python package, every packaged static UI asset under
   `scout/web/static/` (HTML, CSS, and all JS modules), built-in playbook JSONs,
@@ -131,9 +132,8 @@ runs `docker compose config -q`, `docker build`, and a `/api/health` smoke test.
 
 ## Tagging and release notes (maintainer)
 
-1. Update `CHANGELOG.md`, bump `pyproject.toml` + `src/scout/__init__.py` (and
-   the two `src/scout/api/app.py` version literals plus the
-   `src/scout/runtime/engine.py` parser-version fallback unless centralized), run
+1. Update `CHANGELOG.md`, bump `pyproject.toml` + `src/scout/__init__.py`
+   (API, health, MCP, and engine versions derive from `scout.__version__`), run
    checks, and commit (`Release vX.Y.Z`). Confirm `scripts/check_release.py`
    passes as the release-check step before tagging.
 2. Build artifacts and record checksums (above).

@@ -17,6 +17,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from scout import __version__
 from scout.api.app import create_app
 from scout.backup import create_backup
 from scout.providers.base import LLMProvider
@@ -111,7 +112,10 @@ def test_api_ui_auth_and_config(tmp_path: Path) -> None:
             assert hook in app_js.text
         assert client.get("/static/styles.css").status_code == 200
 
-        assert client.get("/api/health").status_code == 200
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["version"] == __version__
+        assert cast(Any, client.app).version == __version__
         assert client.get("/api/config").status_code == 401
         config = client.get("/api/config", headers=HEADERS)
         assert config.status_code == 200

@@ -59,6 +59,7 @@ VERSION_SOURCE_FILES = (
     "src/scout/tools/gateway.py",
 )
 API_VERSION_FILE = "src/scout/api/app.py"
+ENGINE_VERSION_FILE = "src/scout/runtime/engine.py"
 
 
 def _static_relative_files() -> tuple[str, ...]:
@@ -99,25 +100,42 @@ def _project_version() -> str:
 
 
 def _verify_version_sources(version: str) -> None:
-    """Check centralized server versions and any hardcoded API app version fields."""
+    """Check centralized API, engine, and MCP server version sources."""
 
     for rel in VERSION_SOURCE_FILES:
         text = (ROOT / rel).read_text(encoding="utf-8")
         if "from .. import __version__" not in text:
             raise SystemExit(f"{rel} must derive its version from scout.__version__")
     app_text = (ROOT / API_VERSION_FILE).read_text(encoding="utf-8")
+    if "from .. import __version__" not in app_text:
+        raise SystemExit(f"{API_VERSION_FILE} must derive its version from scout.__version__")
+    if not re.search(r"\bversion\s*=\s*__version__", app_text):
+        raise SystemExit(f"{API_VERSION_FILE} FastAPI version must use __version__")
+    if not re.search(r'"version"\s*:\s*__version__', app_text):
+        raise SystemExit(f"{API_VERSION_FILE} /api/health version must use __version__")
     app_versions = [
         *re.findall(r'\bversion\s*=\s*["\']([^"\']+)["\']', app_text),
         *re.findall(r'"version"\s*:\s*["\']([^"\']+)["\']', app_text),
     ]
-    if not app_versions:
-        if "__version__" not in app_text:
-            raise SystemExit(f"{API_VERSION_FILE} must expose the package version")
-    for found in app_versions:
-        if found != version:
-            raise SystemExit(
-                f"version mismatch: {API_VERSION_FILE} has {found!r}, expected {version!r}"
-            )
+    if app_versions:
+        raise SystemExit(
+            f"{API_VERSION_FILE} must use scout.__version__, found hardcoded versions: "
+            f"{app_versions!r}"
+        )
+    engine_text = (ROOT / ENGINE_VERSION_FILE).read_text(encoding="utf-8")
+    if "from .. import __version__" not in engine_text:
+        raise SystemExit(f"{ENGINE_VERSION_FILE} must derive its version from scout.__version__")
+    if not re.search(
+        r"manifest\.parser_version\s+or\s+"
+        r'f"\{manifest\.server_id\}\.\{manifest\.name\}@\{__version__\}"',
+        engine_text,
+    ):
+        raise SystemExit(f"{ENGINE_VERSION_FILE} parser_version fallback must use __version__")
+    engine_versions = re.findall(r"@([0-9]+\.[0-9]+\.[0-9]+)", engine_text)
+    if engine_versions:
+        raise SystemExit(
+            f"{ENGINE_VERSION_FILE} must not hardcode parser versions: {engine_versions!r}"
+        )
 
 
 def _build(out_dir: Path) -> None:
@@ -199,6 +217,7 @@ def _verify_wheel_import(path: Path, version: str) -> None:
         env["PYTHONPATH"] = str(extract_dir)
         script = f"""
 import scout
+from scout.api import app as api_app
 from scout.benchmarks.tasks import load_benchmark_tasks
 from scout.cli import build_parser
 from scout.dns_mcp import server as dns_server
@@ -206,6 +225,7 @@ from scout.intel_mcp import server as intel_server
 from scout.mcp_fixture import server as fixture_server
 from scout.mcp_server import server as mcp_server
 from scout.osint_mcp import server as osint_server
+from scout.runtime import engine as runtime_engine
 from scout.tools import gateway
 from scout.web_mcp import server as web_server
 
@@ -221,6 +241,8 @@ _parser = build_parser()
 _tasks_loader = load_benchmark_tasks
 assert scout.__version__ == {version!r}
 assert gateway.__version__ == {version!r}
+assert api_app.__version__ == scout.__version__
+assert runtime_engine.__version__ == scout.__version__
 for module in servers:
     assert module.__version__ == scout.__version__
     init = module.handle_message(
