@@ -1354,6 +1354,7 @@ class ScoutService:
         *,
         limit: int | None = None,
         cursor: str | None = None,
+        include_checkpoint: bool = True,
     ) -> dict[str, Any]:
         page_limit = validate_page_limit(
             limit,
@@ -1368,11 +1369,39 @@ class ScoutService:
             reverse=True,
         )
         return page_envelope(
-            [run.model_dump(mode="json") for run in page],
+            [self.serialize_run(run, include_checkpoint=include_checkpoint) for run in page],
             limit=page_limit,
             next_cursor=next_cursor,
             has_more=next_cursor is not None,
         )
+
+    @staticmethod
+    def serialize_run(run: RunRecord, *, include_checkpoint: bool = True) -> dict[str, Any]:
+        """Serialize a run, optionally omitting the large checkpoint payload."""
+
+        payload = run.model_dump(mode="json")
+        if not include_checkpoint:
+            payload.pop("checkpoint", None)
+        return payload
+
+    def case_event_version(self, case_id: str) -> int:
+        """Return the in-process event version for a case (SSE wake-ups)."""
+
+        return self.manager.event_version(case_id)
+
+    def wait_for_case_event(self, case_id: str, version: int, timeout: float) -> int:
+        """Wait for a case event version change (call from a worker thread)."""
+
+        return self.manager.wait_for_case_event(case_id, version, timeout)
+
+    def subscribe_case_events(
+        self,
+        case_id: str,
+        callback: Callable[[int], None],
+    ) -> Callable[[], None]:
+        """Register an append_event callback for a case; returns unsubscribe."""
+
+        return self.manager.get_store(case_id).subscribe_events(callback)
 
     @staticmethod
     def _events_payload(

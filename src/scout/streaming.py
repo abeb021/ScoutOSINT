@@ -14,6 +14,8 @@ DEFAULT_STREAM_TIMEOUT = 60.0
 MAX_STREAM_TIMEOUT = 300.0
 DEFAULT_HEARTBEAT_INTERVAL = 10.0
 DEFAULT_POLL_INTERVAL = 0.25
+DEFAULT_FALLBACK_POLL_INTERVAL = 1.0
+DEFAULT_EVENT_BATCH_LIMIT = 200
 
 TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_CANCELLED})
 
@@ -66,16 +68,24 @@ async def sse_event_stream(
     terminal_check: Callable[[], bool] | None = None,
     heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
+    fallback_poll_interval: float = DEFAULT_FALLBACK_POLL_INTERVAL,
+    event_version: Callable[[], int] | None = None,
+    wait_for_change: Callable[[int, float], Awaitable[None]] | None = None,
+    batch_limit: int | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE frames for events after ``after_seq`` until terminal/timeout.
 
-    The generator polls the supplied ``fetch_events(after_seq, run_id)`` callback,
-    emits heartbeat frames roughly every ``heartbeat_interval`` seconds, and exits
-    cleanly on client disconnect, timeout, or a terminal run event when ``run_id``
-    is supplied.
+    The generator uses the supplied ``fetch_events(after_seq, run_id)`` callback
+    (draining bounded batches when ``batch_limit`` is set), emits heartbeat frames
+    roughly every ``heartbeat_interval`` seconds, and exits cleanly on client
+    disconnect, timeout, or a terminal run event when ``run_id`` is supplied.
+
+    When ``wait_for_change`` is provided the loop sleeps on event notifications
+    (with ``fallback_poll_interval`` catching cross-process writes) instead of
+    hot polling; otherwise it falls back to ``poll_interval`` polling.
     """
 
     validate_stream_params(after_seq=after_seq, timeout_seconds=timeout_seconds)
@@ -87,13 +97,25 @@ async def sse_event_stream(
         while True:
             if disconnected is not None and await disconnected():
                 return
-            for event in fetch_events(last_seq, run_id):
-                if event.seq <= last_seq:
-                    continue
-                yield format_sse_event(event)
-                last_seq = event.seq
-                if _is_terminal_for_run(event, run_id):
-                    return
+            version = event_version() if event_version is not None else None
+            while True:
+                batch = fetch_events(last_seq, run_id)
+                batch_size = len(batch)
+                if batch_size == 0:
+                    break
+                emitted = False
+                for event in batch:
+                    if event.seq <= last_seq:
+                        continue
+                    yield format_sse_event(event)
+                    last_seq = event.seq
+                    emitted = True
+                    if _is_terminal_for_run(event, run_id):
+                        return
+                if not emitted:
+                    break
+                if batch_limit is None or batch_size < batch_limit:
+                    break
             if terminal_check is not None and terminal_check():
                 return
             now = clock()
@@ -107,10 +129,17 @@ async def sse_event_stream(
                 return
             remaining = deadline - now
             until_heartbeat = max(0.0, heartbeat_interval - (now - last_heartbeat))
-            wait = min(poll_interval, remaining)
-            if until_heartbeat > 0:
-                wait = min(wait, until_heartbeat)
-            if wait > 0:
-                await sleep(wait)
+            if wait_for_change is not None:
+                wait = min(fallback_poll_interval, remaining)
+                if until_heartbeat > 0:
+                    wait = min(wait, until_heartbeat)
+                if wait > 0:
+                    await wait_for_change(version if version is not None else 0, wait)
+            else:
+                wait = min(poll_interval, remaining)
+                if until_heartbeat > 0:
+                    wait = min(wait, until_heartbeat)
+                if wait > 0:
+                    await sleep(wait)
     except asyncio.CancelledError:
         return
