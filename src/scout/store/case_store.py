@@ -1592,12 +1592,13 @@ class CaseStore:
 
     # ------------------------------------------------------------------ export
 
-    def export_bundle(
+    def _write_bundle_archive(
         self,
+        archive: zipfile.ZipFile,
         *,
-        redact_evidence: bool = False,
-        redactor: Redactor | None = None,
-    ) -> bytes:
+        redact_evidence: bool,
+        redactor: Redactor | None,
+    ) -> None:
         case = self.get_case()
         events = self.list_events()
         evidence = self.list_evidence()
@@ -1605,48 +1606,38 @@ class CaseStore:
         runs = self.list_runs()
         approvals = self.list_approvals()
         research_map = self.get_map(case.id)
-        case_json = case.model_dump_json(indent=2)
-        events_jsonl = "\n".join(event.model_dump_json() for event in events) + (
-            "\n" if events else ""
-        )
-        evidence_json = json.dumps([item.model_dump(mode="json") for item in evidence], indent=2)
-        attachments_json = json.dumps(
-            [item.model_dump(mode="json") for item in attachments], indent=2
-        )
-        runs_json = json.dumps([run.model_dump(mode="json") for run in runs], indent=2)
-        approvals_json = json.dumps(
-            [approval.model_dump(mode="json") for approval in approvals], indent=2
-        )
-        map_json = research_map.model_dump_json(indent=2)
-        notice = ""
-        if redact_evidence:
-            export_redactor = redactor or Redactor.from_env()
-            matched_rules: set[str] = set()
+        export_redactor = (redactor or Redactor.from_env()) if redact_evidence else None
+        matched_rules: set[str] = set()
+        if export_redactor is not None:
             redacted_case = _redact_export_value(
                 export_redactor, case.model_dump(mode="json"), matched_rules
             )
             case_json = json.dumps(redacted_case, indent=2)
-            redacted_events: list[EventEnvelope] = []
+        else:
+            case_json = case.model_dump_json(indent=2)
+        archive.writestr("case.json", case_json)
+        with archive.open("events.jsonl", "w") as events_handle:
             previous_hash: str | None = None
             for event in events:
-                redacted_payload = _redact_export_value(
-                    export_redactor, event.payload, matched_rules
-                )
-                if not isinstance(redacted_payload, dict):
-                    redacted_payload = {}
-                draft = event.model_copy(
-                    update={
-                        "payload": cast(dict[str, JsonValue], redacted_payload),
-                        "prev_hash": previous_hash,
-                    }
-                )
-                event_hash = self._event_hash(draft)
-                redacted_event = draft.model_copy(update={"event_hash": event_hash})
-                redacted_events.append(redacted_event)
-                previous_hash = event_hash
-            events_jsonl = "\n".join(event.model_dump_json() for event in redacted_events) + (
-                "\n" if redacted_events else ""
-            )
+                if export_redactor is not None:
+                    redacted_payload = _redact_export_value(
+                        export_redactor, event.payload, matched_rules
+                    )
+                    if not isinstance(redacted_payload, dict):
+                        redacted_payload = {}
+                    draft = event.model_copy(
+                        update={
+                            "payload": cast(dict[str, JsonValue], redacted_payload),
+                            "prev_hash": previous_hash,
+                        }
+                    )
+                    event_hash = self._event_hash(draft)
+                    line_event = draft.model_copy(update={"event_hash": event_hash})
+                    previous_hash = event_hash
+                else:
+                    line_event = event
+                events_handle.write((line_event.model_dump_json() + "\n").encode("utf-8"))
+        if export_redactor is not None:
             redacted_evidence = _redact_export_value(
                 export_redactor,
                 [item.model_dump(mode="json") for item in evidence],
@@ -1676,25 +1667,80 @@ class CaseStore:
             )
             map_json = json.dumps(redacted_map, indent=2)
             notice = _redaction_notice(list(export_redactor.rule_names), sorted(matched_rules))
+        else:
+            evidence_json = json.dumps(
+                [item.model_dump(mode="json") for item in evidence], indent=2
+            )
+            attachments_json = json.dumps(
+                [item.model_dump(mode="json") for item in attachments], indent=2
+            )
+            runs_json = json.dumps([run.model_dump(mode="json") for run in runs], indent=2)
+            approvals_json = json.dumps(
+                [approval.model_dump(mode="json") for approval in approvals], indent=2
+            )
+            map_json = research_map.model_dump_json(indent=2)
+        archive.writestr("evidence.json", evidence_json)
+        archive.writestr("attachments.json", attachments_json)
+        archive.writestr("runs.json", runs_json)
+        archive.writestr("approvals.json", approvals_json)
+        archive.writestr("map.json", map_json)
+        if export_redactor is not None:
+            archive.writestr("REDACTION_NOTICE.txt", notice)
+        else:
+            for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
+                if blob_path.is_symlink():
+                    continue
+                if blob_path.is_file():
+                    rel = blob_path.relative_to(self.case_dir).as_posix()
+                    with blob_path.open("rb") as source, archive.open(rel, "w") as target:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            target.write(chunk)
+
+    def export_bundle(
+        self,
+        *,
+        redact_evidence: bool = False,
+        redactor: Redactor | None = None,
+    ) -> bytes:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("case.json", case_json)
-            archive.writestr("events.jsonl", events_jsonl)
-            archive.writestr("evidence.json", evidence_json)
-            archive.writestr("attachments.json", attachments_json)
-            archive.writestr("runs.json", runs_json)
-            archive.writestr("approvals.json", approvals_json)
-            archive.writestr("map.json", map_json)
-            if redact_evidence:
-                archive.writestr("REDACTION_NOTICE.txt", notice)
-            else:
-                for blob_path in sorted(self.blobs.blobs_dir.rglob("*")):
-                    if blob_path.is_symlink():
-                        continue
-                    if blob_path.is_file():
-                        rel = blob_path.relative_to(self.case_dir).as_posix()
-                        archive.write(blob_path, rel)
+            self._write_bundle_archive(archive, redact_evidence=redact_evidence, redactor=redactor)
         return buffer.getvalue()
+
+    def export_bundle_to_file(
+        self,
+        output_path: Path,
+        *,
+        redact_evidence: bool = False,
+        redactor: Redactor | None = None,
+    ) -> Path:
+        """Stream a bundle zip directly to a private (0600) temporary file."""
+
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "wb") as handle:
+                with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    self._write_bundle_archive(
+                        archive, redact_evidence=redact_evidence, redactor=redactor
+                    )
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            raise
+        return target
 
 
 class StoreManager:
@@ -1930,6 +1976,18 @@ class StoreManager:
             redact_evidence=redact_evidence, redactor=redactor
         )
 
+    def export_case_to_file(
+        self,
+        case_id: str,
+        output_path: Path,
+        *,
+        redact_evidence: bool = False,
+        redactor: Redactor | None = None,
+    ) -> Path:
+        return self.get_store(case_id).export_bundle_to_file(
+            output_path, redact_evidence=redact_evidence, redactor=redactor
+        )
+
     @staticmethod
     def _read_import_member(archive: zipfile.ZipFile, name: str) -> bytes:
         max_bytes = min(MAX_IMPORT_MEMBER_BYTES, MAX_IMPORT_UNCOMPRESSED_BYTES)
@@ -1938,6 +1996,19 @@ class StoreManager:
         if len(data) > max_bytes:
             raise ValueError(f"case bundle member exceeds size limit: {name}")
         return data
+
+    @staticmethod
+    def _iter_import_member_lines(archive: zipfile.ZipFile, name: str) -> Iterator[str]:
+        max_bytes = min(MAX_IMPORT_MEMBER_BYTES, MAX_IMPORT_UNCOMPRESSED_BYTES)
+        total = 0
+        with archive.open(name) as handle:
+            for raw_line in handle:
+                total += len(raw_line)
+                if total > max_bytes:
+                    raise ValueError(f"case bundle member exceeds size limit: {name}")
+                line = raw_line.decode("utf-8").strip()
+                if line:
+                    yield line
 
     @staticmethod
     def _validate_import_record_refs(
@@ -1959,14 +2030,21 @@ class StoreManager:
         if size_bytes > MAX_IMPORT_MEMBER_BYTES:
             raise ValueError(f"case bundle {kind} record exceeds size limit: {record_id}")
 
-    def import_case(self, bundle: bytes) -> CaseRecord:
-        if len(bundle) > MAX_IMPORT_BUNDLE_BYTES:
+    def import_case(self, bundle: bytes | Path | str) -> CaseRecord:
+        if isinstance(bundle, (Path, str)):
+            bundle_path = Path(bundle)
+            bundle_size = bundle_path.stat().st_size
+            archive_source: Any = bundle_path
+        else:
+            bundle_size = len(bundle)
+            archive_source = io.BytesIO(bundle)
+        if bundle_size > MAX_IMPORT_BUNDLE_BYTES:
             raise ValueError(f"case bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes")
         created_dir = False
         case_dir: Path | None = None
         store: CaseStore | None = None
         try:
-            with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:
+            with zipfile.ZipFile(archive_source, "r") as archive:
                 infos = archive.infolist()
                 if len(infos) > MAX_IMPORT_ENTRIES:
                     raise ValueError("case bundle contains too many entries")
@@ -1995,17 +2073,11 @@ class StoreManager:
                 ensure_private_dir(case_dir)
                 store = CaseStore(case_dir, passphrase=self.passphrase)
                 store.save_case(case)
-                events_text = (
-                    self._read_import_member(archive, "events.jsonl").decode("utf-8").strip()
-                )
-                events = [
-                    EventEnvelope.model_validate_json(line)
-                    for line in events_text.splitlines()
-                    if line.strip()
-                ]
+                events: list[EventEnvelope] = []
                 expected_seq = 1
                 expected_prev: str | None = None
-                for event in events:
+                for line in self._iter_import_member_lines(archive, "events.jsonl"):
+                    event = EventEnvelope.model_validate_json(line)
                     if event.case_id != case.id:
                         raise ValueError("case bundle event belongs to a different case")
                     if event.seq != expected_seq or event.prev_hash != expected_prev:
@@ -2014,6 +2086,7 @@ class StoreManager:
                         raise ValueError("case bundle event hash is invalid")
                     expected_prev = event.event_hash
                     expected_seq += 1
+                    events.append(event)
                 evidence_records: list[EvidenceRecord] = []
                 attachments: dict[str, AttachmentRecord] = {}
                 for event in events:
@@ -2126,6 +2199,7 @@ class StoreManager:
                             raise ValueError("case bundle approval belongs to a different case")
                         store.save_approval(approval_record)
                 imported_blob_sizes: dict[str, int] = {}
+                imported_blob_bytes = 0
                 for name in sorted(names):
                     if not name.startswith("blobs/"):
                         continue
@@ -2135,11 +2209,37 @@ class StoreManager:
                     digest = match.group(2)
                     if not name.startswith(f"blobs/sha256/{digest[:2]}/"):
                         raise ValueError(f"invalid blob path in case bundle: {name}")
-                    data = self._read_import_member(archive, name)
-                    if hashlib.sha256(data).hexdigest() != digest:
-                        raise ValueError(f"blob digest mismatch in case bundle: {name}")
-                    store.blobs.put(data)
-                    imported_blob_sizes[digest] = len(data)
+                    remaining_uncompressed = MAX_IMPORT_UNCOMPRESSED_BYTES - imported_blob_bytes
+                    if remaining_uncompressed <= 0:
+                        raise ValueError("case bundle exceeds uncompressed size limit")
+                    max_member_bytes = min(
+                        MAX_IMPORT_MEMBER_BYTES,
+                        MAX_IMPORT_UNCOMPRESSED_BYTES,
+                        remaining_uncompressed,
+                    )
+                    with archive.open(name) as source:
+                        try:
+                            _, size_bytes, _ = store.blobs.put_stream(
+                                source,
+                                chunk_size=1024 * 1024,
+                                max_bytes=max_member_bytes,
+                                expected_sha256=digest,
+                            )
+                        except ValueError as exc:
+                            message = str(exc)
+                            if "digest mismatch" in message:
+                                raise ValueError(
+                                    f"blob digest mismatch in case bundle: {name}"
+                                ) from exc
+                            if "maximum size" in message:
+                                raise ValueError(
+                                    f"case bundle member exceeds size limit: {name}"
+                                ) from exc
+                            raise
+                    imported_blob_bytes += size_bytes
+                    if imported_blob_bytes > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                        raise ValueError("case bundle exceeds uncompressed size limit")
+                    imported_blob_sizes[digest] = size_bytes
                 redacted = "REDACTION_NOTICE.txt" in names
                 for kind, records in (
                     ("evidence", evidence_records),
@@ -2162,11 +2262,13 @@ class StoreManager:
                 with self._lock:
                     self._stores[case.id] = store
                 return case
-        except BaseException:
+        except BaseException as exc:
             if store is not None:
                 store.close()
             if created_dir and case_dir is not None:
                 shutil.rmtree(case_dir, ignore_errors=True)
+            if isinstance(exc, zipfile.BadZipFile):
+                raise ValueError(f"invalid case bundle: {exc}") from exc
             raise
 
 
