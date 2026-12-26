@@ -1,4 +1,4 @@
-import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, icon, isRenderUnchanged, prefersReducedMotion, safeUrl, state } from "./core.js";
+import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, icon, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state } from "./core.js";
 import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { switchTab } from "./shell.js";
@@ -246,16 +246,19 @@ function renderDossier() {
   if (!container) return;
   const generated = document.getElementById("dossier-generated");
   const dossier = state.dossier;
-  const signature = JSON.stringify([
+  const signature = renderSignature([
     state.dossierLoading,
     dossier,
     state.activeCase?.title,
     state.activeCase?.question,
     state.activeCase?.selector,
   ]);
+  const generatedText = dossier && typeof dossier === "object" && dossier.generated_at
+    ? `Generated ${fmtTime(dossier.generated_at)}`
+    : "";
+  if (generated && generated.textContent !== generatedText) generated.textContent = generatedText;
   if (isRenderUnchanged("dossier", signature)) return;
   if (!dossier || typeof dossier !== "object") {
-    if (generated) generated.textContent = "";
     if (state.dossierLoading) {
       container.innerHTML = `<div class="empty-note" role="status">Loading dossier…</div>`;
       return;
@@ -288,9 +291,6 @@ function renderDossier() {
   const hasAny = Boolean(target) || summaryHasData || entities.length || profiles.length || queries.length
     || confirmed.length || needsReview.length || rejected.length || timeline.length || sources.length
     || gaps.length || identities.length || relationships.length || openQuestions.length || hypotheses.length || contradictions.length;
-  if (generated) {
-    generated.textContent = dossier.generated_at ? `Generated ${fmtTime(dossier.generated_at)}` : "";
-  }
   if (!hasAny) {
     container.innerHTML = dossierEmptyMarkup();
     bindDossierEvents(container);

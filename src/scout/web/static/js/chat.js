@@ -3,7 +3,7 @@ import { api, esc, externalAnchor, prefersReducedMotion, resetRenderCache, state
 import { renderEvidenceDetail } from "./evidence.js";
 import { renderMarkdown } from "./markdown.js";
 import { composerModelOptions, providerLabelForRun, selectedComposerModel } from "./providers.js";
-import { closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
+import { cancelCaseRefresh, closeModal, hasActiveRun, loadCases, refreshCaseData, renderCaseList, resetArtifactVisibility, schedulePoll, selectCase, switchTab, updateArtifactVisibility } from "./shell.js";
 import { stopLiveUpdates } from "./stream.js";
 import { leaveWatchlistsView, updateWatchlistsNavState } from "./watchlists.js";
 
@@ -1157,6 +1157,7 @@ function resetToNewChat(options = {}) {
     leaveWatchlistsView({ skipRouteSync: true });
   }
   if (typeof updateWatchlistsNavState === "function") updateWatchlistsNavState(false);
+  if (typeof cancelCaseRefresh === "function") cancelCaseRefresh();
   if (typeof stopLiveUpdates === "function") stopLiveUpdates();
   else if (state.pollTimer) {
     clearInterval(state.pollTimer);

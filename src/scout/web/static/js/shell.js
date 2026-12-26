@@ -1,7 +1,7 @@
 import { loadReport } from "./actions.js";
 import { loadBenchmark } from "./benchmark.js";
 import { closeDeliveryMenu, processQueuedMessages, renderChat, resetToNewChat, updateComposerState } from "./chat.js";
-import { api, esc, fmtTime, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
+import { api, createSingleFlight, esc, eventDataDirtyFlags, fmtTime, mergeEventLists, parseAppRoute, prefersReducedMotion, resetRenderCache, routeEncodeSegment, state, syncRoute, toast } from "./core.js";
 import { renderDiagram } from "./diagram.js";
 import { renderDossier } from "./dossier.js";
 import { renderEvidenceCompare, renderEvidenceDetail, renderEvidenceList, selectEvidence } from "./evidence.js";
@@ -308,21 +308,59 @@ function toggleArtifactsPane() {
     }
   }
   updateArtifactVisibility();
+  if (state.artifactsOpen && state.activeCaseId) {
+    const tabDirty = hasDirtyForTab(state.activeTab);
+    renderArtifactTab(state.activeTab);
+    if (tabDirty && !state._refreshAbort) void refreshCaseData(true, { eventDirty: true });
+  }
   syncRoute();
+}
+
+const ARTIFACT_RENDER_KEYS = {
+  dossier: ["dossier"],
+  map: ["map"],
+  diagram: ["diagram"],
+  evidence: ["evidence-list", "evidence-compare"],
+  review: ["review"],
+  runs: ["runs-list", "runs-replay", "branch-merge"],
+  report: ["report"],
+};
+
+function renderArtifactTab(tab) {
+  if (tab === "dossier") {
+    renderDossier();
+  } else if (tab === "map") {
+    renderMap();
+  } else if (tab === "diagram") {
+    if (typeof renderDiagram === "function") renderDiagram();
+  } else if (tab === "evidence") {
+    renderEvidenceList();
+    if (typeof renderEvidenceCompare === "function") renderEvidenceCompare();
+    if (typeof renderEvidenceDetail === "function") renderEvidenceDetail();
+  } else if (tab === "review") {
+    renderReview();
+  } else if (tab === "runs") {
+    renderRuns();
+  } else if (tab === "report") {
+    renderReport();
+  }
+}
+
+function invalidateArtifactRenderKeys(exceptTab = "") {
+  Object.entries(ARTIFACT_RENDER_KEYS).forEach(([tab, keys]) => {
+    if (tab === exceptTab) return;
+    keys.forEach((key) => resetRenderCache(key));
+  });
 }
 
 function renderCaseData() {
   renderHeader();
   renderChat();
-  renderMap();
-  if (typeof renderDiagram === "function") renderDiagram();
-  renderEvidenceList();
-  if (typeof renderEvidenceCompare === "function") renderEvidenceCompare();
-  if (typeof renderEvidenceDetail === "function") renderEvidenceDetail();
-  renderReview();
-  renderRuns();
-  renderDossier();
-  if (state.activeTab === "report") renderReport();
+  const visibleTab = state.artifactsOpen ? state.activeTab : "";
+  if (visibleTab && ARTIFACT_RENDER_KEYS[visibleTab]) {
+    renderArtifactTab(visibleTab);
+  }
+  invalidateArtifactRenderKeys(visibleTab);
   updateCounts();
   updateArtifactVisibility();
   updateComposerState();
@@ -397,6 +435,7 @@ async function selectCase(caseId, options = {}) {
     toast("Invalid case link", true);
     return false;
   }
+  cancelCaseRefresh();
   if (state.watchlistsOpen && typeof leaveWatchlistsView === "function") {
     leaveWatchlistsView({ skipRouteSync: true });
   }
@@ -408,6 +447,9 @@ async function selectCase(caseId, options = {}) {
   }
   const caseChanged = state.activeCaseId !== caseId;
   state.activeCaseId = caseId;
+  resetDataDirty(caseId);
+  state._eventsSyncCaseId = null;
+  state._eventsAfterSeq = 0;
   state.forcedArtifactsTab = null;
   resetRenderCache();
   state._chatRenderedNodes = null;
@@ -493,13 +535,15 @@ async function loadDossier(silent = true) {
     if (state.activeCaseId !== caseId) return;
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
     state.dossierLoading = false;
-    if (state.activeTab === "dossier") renderDossier();
+    if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
+    else if (state.activeTab === "dossier") resetRenderCache("dossier");
     updateCounts();
     updateArtifactVisibility();
   } catch (_) {
     state.dossierLoading = false;
     if (state.activeCaseId === caseId && state.activeTab === "dossier") {
-      renderDossier();
+      if (state.artifactsOpen) renderDossier();
+      else resetRenderCache("dossier");
       updateCounts();
       updateArtifactVisibility();
     }
@@ -517,35 +561,205 @@ function isEditing() {
   return active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName);
 }
 
-async function refreshCaseData(silent = false) {
-  const caseId = state.activeCaseId;
-  if (!caseId) return;
+const DATA_DIRTY_KEYS = ["case", "map", "evidence", "approvals", "runs", "identity", "dossier", "diagram"];
+
+function resetDataDirty(caseId = state.activeCaseId) {
+  const counters = {};
+  DATA_DIRTY_KEYS.forEach((key) => { counters[key] = 1; });
+  state._dataDirty = { caseId, counters };
+}
+
+function markCaseDataDirty(flags, caseId = state.activeCaseId) {
+  if (!caseId || !Array.isArray(flags) || !flags.length) return;
+  if (!state._dataDirty || state._dataDirty.caseId !== caseId) resetDataDirty(caseId);
+  const counters = state._dataDirty.counters;
+  flags.forEach((flag) => {
+    if (!(flag in counters)) return;
+    counters[flag] = (Number(counters[flag]) || 0) + 1;
+  });
+}
+
+function markCaseDataDirtyFromEvent(eventOrType, caseId = state.activeCaseId) {
+  const type = typeof eventOrType === "string" ? eventOrType : String(eventOrType?.type || "");
+  markCaseDataDirty(eventDataDirtyFlags(type), caseId);
+}
+
+function dirtyFlagSnapshot(caseId) {
+  if (!state._dataDirty || state._dataDirty.caseId !== caseId) resetDataDirty(caseId);
+  const counters = state._dataDirty.counters;
+  const snapshot = {};
+  DATA_DIRTY_KEYS.forEach((key) => { snapshot[key] = Number(counters[key]) || 0; });
+  return snapshot;
+}
+
+function hasDirtyForTab(tab) {
+  if (!state._dataDirty || state._dataDirty.caseId !== state.activeCaseId) return false;
+  const tabFlags = {
+    dossier: ["dossier"],
+    map: ["map"],
+    diagram: ["diagram"],
+    evidence: ["evidence"],
+    review: ["approvals", "map", "identity", "runs"],
+    runs: ["runs"],
+  }[tab] || [];
+  const counters = state._dataDirty.counters || {};
+  return tabFlags.some((flag) => (Number(counters[flag]) || 0) > 0);
+}
+
+function cancelCaseRefresh() {
+  state._refreshEpoch = (Number(state._refreshEpoch) || 0) + 1;
+  if (state._refreshAbort) {
+    try {
+      state._refreshAbort.abort();
+    } catch (_) {
+      // abort is best-effort
+    }
+    state._refreshAbort = null;
+  }
+}
+
+function maxEventSeq(events) {
+  let latest = 0;
+  (Array.isArray(events) ? events : []).forEach((event) => {
+    const seq = Number(event && event.seq);
+    if (Number.isFinite(seq) && seq > latest) latest = seq;
+  });
+  return latest;
+}
+
+async function fetchCaseEventsIncremental(caseId, signal) {
+  const sameCase = state._eventsSyncCaseId === caseId;
+  let afterSeq = sameCase
+    ? Math.max(Number(state._eventsAfterSeq) || 0, maxEventSeq(state.chatEvents))
+    : 0;
+  const collected = [];
+  let hasMore = true;
+  let pageCount = 0;
+  while (hasMore && pageCount < 50) {
+    const query = `after_seq=${encodeURIComponent(String(afterSeq))}&limit=200`;
+    const payload = await api(`/api/cases/${caseId}/events?${query}`, { signal });
+    if (Array.isArray(payload)) {
+      const filtered = payload.filter((event) => (
+        Number.isFinite(Number(event?.seq)) ? Number(event.seq) > afterSeq : true
+      ));
+      if (filtered.length) {
+        collected.push(...filtered);
+        const lastSeq = Number(filtered[filtered.length - 1]?.seq);
+        if (Number.isFinite(lastSeq)) afterSeq = Math.max(afterSeq, lastSeq);
+      }
+      hasMore = false;
+      pageCount += 1;
+      continue;
+    }
+    if (!payload || typeof payload !== "object") {
+      hasMore = false;
+      pageCount += 1;
+      continue;
+    }
+    const rawItems = Array.isArray(payload.items)
+      ? payload.items
+      : (Array.isArray(payload.events) ? payload.events : []);
+    const filtered = rawItems.filter((event) => (
+      Number.isFinite(Number(event?.seq)) ? Number(event.seq) > afterSeq : true
+    ));
+    if (filtered.length) collected.push(...filtered);
+    const lastSeq = filtered.length ? Number(filtered[filtered.length - 1]?.seq) : afterSeq;
+    const nextAfter = Number(payload.next_after_seq);
+    const next = Number.isFinite(nextAfter)
+      ? Math.max(afterSeq, nextAfter)
+      : (Number.isFinite(lastSeq) ? Math.max(afterSeq, lastSeq) : afterSeq);
+    hasMore = Boolean(payload.has_more) && next > afterSeq;
+    afterSeq = next;
+    pageCount += 1;
+  }
+  if (sameCase) {
+    state._eventsAfterSeq = Math.max(afterSeq, maxEventSeq(collected), Number(state._eventsAfterSeq) || 0);
+    state.chatEvents = mergeEventLists(state.chatEvents, collected);
+  } else {
+    state._eventsSyncCaseId = caseId;
+    state._eventsAfterSeq = Math.max(afterSeq, maxEventSeq(collected));
+    state.chatEvents = mergeEventLists([], collected);
+  }
+  return collected;
+}
+
+function isAbortError(error) {
+  return Boolean(error && (error.name === "AbortError" || error.code === 20));
+}
+
+const refreshCoalescer = createSingleFlight(async ({ caseId, silent }) => {
+  if (!caseId || state.activeCaseId !== caseId) return;
+  const epoch = Number(state._refreshEpoch) || 0;
+  const controller = new AbortController();
+  state._refreshAbort = controller;
   try {
-    const [activeCase, map, evidence, approvals, runs, identityResult, dossier, diagram, events] = await Promise.all([
-      api(`/api/cases/${caseId}`),
-      api(`/api/cases/${caseId}/map`),
-      api(`/api/cases/${caseId}/evidence`),
-      api(`/api/cases/${caseId}/approvals`),
-      api(`/api/cases/${caseId}/runs`),
-      api(`/api/cases/${caseId}/identity/candidates`).catch(() => ({ candidates: [] })),
-      api(`/api/cases/${caseId}/dossier`).catch(() => null),
-      api(`/api/cases/${caseId}/diagram`).catch(() => null),
-      api(`/api/cases/${caseId}/events`).catch(() => []),
-    ]);
-    if (state.activeCaseId !== caseId) return;
+    let eventsCollected = [];
+    try {
+      eventsCollected = await fetchCaseEventsIncremental(caseId, controller.signal);
+    } catch (error) {
+      if (
+        isAbortError(error)
+        || controller.signal.aborted
+        || state.activeCaseId !== caseId
+        || (Number(state._refreshEpoch) || 0) !== epoch
+      ) {
+        return;
+      }
+      eventsCollected = [];
+    }
+    if (controller.signal.aborted || state.activeCaseId !== caseId || (Number(state._refreshEpoch) || 0) !== epoch) return;
+    if (eventsCollected.length) {
+      const flags = new Set();
+      eventsCollected.forEach((event) => {
+        eventDataDirtyFlags(event?.type).forEach((flag) => flags.add(flag));
+      });
+      if (flags.size) markCaseDataDirty([...flags], caseId);
+    }
+    const snapshot = dirtyFlagSnapshot(caseId);
+    const flags = {};
+    DATA_DIRTY_KEYS.forEach((key) => { flags[key] = snapshot[key] > 0; });
+    const requests = [];
+    if (flags.case) requests.push(["activeCase", api(`/api/cases/${caseId}`, { signal: controller.signal })]);
+    if (flags.map) requests.push(["map", api(`/api/cases/${caseId}/map`, { signal: controller.signal })]);
+    if (flags.evidence) requests.push(["evidence", api(`/api/cases/${caseId}/evidence`, { signal: controller.signal })]);
+    if (flags.approvals) requests.push(["approvals", api(`/api/cases/${caseId}/approvals`, { signal: controller.signal })]);
+    if (flags.runs) requests.push(["runs", api(`/api/cases/${caseId}/runs`, { signal: controller.signal })]);
+    if (flags.identity) {
+      requests.push(["identityResult", api(`/api/cases/${caseId}/identity/candidates`, { signal: controller.signal }).catch(() => ({ candidates: [] }))]);
+    }
+    if (flags.dossier) {
+      requests.push(["dossier", api(`/api/cases/${caseId}/dossier`, { signal: controller.signal }).catch(() => null)]);
+    }
+    if (flags.diagram) {
+      requests.push(["diagram", api(`/api/cases/${caseId}/diagram`, { signal: controller.signal }).catch(() => null)]);
+    }
+    const resolved = requests.length
+      ? await Promise.all(requests.map(([key, promise]) => promise.then((value) => ({ key, value }))))
+      : [];
+    if (controller.signal.aborted || state.activeCaseId !== caseId || (Number(state._refreshEpoch) || 0) !== epoch) return;
     const wasActive = hasActiveRun();
-    state.activeCase = activeCase;
-    state.map = map;
-    state.evidence = evidence;
-    state.approvals = approvals;
-    state.runs = runs;
-    state.identityCandidates = (identityResult && identityResult.candidates) || [];
-    state.dossier = dossier && typeof dossier === "object" ? dossier : null;
-    state.diagram = diagram && typeof diagram === "object" ? diagram : null;
-    state.chatEvents = Array.isArray(events) ? events : (events && Array.isArray(events.events) ? events.events : []);
-    if (state.selectedEvidenceId && !evidence.some((item) => item.id === state.selectedEvidenceId)) {
+    resolved.forEach(({ key, value }) => {
+      if (key === "activeCase") state.activeCase = value;
+      else if (key === "map") state.map = value;
+      else if (key === "evidence") state.evidence = value;
+      else if (key === "approvals") state.approvals = value;
+      else if (key === "runs") state.runs = value;
+      else if (key === "identityResult") state.identityCandidates = (value && value.candidates) || [];
+      else if (key === "dossier") state.dossier = value && typeof value === "object" ? value : null;
+      else if (key === "diagram") state.diagram = value && typeof value === "object" ? value : null;
+    });
+    if (flags.evidence && Array.isArray(state.evidence) && state.selectedEvidenceId
+      && !state.evidence.some((item) => item.id === state.selectedEvidenceId)) {
       state.selectedEvidenceId = null;
       state.selectedEvidenceDetail = null;
+    }
+    if (state._dataDirty && state._dataDirty.caseId === caseId) {
+      const counters = state._dataDirty.counters;
+      DATA_DIRTY_KEYS.forEach((key) => {
+        if (!flags[key]) return;
+        const applied = Number(snapshot[key]) || 0;
+        counters[key] = Math.max(0, (Number(counters[key]) || 0) - applied);
+      });
     }
     if (!silent || !isEditing()) {
       renderCaseData();
@@ -556,16 +770,41 @@ async function refreshCaseData(silent = false) {
     const nowActive = hasActiveRun();
     if (wasActive && !nowActive) {
       await loadCases();
-      if (state.activeTab === "report") await loadReport(true);
-      if (state.activeTab === "review") renderReview();
-      if (state.activeTab === "dossier") renderDossier();
+      if (state.activeTab === "report" && state.artifactsOpen) await loadReport(true);
+      if (state.activeTab === "review") {
+        if (state.artifactsOpen) renderReview();
+        else resetRenderCache("review");
+      }
+      if (state.activeTab === "dossier") {
+        if (state.artifactsOpen) renderDossier();
+        else resetRenderCache("dossier");
+      }
       if (typeof processQueuedMessages === "function") {
         await processQueuedMessages();
       }
     }
   } catch (error) {
-    if (!silent) toast(error.message, true);
+    if (isAbortError(error) || controller.signal.aborted) return;
+    if (state.activeCaseId !== caseId || (Number(state._refreshEpoch) || 0) !== epoch) return;
+    if (!silent) toast(error.message || String(error), true);
+  } finally {
+    if (state._refreshAbort === controller) state._refreshAbort = null;
   }
+}, {
+  mergeArgs: (previous, next) => {
+    if (!previous || !next) return next;
+    if (previous.caseId !== next.caseId) return next;
+    return { caseId: next.caseId, silent: Boolean(previous.silent && next.silent) };
+  },
+});
+
+function refreshCaseData(silent = false, options = {}) {
+  const caseId = state.activeCaseId;
+  if (!caseId) return Promise.resolve();
+  if (!options.eventDirty) {
+    markCaseDataDirty(DATA_DIRTY_KEYS, caseId);
+  }
+  return refreshCoalescer.run({ caseId, silent });
 }
 
 function schedulePoll() {
@@ -596,13 +835,16 @@ async function pollTick() {
     stopPollTimer();
     return;
   }
-  await refreshCaseData(true);
+  await refreshCaseData(true, { eventDirty: true });
   if (!hasActiveRun()) {
     stopPollTimer();
     await refreshCaseData(false);
     await loadCases();
-    if (state.activeTab === "report") await loadReport(true);
-    if (state.activeTab === "dossier") renderDossier();
+    if (state.activeTab === "report" && state.artifactsOpen) await loadReport(true);
+    if (state.activeTab === "dossier") {
+      if (state.artifactsOpen) renderDossier();
+      else resetRenderCache("dossier");
+    }
   }
 }
 
@@ -623,7 +865,15 @@ function switchTab(tab) {
     renderDossier();
     if (state.activeCaseId && !state.dossier && !state.dossierLoading) loadDossier(true);
   }
+  if (tab === "map") renderMap();
   if (tab === "diagram" && typeof renderDiagram === "function") renderDiagram();
+  if (tab === "evidence") {
+    renderEvidenceList();
+    if (typeof renderEvidenceCompare === "function") renderEvidenceCompare();
+    if (typeof renderEvidenceDetail === "function") renderEvidenceDetail();
+  }
+  if (tab === "review") renderReview();
+  if (tab === "runs") renderRuns();
   if (tab === "report") {
     if (typeof renderReport === "function") renderReport();
     loadReport(false);
@@ -633,6 +883,9 @@ function switchTab(tab) {
   syncArtifactTabAria();
   if (tab === "evidence" && state.selectedEvidenceId && !state.selectedEvidenceDetail) {
     selectEvidence(state.selectedEvidenceId, { skipRouteSync: true });
+  }
+  if (state.activeCaseId && state.activeCase && !state.dossierLoading && hasDirtyForTab(tab)) {
+    void refreshCaseData(true, { eventDirty: true });
   }
   syncRoute();
 }
@@ -922,4 +1175,4 @@ function openNewCaseModal() {
   });
 }
 
-export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };
+export { renderCaseList, renderHeader, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };

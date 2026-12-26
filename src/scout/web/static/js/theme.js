@@ -1,4 +1,4 @@
-import { state, toast } from "./core.js";
+import { resetThemeColorCache, state, toast } from "./core.js";
 import { renderDiagram } from "./diagram.js";
 import { renderEvidenceCompare } from "./evidence.js";
 import { renderMap } from "./map.js";
@@ -27,6 +27,7 @@ function updateThemeToggleUi() {
 function applyTheme(theme, options = {}) {
   const next = theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", next);
+  if (typeof resetThemeColorCache === "function") resetThemeColorCache();
   if (options.persist) {
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, next);
