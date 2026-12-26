@@ -1,4 +1,4 @@
-import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, icon, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state } from "./core.js";
+import { esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, prefersReducedMotion, renderSignature, safeUrl, state } from "./core.js";
 import { openDeleteEntityModal, openEditEntityModal, openMergeEntityModal } from "./diagram.js";
 import { selectEvidence } from "./evidence.js";
 import { switchTab } from "./shell.js";
@@ -46,11 +46,27 @@ function dossierStatusClass(status) {
   return "";
 }
 
-function dossierNavStatusMarkup(status, fallback) {
+const DOSSIER_EXCEPTION_STATUSES = new Set([
+  "pending",
+  "awaiting",
+  "awaiting_approval",
+  "needs_review",
+  "gap",
+  "rejected",
+  "failed",
+  "contradiction",
+  "refuted",
+  "blocked",
+  "error",
+  "excluded",
+  "denied",
+]);
+
+function dossierStatusMarkup(status, fallback = "") {
   const value = String(status || fallback || "").trim();
   if (!value) return "";
   const normalized = value.toLowerCase();
-  if (["open", "candidate", "answered", "supported", "resolved", "confirmed", "completed", "closed", "ok", "verified"].includes(normalized)) {
+  if (!DOSSIER_EXCEPTION_STATUSES.has(normalized)) {
     return `<span class="muted small">${esc(value)}</span>`;
   }
   const statusClass = dossierStatusClass(normalized);
@@ -128,10 +144,8 @@ function dossierIdentityFields(item) {
 
 function dossierIdentityStatusPills(item) {
   const bits = [];
-  const status = String(item?.status || "").toLowerCase();
-  if (status) {
-    bits.push(`<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>`);
-  }
+  const statusMarkup = dossierStatusMarkup(item?.status);
+  if (statusMarkup) bits.push(statusMarkup);
   if (item?.confidence !== null && item?.confidence !== undefined) {
     bits.push(`<span class="muted small">confidence ${esc(item.confidence)}</span>`);
   }
@@ -168,11 +182,10 @@ function dossierIdentityFieldRows(item) {
 function dossierEmptyMarkup() {
   return `
     <div class="dossier-empty">
-      <div class="dossier-empty-mark" aria-hidden="true">${icon("compass")}</div>
       <h3>No dossier data yet</h3>
-      <p>Run an investigation to populate the dossier.</p>
+      <p>The dossier will show findings, sources, and identities as Scout works.</p>
       <div class="dossier-empty-actions">
-        <button class="btn btn-primary" data-dossier-run>Run investigation</button>
+        <button class="btn" data-dossier-run>Write a question</button>
         <button class="btn btn-ghost" data-dossier-open-tab="evidence">View retained evidence</button>
       </div>
     </div>
@@ -199,11 +212,7 @@ function dossierSection(id, title, count, body, emptyMarkup, action = "") {
 function dossierFindingCard(finding) {
   const evidence = Array.isArray(finding?.evidence) ? finding.evidence : [];
   const status = finding?.status || "unknown";
-  const statusClass = dossierStatusClass(status);
-  const normalStatus = ["confirmed", "candidate", "completed", "ok", "closed", "resolved", "verified"].includes(String(status).toLowerCase());
-  const statusMarkup = normalStatus
-    ? `<span class="muted small">${esc(status)}</span>`
-    : `<span class="pill${statusClass ? ` ${statusClass}` : ""}">${esc(status)}</span>`;
+  const statusMarkup = dossierStatusMarkup(status);
   const confidence = finding?.confidence !== null && finding?.confidence !== undefined
     ? `<span class="muted small">${esc(finding.confidence)}</span>`
     : "";
@@ -244,7 +253,6 @@ function dossierFindingCard(finding) {
 function renderDossier() {
   const container = document.getElementById("dossier-body");
   if (!container) return;
-  const generated = document.getElementById("dossier-generated");
   const dossier = state.dossier;
   const signature = renderSignature([
     state.dossierLoading,
@@ -253,10 +261,6 @@ function renderDossier() {
     state.activeCase?.question,
     state.activeCase?.selector,
   ]);
-  const generatedText = dossier && typeof dossier === "object" && dossier.generated_at
-    ? `Generated ${fmtTime(dossier.generated_at)}`
-    : "";
-  if (generated && generated.textContent !== generatedText) generated.textContent = generatedText;
   if (isRenderUnchanged("dossier", signature)) return;
   if (!dossier || typeof dossier !== "object") {
     if (state.dossierLoading) {
@@ -303,17 +307,9 @@ function renderDossier() {
   const aliases = dossierIdentifierList(target?.aliases);
   const notes = target?.notes || "";
   const caseId = caseInfo.id || dossier.case_id || state.activeCaseId || "";
-  const domainCount = new Set(sources.map((item) => item?.domain).filter(Boolean)).size;
   const heroTargetRows = dossierIdentityFieldRows(target);
   const heroTargetPills = dossierIdentityStatusPills(target);
   const heroTargetEvidence = dossierIdentityEvidenceChips(target);
-
-  const statChip = (label, value, tone = "") => `
-    <div class="dossier-stat ${esc(tone)}">
-      <span class="dossier-stat-value">${esc(value ?? 0)}</span>
-      <span class="dossier-stat-label">${esc(label)}</span>
-    </div>
-  `;
 
   const hero = `
     <div class="dossier-hero">
@@ -340,16 +336,6 @@ function renderDossier() {
           <div class="dossier-fact"><span class="lbl">Selector</span><span class="mono">${esc(caseInfo.selector || state.activeCase?.selector || "-")}</span></div>
         </div>
       </div>
-      <div class="dossier-stats">
-        ${statChip("sources", summary.sources ?? sources.length)}
-        ${statChip("profiles", summary.profiles ?? profiles.length)}
-        ${statChip("confirmed", summary.confirmed_findings ?? confirmed.length, "tone-green")}
-        ${statChip("to review", summary.needs_review_findings ?? needsReview.length, "tone-amber")}
-        ${statChip("queries", summary.queries ?? queries.length)}
-        ${statChip("domains", summary.domains ?? domainCount)}
-        ${statChip("entities", summary.entities ?? entities.length)}
-        ${statChip("gaps", summary.gaps ?? gaps.length)}
-      </div>
     </div>
   `;
 
@@ -361,9 +347,7 @@ function renderDossier() {
         const evidenceIds = dossierIdentifierList(profile?.evidence_ids);
         const fetched = Boolean(profile?.fetched);
         const status = profile?.status || (fetched ? "fetched" : "unfetched");
-        const statusMarkup = fetched
-          ? `<span class="muted small">${esc(status)}</span>`
-          : `<span class="pill status-awaiting_approval">${esc(status)}</span>`;
+        const statusMarkup = dossierStatusMarkup(status);
         return `
           <article class="profile-card">
             <div class="profile-card-head">
@@ -484,7 +468,7 @@ function renderDossier() {
             <div class="row wrap gap-sm identity-rel-head">
               <span class="identity-rel-endpoints">${esc(edge?.source_name || edge?.source_id || "?")} <span class="muted">to</span> ${esc(edge?.target_name || edge?.target_id || "?")}</span>
               <span class="muted small">${esc(edge?.label || String(edge?.kind || "related").replace(/_/g, " "))}</span>
-              ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
+              ${dossierStatusMarkup(status)}
               ${edge?.confidence !== null && edge?.confidence !== undefined ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>` : ""}
             </div>
             ${edge?.note ? `<p class="muted small">${esc(edge.note)}</p>` : ""}
@@ -609,7 +593,7 @@ function renderDossier() {
   const openQuestionsBody = openQuestions.map((item) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        ${dossierNavStatusMarkup(item?.status, "open")}
+        ${dossierStatusMarkup(item?.status, "open")}
         ${item?.id ? `<span class="mono muted small">${esc(item.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(item?.question || "Untitled question")}</div>
@@ -618,7 +602,7 @@ function renderDossier() {
   const hypothesesBody = hypotheses.map((item) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        ${dossierNavStatusMarkup(item?.status, "open")}
+        ${dossierStatusMarkup(item?.status, "open")}
         ${item?.id ? `<span class="mono muted small">${esc(item.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(item?.statement || "Untitled hypothesis")}</div>
@@ -627,7 +611,7 @@ function renderDossier() {
   const gapsBody = gaps.map((gap) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        ${dossierNavStatusMarkup(gap?.status, "open")}
+        ${dossierStatusMarkup(gap?.status, "open")}
         ${gap?.id ? `<span class="mono muted small">${esc(gap.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">${esc(gap?.question || "Untitled gap")}</div>
@@ -637,7 +621,7 @@ function renderDossier() {
   const identitiesBody = identities.map((identity) => `
     <div class="mini-item">
       <div class="row wrap gap-sm">
-        ${dossierNavStatusMarkup(identity?.status, "candidate")}
+        ${dossierStatusMarkup(identity?.status, "candidate")}
         ${identity?.id ? `<span class="mono muted small">${esc(identity.id)}</span>` : ""}
       </div>
       <div class="mini-item-title">
