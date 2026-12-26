@@ -34,6 +34,7 @@ from ..domain.research_map import (
     GapNode,
     HypothesisNode,
     ResearchEdge,
+    ResearchMap,
     SameAsStatus,
 )
 from ..domain.tools import ToolManifest
@@ -309,7 +310,7 @@ class RunEngine:
             resumed = self._resume_pending_action(run, checkpoint, playbook)
             if resumed is not None:
                 return resumed
-            checkpoint = self._load_checkpoint(run)
+            checkpoint = dict(run.checkpoint)
 
         steps = self._int(checkpoint.get("steps"))
         observations = self._list(checkpoint.get("observations"))
@@ -322,7 +323,7 @@ class RunEngine:
                     latest_steering = current.checkpoint.get("steering")
                     if isinstance(latest_steering, list):
                         checkpoint["steering"] = latest_steering
-                stopped = self._external_stop(run)
+                stopped = self._external_stop(run, current=current)
                 if stopped is not None:
                     return stopped
 
@@ -479,26 +480,51 @@ class RunEngine:
                     if outcome is not None:
                         # Paused awaiting approval.
                         return outcome
-                    checkpoint = self._load_checkpoint(run)
+                    checkpoint = dict(run.checkpoint)
                     observations = self._list(checkpoint.get("observations"))
                     usage = self._usage(checkpoint)
                     self._maybe_compact(run, checkpoint, observations)
                     continue
 
                 if action_name == "propose_finding":
-                    self._handle_propose_finding(run, action, observations)
+                    self._handle_propose_finding(
+                        run,
+                        action,
+                        observations,
+                        research_map=research_map,
+                    )
                 elif action_name == "add_hypothesis":
                     self._handle_add_hypothesis(run, action, observations)
                 elif action_name == "record_gap":
                     self._handle_record_gap(run, action, observations)
                 elif action_name == "record_contradiction":
-                    self._handle_record_contradiction(run, action, observations)
+                    self._handle_record_contradiction(
+                        run,
+                        action,
+                        observations,
+                        research_map=research_map,
+                    )
                 elif action_name == "add_entity":
-                    self._handle_add_entity(run, action, observations)
+                    self._handle_add_entity(
+                        run,
+                        action,
+                        observations,
+                        research_map=research_map,
+                    )
                 elif action_name == "add_relationship":
-                    self._handle_add_relationship(run, action, observations)
+                    self._handle_add_relationship(
+                        run,
+                        action,
+                        observations,
+                        research_map=research_map,
+                    )
                 elif action_name == "propose_same_as":
-                    self._handle_propose_same_as(run, action, observations)
+                    self._handle_propose_same_as(
+                        run,
+                        action,
+                        observations,
+                        research_map=research_map,
+                    )
                 elif action_name == "finish":
                     summary = str(action.get("summary") or "Investigation finished.")
                     return self._finish(
@@ -656,10 +682,7 @@ class RunEngine:
             }
             _remember_pending_arguments(pending_action, arguments)
             checkpoint["pending_action"] = pending_action
-            self._save_checkpoint(run, checkpoint)
-            run.status = RunStatus.AWAITING_APPROVAL
-            run.checkpoint = checkpoint
-            self.store.save_run(run)
+            self._save_checkpoint(run, checkpoint, new_status=RunStatus.AWAITING_APPROVAL)
             return run
 
         # Allowed: reuse an already completed identical call instead of repeating it.
@@ -770,10 +793,7 @@ class RunEngine:
         checkpoint.pop("pending_action", None)
         checkpoint["observations"] = observations
         checkpoint["usage"] = usage
-        self._save_checkpoint(run, checkpoint)
-        run = self.store.get_run(run.id) or run
-        run.status = RunStatus.RUNNING
-        self.store.save_run(run)
+        self._save_checkpoint(run, checkpoint, new_status=RunStatus.RUNNING)
         _ = playbook
         return None
 
@@ -1258,6 +1278,8 @@ class RunEngine:
         run: RunRecord,
         action: dict[str, Any],
         observations: list[Any],
+        *,
+        research_map: ResearchMap | None = None,
     ) -> None:
         claim = str(action.get("claim") or "").strip()
         raw_ids = action.get("evidence_ids")
@@ -1289,7 +1311,9 @@ class RunEngine:
                     }
                 )
                 return
-        verification_error = self._verify_finding_evidence(evidence_ids, run)
+        verification_error = self._verify_finding_evidence(
+            evidence_ids, run, research_map=research_map
+        )
         semantic: ClaimVerification | None = None
         if not claim:
             verification_error = "claim is empty"
@@ -1440,11 +1464,21 @@ class RunEngine:
             )
         return verify_claim(claim, texts)
 
-    def _verify_finding_evidence(self, evidence_ids: list[str], run: RunRecord) -> str | None:
+    def _verify_finding_evidence(
+        self,
+        evidence_ids: list[str],
+        run: RunRecord,
+        *,
+        research_map: ResearchMap | None = None,
+    ) -> str | None:
         if not evidence_ids:
             return "no evidence ids supplied"
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        nodes_by_id = {node.id: node for node in research_map.nodes}
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
+        nodes_by_id = {node.id: node for node in working_map.nodes}
         for evidence_id in evidence_ids:
             node = nodes_by_id.get(evidence_id)
             if not isinstance(node, EvidenceNode):
@@ -1542,7 +1576,12 @@ class RunEngine:
         )
 
     def _handle_record_contradiction(
-        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+        self,
+        run: RunRecord,
+        action: dict[str, Any],
+        observations: list[Any],
+        *,
+        research_map: ResearchMap | None = None,
     ) -> None:
         description = _clip_text(str(action.get("description") or "").strip())
         if not description:
@@ -1568,8 +1607,15 @@ class RunEngine:
             if isinstance(raw_evidence_ids, list)
             else []
         )
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
         if evidence_ids:
-            verification_error = self._verify_finding_evidence(evidence_ids, run)
+            verification_error = self._verify_finding_evidence(
+                evidence_ids, run, research_map=working_map
+            )
             if verification_error is not None:
                 observations.append(
                     {
@@ -1581,8 +1627,7 @@ class RunEngine:
                     }
                 )
                 return
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        finding_node_ids = {node.id for node in research_map.nodes if isinstance(node, FindingNode)}
+        finding_node_ids = {node.id for node in working_map.nodes if isinstance(node, FindingNode)}
         missing_findings = [fid for fid in finding_ids if fid not in finding_node_ids]
         if missing_findings:
             observations.append(
@@ -1632,7 +1677,12 @@ class RunEngine:
         )
 
     def _handle_add_entity(
-        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+        self,
+        run: RunRecord,
+        action: dict[str, Any],
+        observations: list[Any],
+        *,
+        research_map: ResearchMap | None = None,
     ) -> None:
         name = _clip_text(str(action.get("name") or "").strip())
         raw_type = str(action.get("entity_type") or "other").strip().lower()
@@ -1683,8 +1733,12 @@ class RunEngine:
                 return _clip_text(value.strip())
             return None
 
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        nodes_by_id = {node.id: node for node in research_map.nodes}
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
+        nodes_by_id = {node.id: node for node in working_map.nodes}
         evidence_ids: list[str] = []
         raw_evidence_ids = action.get("evidence_ids")
         if isinstance(raw_evidence_ids, list):
@@ -1852,15 +1906,24 @@ class RunEngine:
         return None, None
 
     def _handle_add_relationship(
-        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+        self,
+        run: RunRecord,
+        action: dict[str, Any],
+        observations: list[Any],
+        *,
+        research_map: ResearchMap | None = None,
     ) -> None:
         raw_source = str(action.get("source_id") or "").strip()
         raw_target = str(action.get("target_id") or "").strip()
         raw_kind = str(action.get("kind") or action.get("relationship") or "").strip().lower()
         rationale = str(action.get("note") or action.get("rationale") or "").strip()
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        source_id, source_name = self._resolve_entity_node_id(raw_source, research_map)
-        target_id, target_name = self._resolve_entity_node_id(raw_target, research_map)
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
+        source_id, source_name = self._resolve_entity_node_id(raw_source, working_map)
+        target_id, target_name = self._resolve_entity_node_id(raw_target, working_map)
         if source_id is None or target_id is None:
             observations.append(
                 {
@@ -1925,7 +1988,7 @@ class RunEngine:
                 if not value or value in evidence_ids:
                     continue
                 target = next(
-                    (node for node in research_map.nodes if node.id == value),
+                    (node for node in working_map.nodes if node.id == value),
                     None,
                 )
                 if not isinstance(target, EvidenceNode):
@@ -2006,13 +2069,22 @@ class RunEngine:
         )
 
     def _handle_propose_same_as(
-        self, run: RunRecord, action: dict[str, Any], observations: list[Any]
+        self,
+        run: RunRecord,
+        action: dict[str, Any],
+        observations: list[Any],
+        *,
+        research_map: ResearchMap | None = None,
     ) -> None:
         source_id = str(action.get("source_id") or "").strip()
         target_id = str(action.get("target_id") or "").strip()
         rationale = str(action.get("rationale") or "").strip()
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        nodes_by_id = {node.id: node for node in research_map.nodes}
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
+        nodes_by_id = {node.id: node for node in working_map.nodes}
         source = nodes_by_id.get(source_id)
         target = nodes_by_id.get(target_id)
         if not isinstance(source, EntityNode) or not isinstance(target, EntityNode):
@@ -2153,7 +2225,7 @@ class RunEngine:
 
     def _existing_evidence_state(self) -> list[dict[str, Any]]:
         try:
-            records = self.store.list_evidence()
+            records = self.store.list_recent_evidence(EXISTING_EVIDENCE_LIMIT)
         except Exception:  # pragma: no cover - defensive store boundary
             return []
         usable = [record for record in records if not self._evidence_expired(record)]
@@ -2200,10 +2272,19 @@ class RunEngine:
             "max_cost_usd": run.budget.max_cost_usd,
         }
 
-    def _summary_from_map(self, run: RunRecord) -> str:
-        research_map = self.store.get_map(self.case.id, branch_id=run.branch_id)
-        findings = [node for node in research_map.nodes if isinstance(node, FindingNode)]
-        gaps = [node for node in research_map.nodes if isinstance(node, GapNode)]
+    def _summary_from_map(
+        self,
+        run: RunRecord,
+        *,
+        research_map: ResearchMap | None = None,
+    ) -> str:
+        working_map = (
+            research_map
+            if research_map is not None
+            else self.store.get_map(self.case.id, branch_id=run.branch_id)
+        )
+        findings = [node for node in working_map.nodes if isinstance(node, FindingNode)]
+        gaps = [node for node in working_map.nodes if isinstance(node, GapNode)]
         if findings:
             return findings[-1].claim
         if gaps:
@@ -2266,7 +2347,7 @@ class RunEngine:
                 ),
             }
         )
-        summary = self._summary_from_map(run)
+        summary = self._summary_from_map(run, research_map=research_map)
         try:
             schema = (
                 PLANNER_ACTION_SCHEMA
@@ -2307,7 +2388,7 @@ class RunEngine:
             if action.get("action") == "finish" and str(action.get("summary") or "").strip():
                 summary = str(action.get("summary")).strip()
         except (ProviderError, ValueError, json.JSONDecodeError):
-            summary = self._summary_from_map(run)
+            summary = self._summary_from_map(run, research_map=research_map)
         return self._finish(run, checkpoint, summary=summary, stop_reason="max_steps")
 
     def _maybe_compact(
@@ -2411,17 +2492,15 @@ class RunEngine:
             self._save_checkpoint(run, sanitized)
         return sanitized
 
-    def _external_stop(self, run: RunRecord) -> RunRecord | None:
+    def _external_stop(self, run: RunRecord, current: RunRecord | None = None) -> RunRecord | None:
         """Return and finalize a run paused/cancelled externally between steps."""
 
-        current = self.store.get_run(run.id)
+        if current is None:
+            current = self.store.get_run(run.id)
         if current is None or current.status not in {RunStatus.CANCELLED, RunStatus.PAUSED}:
             return None
         if current.status is RunStatus.CANCELLED:
-            already_completed = any(
-                event.type is EventType.RUN_COMPLETED
-                for event in self.store.list_events(run_id=run.id)
-            )
+            already_completed = self.store.has_run_event(run.id, EventType.RUN_COMPLETED)
             if not already_completed:
                 self.store.append_event(
                     EventType.RUN_COMPLETED,
@@ -2431,18 +2510,27 @@ class RunEngine:
                 )
         return current
 
-    def _save_checkpoint(self, run: RunRecord, checkpoint: dict[str, Any]) -> None:
+    def _save_checkpoint(
+        self,
+        run: RunRecord,
+        checkpoint: dict[str, Any],
+        *,
+        new_status: RunStatus | None = None,
+    ) -> None:
         current = self.store.get_run(run.id)
         if current is not None and current.status is not run.status:
             # Do not resurrect a run that the analyst cancelled/paused while a
             # provider or tool call was in flight.
             current.checkpoint = checkpoint
             self.store.save_run(current)
+            run.checkpoint = checkpoint
             run.status = current.status
             run.ended_at = current.ended_at
             run.error = current.error
             return
         run.checkpoint = checkpoint
+        if new_status is not None:
+            run.status = new_status
         self.store.save_run(run)
 
     @staticmethod

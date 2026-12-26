@@ -211,6 +211,17 @@ class _ServiceGatewayProxy:
 
 
 class ScoutService:
+    @property
+    def manager(self) -> StoreManager:
+        return self._manager
+
+    @manager.setter
+    def manager(self, value: StoreManager) -> None:
+        old = getattr(self, "_manager", None)
+        if old is not None and old is not value:
+            old.close()
+        self._manager = value
+
     def __init__(
         self,
         *,
@@ -343,10 +354,7 @@ class ScoutService:
                     run.error = "interrupted by server restart"
                     run.ended_at = utc_now()
                     store.save_run(run)
-                    already_completed = any(
-                        event.type is EventType.RUN_COMPLETED
-                        for event in store.list_events(run_id=run.id)
-                    )
+                    already_completed = store.has_run_event(run.id, EventType.RUN_COMPLETED)
                     if not already_completed:
                         store.append_event(
                             EventType.RUN_COMPLETED,
@@ -376,21 +384,31 @@ class ScoutService:
         return token
 
     def close(self) -> None:
-        self._stop_auto_prune()
-        self.stop_watchlist_scheduler()
-        with self._gateway_lock:
-            self.gateway.close()
-        if self._data_lock_fd is not None:
-            fd = self._data_lock_fd
-            self._data_lock_fd = None
+        try:
+            self._stop_auto_prune()
+            self.stop_watchlist_scheduler()
+            with self._gateway_lock:
+                self.gateway.close()
+        finally:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+                self.manager.close()
+            finally:
+                if self._data_lock_fd is not None:
+                    fd = self._data_lock_fd
+                    self._data_lock_fd = None
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    def invalidate_stores(self) -> None:
+        """Close cached case stores so subsequent reads reopen from disk."""
+
+        self.manager.invalidate()
 
     # -------------------------------------------------------------------- media
 
@@ -1492,9 +1510,7 @@ class ScoutService:
             {"run_id": run.id},
             run_id=run.id,
         )
-        already_completed = any(
-            event.type is EventType.RUN_COMPLETED for event in store.list_events(run_id=run.id)
-        )
+        already_completed = store.has_run_event(run.id, EventType.RUN_COMPLETED)
         if not already_completed:
             store.append_event(
                 EventType.RUN_COMPLETED,

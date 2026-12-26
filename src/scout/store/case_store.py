@@ -17,8 +17,10 @@ import re
 import shutil
 import sqlite3
 import threading
+import weakref
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,7 @@ from .encryption import (
     encrypt_data_dir,
     is_case_encrypted,
     open_database,
+    register_store_invalidator,
     resolve_passphrase,
 )
 from .models import ApprovalRecord, ApprovalStatus, RunRecord
@@ -106,12 +109,121 @@ _MIGRATIONS: tuple[tuple[str, str], ...] = (
         """
         CREATE INDEX IF NOT EXISTS idx_events_case_seq ON events(case_id, seq);
         CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+        CREATE INDEX IF NOT EXISTS idx_events_run_type_seq ON events(run_id, type, seq);
+        CREATE INDEX IF NOT EXISTS idx_events_branch_seq ON events(branch_id, seq);
+        CREATE INDEX IF NOT EXISTS idx_events_branch_type_seq ON events(branch_id, type, seq);
         """,
     ),
 )
 
+_CURRENT_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_case_seq ON events(case_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+CREATE INDEX IF NOT EXISTS idx_events_run_type_seq ON events(run_id, type, seq);
+CREATE INDEX IF NOT EXISTS idx_events_branch_seq ON events(branch_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_branch_type_seq ON events(branch_id, type, seq);
+"""
+
 _NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
 _EDGE_ADAPTER: TypeAdapter[ResearchEdge] = TypeAdapter(ResearchEdge)
+_LIVE_STORES: weakref.WeakSet[Any] = weakref.WeakSet()
+_LIVE_MANAGERS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+class _MapProjection:
+    """Incrementally maintained research-map projection with edge adjacency."""
+
+    __slots__ = ("cached_map", "edges", "incident_edges", "last_seq", "nodes")
+
+    def __init__(self, last_seq: int = 0) -> None:
+        self.last_seq = last_seq
+        self.nodes: dict[str, ResearchNode] = {}
+        self.edges: dict[str, ResearchEdge] = {}
+        self.incident_edges: dict[str, set[str]] = {}
+        self.cached_map: ResearchMap | None = None
+
+    def _link_edge(self, edge: ResearchEdge) -> None:
+        self.incident_edges.setdefault(edge.source_id, set()).add(edge.id)
+        self.incident_edges.setdefault(edge.target_id, set()).add(edge.id)
+
+    def _unlink_edge(self, edge: ResearchEdge) -> None:
+        for endpoint in {edge.source_id, edge.target_id}:
+            bucket = self.incident_edges.get(endpoint)
+            if bucket is None:
+                continue
+            bucket.discard(edge.id)
+            if not bucket:
+                self.incident_edges.pop(endpoint, None)
+
+    def put_edge(self, edge: ResearchEdge) -> None:
+        existing = self.edges.get(edge.id)
+        if existing is not None:
+            self._unlink_edge(existing)
+        self.edges[edge.id] = edge
+        self._link_edge(edge)
+        self.cached_map = None
+
+    def remove_edge(self, edge_id: str) -> None:
+        existing = self.edges.pop(edge_id, None)
+        if existing is not None:
+            self._unlink_edge(existing)
+        self.cached_map = None
+
+    def remove_node(self, node_id: str) -> None:
+        self.nodes.pop(node_id, None)
+        incident = self.incident_edges.pop(node_id, None)
+        if incident:
+            for edge_id in list(incident):
+                existing = self.edges.pop(edge_id, None)
+                if existing is not None:
+                    self._unlink_edge(existing)
+        self.cached_map = None
+
+    def apply_event(self, event: EventEnvelope) -> None:
+        if event.type in {EventType.NODE_ADDED, EventType.NODE_UPDATED}:
+            raw_node = event.payload.get("node")
+            if not isinstance(raw_node, dict):
+                raise ValueError(f"event {event.id} missing node payload")
+            node = _NODE_ADAPTER.validate_python(raw_node)
+            self.nodes[node.id] = node
+            self.cached_map = None
+        elif event.type is EventType.NODE_REMOVED:
+            raw_node_id = event.payload.get("node_id")
+            raw_node = event.payload.get("node")
+            if not isinstance(raw_node_id, str) and isinstance(raw_node, dict):
+                candidate_id = raw_node.get("id")
+                if isinstance(candidate_id, str):
+                    raw_node_id = candidate_id
+            if not isinstance(raw_node_id, str) or not raw_node_id:
+                raise ValueError(f"event {event.id} missing node_id payload")
+            self.remove_node(raw_node_id)
+        elif event.type is EventType.EDGE_ADDED or event.type is EventType.EDGE_UPDATED:
+            raw_edge = event.payload.get("edge")
+            if not isinstance(raw_edge, dict):
+                raise ValueError(f"event {event.id} missing edge payload")
+            edge = _EDGE_ADAPTER.validate_python(raw_edge)
+            self.put_edge(edge)
+        elif event.type is EventType.EDGE_REMOVED:
+            raw_edge_id = event.payload.get("edge_id")
+            raw_edge = event.payload.get("edge")
+            if not isinstance(raw_edge_id, str) and isinstance(raw_edge, dict):
+                candidate_edge_id = raw_edge.get("id")
+                if isinstance(candidate_edge_id, str):
+                    raw_edge_id = candidate_edge_id
+            if not isinstance(raw_edge_id, str) or not raw_edge_id:
+                raise ValueError(f"event {event.id} missing edge_id payload")
+            self.remove_edge(raw_edge_id)
+
+    def copy_map(self, case_id: str) -> ResearchMap:
+        if self.cached_map is None or self.cached_map.case_id != case_id:
+            self.cached_map = ResearchMap(
+                case_id=case_id,
+                nodes=list(self.nodes.values()),
+                edges=list(self.edges.values()),
+            )
+        return self.cached_map.model_copy(deep=True)
+
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_IMPORT_BUNDLE_BYTES = 64_000_000
@@ -138,16 +250,62 @@ class CaseStore:
         self.encrypted = self.passphrase is not None
         self._lock = threading.RLock()
         self._schema_initialized = False
+        self._conn: Any | None = None
+        self._closed = False
+        self._db_files_secured = False
+        self._map_cache: dict[tuple[str, str | None], _MapProjection] = {}
+        _LIVE_STORES.add(self)
         if migrate:
-            ensure_private_dir(self.case_dir)
-            self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase)
-            self._ensure_db_file()
-            self._init_schema()
-            self._secure_db_files()
+            try:
+                ensure_private_dir(self.case_dir)
+                self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase)
+                self._ensure_db_file()
+                self._init_schema()
+            except BaseException:
+                self.close()
+                raise
         else:
             # Read-only/listing construction avoids creating directories,
             # opening a write transaction, or running schema migrations.
             self.blobs = BlobStore(self.case_dir, passphrase=self.passphrase, create=False)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def __enter__(self) -> CaseStore:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the cached database connection and release cached projections."""
+
+        with self._lock:
+            self._closed = True
+            conn = self._conn
+            self._conn = None
+            self._map_cache.clear()
+            if conn is not None:
+                try:
+                    if getattr(conn, "in_transaction", False):
+                        conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._secure_db_files()
+
+    def invalidate_map_cache(self, *, branch_id: str | None = None) -> None:
+        with self._lock:
+            if branch_id is None:
+                self._map_cache.clear()
+                return
+            for key in [key for key in self._map_cache if key[1] == branch_id]:
+                self._map_cache.pop(key, None)
 
     def ensure_schema(self) -> None:
         """Run pending schema migrations once for stores opened lazily."""
@@ -158,8 +316,6 @@ class CaseStore:
             ensure_private_dir(self.case_dir)
             self._ensure_db_file()
             self._init_schema()
-            self._schema_initialized = True
-            self._secure_db_files()
 
     def _ensure_db_file(self) -> None:
         if self.db_path.exists():
@@ -184,10 +340,49 @@ class CaseStore:
             except OSError:
                 pass
 
+    def _secure_db_files_once(self) -> None:
+        if not self._db_files_secured:
+            self._secure_db_files()
+            self._db_files_secured = True
+
     def _connect(self) -> Any:
-        conn = open_database(self.db_path, self.passphrase)
-        self._secure_db_files()
-        return conn
+        """Open a fresh database connection owned by the caller."""
+
+        return open_database(self.db_path, self.passphrase, check_same_thread=False)
+
+    def _connection(self) -> Any:
+        if self._closed:
+            raise RuntimeError("case store is closed")
+        if self._conn is None:
+            self._conn = self._connect()
+            self._secure_db_files()
+        return self._conn
+
+    def _discard_connection(self) -> None:
+        conn = self._conn
+        self._conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    @contextmanager
+    def _transaction(self, *, immediate: bool = False) -> Iterator[Any]:
+        with self._lock:
+            conn = self._connection()
+            try:
+                if immediate:
+                    conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            self._secure_db_files_once()
 
     @staticmethod
     def _version_number(value: object) -> int:
@@ -198,7 +393,7 @@ class CaseStore:
 
     def _init_schema(self) -> None:
         with self._lock:
-            conn = self._connect()
+            conn = self._connection()
             try:
                 conn.executescript(
                     """
@@ -256,26 +451,32 @@ class CaseStore:
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (SCHEMA_VERSION,),
                     )
+                # Keep index upgrades idempotent for existing stores already at
+                # the current schema version.
+                conn.executescript(_CURRENT_INDEX_SQL)
                 conn.commit()
                 self._schema_initialized = True
-            finally:
-                conn.close()
+                self._secure_db_files_once()
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                self._discard_connection()
+                raise
 
     def schema_info(self) -> dict[str, Any]:
         """Return migration status for diagnostics and migration tests."""
 
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT version, applied_at FROM schema_migrations "
-                    "ORDER BY CAST(version AS INTEGER) ASC"
-                ).fetchall()
-                meta_row = conn.execute(
-                    "SELECT value FROM meta WHERE key = 'schema_version'"
-                ).fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT version, applied_at FROM schema_migrations "
+                "ORDER BY CAST(version AS INTEGER) ASC"
+            ).fetchall()
+            meta_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
         applied = [
             {"version": str(row["version"]), "applied_at": str(row["applied_at"])} for row in rows
         ]
@@ -290,29 +491,25 @@ class CaseStore:
     # ------------------------------------------------------------------ case
 
     def save_case(self, case: CaseRecord) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO case_info(id, data_json) VALUES (?, ?)",
-                    (case.id, case.model_dump_json()),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO case_info(id, data_json) VALUES (?, ?)",
+                (case.id, case.model_dump_json()),
+            )
 
     def get_case(self) -> CaseRecord:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT data_json FROM case_info LIMIT 1").fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            row = conn.execute("SELECT data_json FROM case_info LIMIT 1").fetchone()
         if row is None:
             raise LookupError("case metadata not found")
         return CaseRecord.model_validate_json(row["data_json"])
 
     # ----------------------------------------------------------------- events
+
+    @staticmethod
+    def _serialize_payload(payload: dict[str, Any]) -> str:
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
     @staticmethod
     def _event_hash(envelope: EventEnvelope) -> str:
@@ -330,6 +527,33 @@ class CaseStore:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    @classmethod
+    def _event_hash_from_payload_json(cls, envelope: EventEnvelope, payload_json: str) -> str:
+        """Compute the canonical event hash reusing pre-serialized payload JSON."""
+
+        canonical = (
+            '{"actor":'
+            + json.dumps(envelope.actor.value, ensure_ascii=False)
+            + ',"branch_id":'
+            + json.dumps(envelope.branch_id, ensure_ascii=False)
+            + ',"case_id":'
+            + json.dumps(envelope.case_id, ensure_ascii=False)
+            + ',"payload":'
+            + payload_json
+            + ',"prev_hash":'
+            + json.dumps(envelope.prev_hash, ensure_ascii=False)
+            + ',"run_id":'
+            + json.dumps(envelope.run_id, ensure_ascii=False)
+            + ',"seq":'
+            + str(envelope.seq)
+            + ',"timestamp":'
+            + json.dumps(envelope.timestamp.isoformat(), ensure_ascii=False)
+            + ',"type":'
+            + json.dumps(envelope.type.value, ensure_ascii=False)
+            + "}"
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     def append_event(
         self,
         event_type: EventType,
@@ -340,11 +564,15 @@ class CaseStore:
         branch_id: str | None = None,
         timestamp: datetime | None = None,
     ) -> EventEnvelope:
-        case = self.get_case()
-        ts = timestamp or utc_now()
         body = payload or {}
         with self._lock:
-            conn = self._connect()
+            conn = self._connection()
+            case_row = conn.execute("SELECT data_json FROM case_info LIMIT 1").fetchone()
+            if case_row is None:
+                raise LookupError("case metadata not found")
+            case = CaseRecord.model_validate_json(case_row["data_json"])
+            ts = timestamp or utc_now()
+            event: EventEnvelope | None = None
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 effective_branch = branch_id
@@ -373,8 +601,10 @@ class CaseStore:
                     payload=body,
                     prev_hash=prev_hash,
                 )
-                event = draft.model_copy(update={"event_hash": self._event_hash(draft)})
-                self._insert_event(conn, event)
+                payload_json = self._serialize_payload(draft.payload)
+                event_hash = self._event_hash_from_payload_json(draft, payload_json)
+                event = draft.model_copy(update={"event_hash": event_hash})
+                self._insert_event(conn, event, payload_json=payload_json)
                 if event.type is EventType.EVIDENCE_STORED:
                     record_data = event.payload.get("record")
                     if not isinstance(record_data, dict):
@@ -385,12 +615,28 @@ class CaseStore:
                         (record.id, record.model_dump_json()),
                     )
                 conn.commit()
-                return event
-            finally:
-                conn.close()
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            self._secure_db_files_once()
+            assert event is not None
+            self._update_map_cache_for_event(event)
+            return event
 
-    @staticmethod
-    def _insert_event(conn: sqlite3.Connection, event: EventEnvelope) -> None:
+    @classmethod
+    def _insert_event(
+        cls,
+        conn: sqlite3.Connection,
+        event: EventEnvelope,
+        *,
+        payload_json: str | None = None,
+    ) -> None:
+        serialized_payload = (
+            payload_json if payload_json is not None else cls._serialize_payload(event.payload)
+        )
         conn.execute(
             """
             INSERT INTO events(seq, id, case_id, run_id, branch_id, type, actor, timestamp,
@@ -406,7 +652,7 @@ class CaseStore:
                 event.type.value,
                 event.actor.value,
                 event.timestamp.isoformat(),
-                json.dumps(event.payload, sort_keys=True, separators=(",", ":")),
+                serialized_payload,
                 event.prev_hash,
                 event.event_hash,
             ),
@@ -436,20 +682,17 @@ class CaseStore:
         limit: int | None = None,
     ) -> list[EventEnvelope]:
         with self._lock:
-            conn = self._connect()
-            try:
-                query = "SELECT * FROM events WHERE seq > ?"
-                params: list[Any] = [after_seq]
-                if run_id is not None:
-                    query += " AND run_id = ?"
-                    params.append(run_id)
-                query += " ORDER BY seq ASC"
-                if limit is not None:
-                    query += " LIMIT ?"
-                    params.append(limit)
-                rows = conn.execute(query, params).fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            query = "SELECT * FROM events WHERE seq > ?"
+            params: list[Any] = [after_seq]
+            if run_id is not None:
+                query += " AND run_id = ?"
+                params.append(run_id)
+            query += " ORDER BY seq ASC"
+            if limit is not None:
+                query += " LIMIT ?"
+                params.append(limit)
+            rows = conn.execute(query, params).fetchall()
         return [self._row_to_event(row) for row in rows]
 
     def iter_events(
@@ -478,12 +721,24 @@ class CaseStore:
 
     def latest_seq(self) -> int:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT MAX(seq) AS max_seq FROM events").fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            return self._latest_seq_for_conn(conn)
+
+    @staticmethod
+    def _latest_seq_for_conn(conn: Any) -> int:
+        row = conn.execute("SELECT MAX(seq) AS max_seq FROM events").fetchone()
         return int(row["max_seq"]) if row and row["max_seq"] is not None else 0
+
+    def has_run_event(self, run_id: str, event_type: EventType) -> bool:
+        """Return whether a run already has an event of ``event_type``."""
+
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT 1 FROM events WHERE run_id = ? AND type = ? LIMIT 1",
+                (run_id, event_type.value),
+            ).fetchone()
+        return row is not None
 
     def verify_event_chain(self) -> bool:
         expected_prev: str | None = None
@@ -499,88 +754,125 @@ class CaseStore:
             expected_seq += 1
         return True
 
-    def get_map(self, case_id: str | None = None, *, branch_id: str | None = None) -> ResearchMap:
-        if case_id is None:
-            case_id = self.get_case().id
-        all_events = self.list_events()
-        nodes: dict[str, ResearchNode] = {}
-        edges: dict[str, ResearchEdge] = {}
+    @staticmethod
+    def _projection_relevant(branch_id: str | None, event: EventEnvelope) -> bool:
         if branch_id is None:
-            selected = [event for event in all_events if event.branch_id is None]
-        else:
-            fork_event = next(
-                (
-                    event
-                    for event in reversed(all_events)
-                    if event.type is EventType.BRANCH_FORKED and event.branch_id == branch_id
-                ),
-                None,
-            )
+            return event.branch_id is None
+        return event.branch_id == branch_id and event.type is not EventType.BRANCH_FORKED
+
+    def _latest_branch_fork_event(self, conn: Any, branch_id: str) -> EventEnvelope | None:
+        row = conn.execute(
+            "SELECT * FROM events WHERE branch_id = ? AND type = ? ORDER BY seq DESC LIMIT 1",
+            (branch_id, EventType.BRANCH_FORKED.value),
+        ).fetchone()
+        return self._row_to_event(row) if row is not None else None
+
+    def _build_projection(
+        self,
+        conn: Any,
+        branch_id: str | None,
+        *,
+        latest_seq: int,
+    ) -> _MapProjection:
+        state = _MapProjection(last_seq=0)
+        if branch_id is not None:
+            fork_event = self._latest_branch_fork_event(conn, branch_id)
             if fork_event is not None:
                 raw_map = fork_event.payload.get("map")
                 if isinstance(raw_map, dict):
                     snapshot = ResearchMap.model_validate(raw_map)
-                    nodes.update({node.id: node for node in snapshot.nodes})
-                    edges.update({edge.id: edge for edge in snapshot.edges})
-            selected = [
-                event
-                for event in all_events
-                if event.branch_id == branch_id and event.type is not EventType.BRANCH_FORKED
-            ]
-        for event in selected:
-            if event.type in {EventType.NODE_ADDED, EventType.NODE_UPDATED}:
-                raw_node = event.payload.get("node")
-                if not isinstance(raw_node, dict):
-                    raise ValueError(f"event {event.id} missing node payload")
-                node = _NODE_ADAPTER.validate_python(raw_node)
-                nodes[node.id] = node
-            elif event.type is EventType.NODE_REMOVED:
-                raw_node_id = event.payload.get("node_id")
-                raw_node = event.payload.get("node")
-                if not isinstance(raw_node_id, str) and isinstance(raw_node, dict):
-                    candidate_id = raw_node.get("id")
-                    if isinstance(candidate_id, str):
-                        raw_node_id = candidate_id
-                if not isinstance(raw_node_id, str) or not raw_node_id:
-                    raise ValueError(f"event {event.id} missing node_id payload")
-                nodes.pop(raw_node_id, None)
-                # Defensive projection guard: a removed node must never leave
-                # dangling incident edges even if an older bundle omitted the
-                # explicit edge_removed audit events.
-                for edge_id in [
-                    edge_id
-                    for edge_id, edge in edges.items()
-                    if edge.source_id == raw_node_id or edge.target_id == raw_node_id
-                ]:
-                    edges.pop(edge_id, None)
-            elif event.type is EventType.EDGE_ADDED or event.type is EventType.EDGE_UPDATED:
-                raw_edge = event.payload.get("edge")
-                if not isinstance(raw_edge, dict):
-                    raise ValueError(f"event {event.id} missing edge payload")
-                edge = _EDGE_ADAPTER.validate_python(raw_edge)
-                edges[edge.id] = edge
-            elif event.type is EventType.EDGE_REMOVED:
-                raw_edge_id = event.payload.get("edge_id")
-                raw_edge = event.payload.get("edge")
-                if not isinstance(raw_edge_id, str) and isinstance(raw_edge, dict):
-                    candidate_edge_id = raw_edge.get("id")
-                    if isinstance(candidate_edge_id, str):
-                        raw_edge_id = candidate_edge_id
-                if not isinstance(raw_edge_id, str) or not raw_edge_id:
-                    raise ValueError(f"event {event.id} missing edge_id payload")
-                edges.pop(raw_edge_id, None)
-        return ResearchMap(case_id=case_id, nodes=list(nodes.values()), edges=list(edges.values()))
+                    for node in snapshot.nodes:
+                        state.nodes[node.id] = node
+                    for edge in snapshot.edges:
+                        existing = state.edges.get(edge.id)
+                        if existing is not None:
+                            state._unlink_edge(existing)
+                        state.edges[edge.id] = edge
+                        state._link_edge(edge)
+        for event in self.iter_events(batch_size=500):
+            if self._projection_relevant(branch_id, event):
+                state.apply_event(event)
+        state.last_seq = latest_seq
+        return state
+
+    def _update_map_cache_for_event(self, event: EventEnvelope) -> None:
+        for key in list(self._map_cache):
+            case_id, branch_id = key
+            if case_id != event.case_id:
+                continue
+            state = self._map_cache[key]
+            if state.last_seq != event.seq - 1:
+                continue
+            if (
+                branch_id is not None
+                and event.type is EventType.BRANCH_FORKED
+                and event.branch_id == branch_id
+            ):
+                self._map_cache.pop(key, None)
+                continue
+            if self._projection_relevant(branch_id, event):
+                try:
+                    state.apply_event(event)
+                except Exception:
+                    self._map_cache.pop(key, None)
+                    continue
+            state.last_seq = event.seq
+
+    def get_map(self, case_id: str | None = None, *, branch_id: str | None = None) -> ResearchMap:
+        if case_id is None:
+            case_id = self.get_case().id
+        key = (case_id, branch_id)
+        with self._lock:
+            conn = self._connection()
+            latest = self._latest_seq_for_conn(conn)
+            state = self._map_cache.get(key)
+            if state is None or latest < state.last_seq:
+                state = self._build_projection(conn, branch_id, latest_seq=latest)
+                self._map_cache[key] = state
+            elif latest > state.last_seq:
+                try:
+                    rebuild = False
+                    for event in self.iter_events(after_seq=state.last_seq, batch_size=500):
+                        if (
+                            branch_id is not None
+                            and event.type is EventType.BRANCH_FORKED
+                            and event.branch_id == branch_id
+                        ):
+                            rebuild = True
+                            break
+                        if self._projection_relevant(branch_id, event):
+                            state.apply_event(event)
+                        state.last_seq = event.seq
+                    if rebuild:
+                        state = self._build_projection(conn, branch_id, latest_seq=latest)
+                        self._map_cache[key] = state
+                    elif state.last_seq < latest:
+                        state.last_seq = latest
+                except BaseException:
+                    self._map_cache.pop(key, None)
+                    raise
+            return state.copy_map(case_id)
 
     # ---------------------------------------------------------------- evidence
 
     def list_evidence(self) -> list[EvidenceRecord]:
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT data_json FROM evidence ORDER BY rowid ASC").fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute("SELECT data_json FROM evidence ORDER BY rowid ASC").fetchall()
         return [EvidenceRecord.model_validate_json(row["data_json"]) for row in rows]
+
+    def list_recent_evidence(self, limit: int = 20) -> list[EvidenceRecord]:
+        """Return the most recent ``limit`` evidence rows in ascending rowid order."""
+
+        if limit <= 0:
+            return []
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT data_json FROM evidence ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [EvidenceRecord.model_validate_json(row["data_json"]) for row in reversed(rows)]
 
     def list_evidence_page(
         self,
@@ -592,15 +884,11 @@ class CaseStore:
 
         page_limit = max(1, limit)
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    "SELECT rowid, data_json FROM evidence WHERE rowid > ? "
-                    "ORDER BY rowid ASC LIMIT ?",
-                    (after_rowid, page_limit + 1),
-                ).fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT rowid, data_json FROM evidence WHERE rowid > ? ORDER BY rowid ASC LIMIT ?",
+                (after_rowid, page_limit + 1),
+            ).fetchall()
         has_more = len(rows) > page_limit
         page = rows[:page_limit]
         return [
@@ -610,13 +898,10 @@ class CaseStore:
 
     def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT data_json FROM evidence WHERE id = ?", (evidence_id,)
-                ).fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT data_json FROM evidence WHERE id = ?", (evidence_id,)
+            ).fetchone()
         if row is None:
             return None
         return EvidenceRecord.model_validate_json(row["data_json"])
@@ -625,123 +910,99 @@ class CaseStore:
         """Remove evidence metadata row (caller appends EVIDENCE_PRUNED audit event)."""
 
         with self._lock:
-            record = self.get_evidence(evidence_id)
-            if record is None:
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT data_json FROM evidence WHERE id = ?", (evidence_id,)
+            ).fetchone()
+            if row is None:
                 return None
-            conn = self._connect()
+            record = EvidenceRecord.model_validate_json(row["data_json"])
             try:
                 conn.execute("DELETE FROM evidence WHERE id = ?", (evidence_id,))
                 conn.commit()
-            finally:
-                conn.close()
+            except BaseException:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            self._secure_db_files_once()
+            self._map_cache.clear()
             return record
 
     # -------------------------------------------------------------- attachments
 
     def save_attachment(self, record: AttachmentRecord) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO attachments(id, data_json) VALUES (?, ?)",
-                    (record.id, record.model_dump_json()),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO attachments(id, data_json) VALUES (?, ?)",
+                (record.id, record.model_dump_json()),
+            )
 
     def get_attachment(self, attachment_id: str) -> AttachmentRecord | None:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT data_json FROM attachments WHERE id = ?", (attachment_id,)
-                ).fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT data_json FROM attachments WHERE id = ?", (attachment_id,)
+            ).fetchone()
         if row is None:
             return None
         return AttachmentRecord.model_validate_json(row["data_json"])
 
     def list_attachments(self) -> list[AttachmentRecord]:
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT data_json FROM attachments").fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute("SELECT data_json FROM attachments").fetchall()
         attachments = [AttachmentRecord.model_validate_json(row["data_json"]) for row in rows]
         return sorted(attachments, key=lambda a: a.created_at)
 
     # -------------------------------------------------------------------- runs
 
     def save_run(self, run: RunRecord) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
-                    (run.id, run.model_dump_json()),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
+                (run.id, run.model_dump_json()),
+            )
 
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
         if row is None:
             return None
         return RunRecord.model_validate_json(row["data_json"])
 
     def list_runs(self) -> list[RunRecord]:
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT data_json FROM runs").fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute("SELECT data_json FROM runs").fetchall()
         runs = [RunRecord.model_validate_json(row["data_json"]) for row in rows]
         return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
     # --------------------------------------------------------------- approvals
 
     def save_approval(self, approval: ApprovalRecord) -> None:
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    "INSERT OR REPLACE INTO approvals(id, data_json) VALUES (?, ?)",
-                    (approval.id, approval.model_dump_json()),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO approvals(id, data_json) VALUES (?, ?)",
+                (approval.id, approval.model_dump_json()),
+            )
 
     def get_approval(self, approval_id: str) -> ApprovalRecord | None:
         with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT data_json FROM approvals WHERE id = ?", (approval_id,)
-                ).fetchone()
-            finally:
-                conn.close()
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT data_json FROM approvals WHERE id = ?", (approval_id,)
+            ).fetchone()
         if row is None:
             return None
         return ApprovalRecord.model_validate_json(row["data_json"])
 
     def list_approvals(self, status: ApprovalStatus | None = None) -> list[ApprovalRecord]:
         with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute("SELECT data_json FROM approvals").fetchall()
-            finally:
-                conn.close()
+            conn = self._connection()
+            rows = conn.execute("SELECT data_json FROM approvals").fetchall()
         approvals = [ApprovalRecord.model_validate_json(row["data_json"]) for row in rows]
         if status is not None:
             approvals = [item for item in approvals if item.status is status]
@@ -839,6 +1100,35 @@ class StoreManager:
         self._stores: dict[str, CaseStore] = {}
         self._lock = threading.RLock()
         self.last_list_errors: list[dict[str, str]] = []
+        _LIVE_MANAGERS.add(self)
+
+    def __enter__(self) -> StoreManager:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close and clear every cached case store."""
+
+        with self._lock:
+            stores = list(self._stores.values())
+            self._stores.clear()
+            for store in stores:
+                store.close()
+
+    def invalidate(self, case_id: str | None = None) -> None:
+        """Close cached store(s) so the next access reopens from disk."""
+
+        with self._lock:
+            if case_id is None:
+                stores = list(self._stores.values())
+                self._stores.clear()
+            else:
+                store = self._stores.pop(case_id, None)
+                stores = [store] if store is not None else []
+            for store in stores:
+                store.close()
 
     def _validate_case_id(self, case_id: str) -> None:
         if not _SAFE_ID.match(case_id):
@@ -901,13 +1191,20 @@ class StoreManager:
         with self._lock:
             cached = self._stores.get(case_id)
             if cached is not None:
-                cached.ensure_schema()
-                return cached
+                if cached.closed:
+                    self._stores.pop(case_id, None)
+                else:
+                    cached.ensure_schema()
+                    return cached
             case_dir = self.case_dir(case_id)
             if not (case_dir / "case.sqlite").exists():
                 raise KeyError(f"case not found: {case_id}")
             store = CaseStore(case_dir, passphrase=self.passphrase, migrate=False)
-            store.ensure_schema()
+            try:
+                store.ensure_schema()
+            except BaseException:
+                store.close()
+                raise
             self._stores[case_id] = store
             return store
 
@@ -934,18 +1231,27 @@ class StoreManager:
         with self._lock:
             for path in self._case_db_entries():
                 case_id = path.name
+                new_store: CaseStore | None = None
+                cached = self._stores.get(case_id)
+                if cached is not None and cached.closed:
+                    self._stores.pop(case_id, None)
+                    cached = None
                 try:
-                    cached = self._stores.get(case_id)
                     if cached is None:
                         # Listing must stay read-only: open without running
                         # migrations; get_store() migrates lazily when needed.
-                        store = CaseStore(path, passphrase=self.passphrase, migrate=False)
-                        case = store.get_case()
-                        self._stores[case_id] = store
+                        new_store = CaseStore(path, passphrase=self.passphrase, migrate=False)
+                        case = new_store.get_case()
+                        self._stores[case_id] = new_store
                     else:
                         case = cached.get_case()
                     cases.append(case)
                 except Exception as exc:
+                    if new_store is not None:
+                        new_store.close()
+                    elif cached is not None:
+                        self._stores.pop(case_id, None)
+                        cached.close()
                     errors.append(
                         {
                             "case_id": case_id,
@@ -1004,6 +1310,7 @@ class StoreManager:
             raise ValueError(f"case bundle exceeds {MAX_IMPORT_BUNDLE_BYTES} bytes")
         created_dir = False
         case_dir: Path | None = None
+        store: CaseStore | None = None
         try:
             with zipfile.ZipFile(io.BytesIO(bundle), "r") as archive:
                 infos = archive.infolist()
@@ -1122,19 +1429,26 @@ class StoreManager:
                                 "case bundle attachment metadata does not match event log"
                             )
                         attachments[attachment.id] = attachment
-                conn = store._connect()
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    for event in events:
-                        store._insert_event(conn, event)
-                    for evidence_record in evidence_records:
-                        conn.execute(
-                            "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
-                            (evidence_record.id, evidence_record.model_dump_json()),
-                        )
-                    conn.commit()
-                finally:
-                    conn.close()
+                with store._lock:
+                    conn = store._connection()
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        for event in events:
+                            store._insert_event(conn, event)
+                        for evidence_record in evidence_records:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO evidence(id, data_json) VALUES (?, ?)",
+                                (evidence_record.id, evidence_record.model_dump_json()),
+                            )
+                        conn.commit()
+                    except BaseException:
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            pass
+                        raise
+                    store._secure_db_files_once()
+                store.invalidate_map_cache()
                 if "runs.json" in names:
                     raw_runs = json.loads(
                         self._read_import_member(archive, "runs.json").decode("utf-8")
@@ -1195,6 +1509,33 @@ class StoreManager:
                     self._stores[case.id] = store
                 return case
         except BaseException:
+            if store is not None:
+                store.close()
             if created_dir and case_dir is not None:
                 shutil.rmtree(case_dir, ignore_errors=True)
             raise
+
+
+def _invalidate_live_stores_under(data_dir: Path) -> None:
+    target = Path(data_dir).expanduser().resolve()
+    for manager in list(_LIVE_MANAGERS):
+        try:
+            manager_dir = manager.data_dir
+            if (
+                manager_dir == target
+                or manager_dir.is_relative_to(target)
+                or target.is_relative_to(manager_dir)
+            ):
+                manager.invalidate()
+        except Exception:
+            continue
+    for store in list(_LIVE_STORES):
+        try:
+            db_path = store.db_path.resolve()
+            if db_path == target or db_path.is_relative_to(target):
+                store.close()
+        except Exception:
+            continue
+
+
+register_store_invalidator(_invalidate_live_stores_under)
