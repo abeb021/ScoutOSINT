@@ -334,12 +334,13 @@ async function selectEvidence(evidenceId, options = {}) {
     renderEvidenceDetail();
   } catch (error) {
     if (state.activeCaseId && state.selectedEvidenceId !== evidenceId) return;
+    const errorKey = `error:${evidenceId}:${signatureHash(error && error.message ? String(error.message) : "")}`;
     swapEvidenceDetail(detailBox, `
       <div class="empty-note" role="alert">
         Could not load evidence ${esc(evidenceId)}: ${esc(error.message)}
         <br><button type="button" class="btn btn-ghost btn-sm" id="retry-evidence-detail-btn">Retry</button>
       </div>
-    `, `error:${evidenceId}:${error.message}`);
+    `, errorKey);
     const retry = document.getElementById("retry-evidence-detail-btn");
     if (retry) retry.addEventListener("click", () => selectEvidence(evidenceId, { skipRouteSync: true }));
     toast(error.message, true);
@@ -348,13 +349,36 @@ async function selectEvidence(evidenceId, options = {}) {
 
 function swapEvidenceDetail(box, html, renderKey = "") {
   if (!box) return;
-  if (renderKey && box.dataset.evidenceRenderKey === renderKey && box.innerHTML === html) return;
+  if (renderKey && box.dataset.evidenceRenderKey === renderKey) return;
   box.dataset.evidenceRenderKey = renderKey;
   box.classList.remove("scout-swap");
   box.innerHTML = html;
   if (typeof prefersReducedMotion === "function" && prefersReducedMotion()) return;
   void box.offsetWidth;
   box.classList.add("scout-swap");
+}
+
+function evidenceDetailRenderKey(detail) {
+  if (!detail || typeof detail !== "object") return "empty";
+  const metadata = signatureHash(JSON.stringify([
+    detail.id ?? "",
+    detail.source_url ?? "",
+    detail.retrieved_at ?? "",
+    detail.content_type ?? "",
+    detail.sha256 ?? "",
+    detail.size_bytes ?? "",
+    detail.blob_ref ?? "",
+    Boolean(detail.blob_exists),
+    detail.tool_call_id ?? "",
+    detail.tool_inputs ?? null,
+    detail.parser_version ?? "",
+    detail.run_id ?? "",
+    detail.branch_id ?? "",
+    detail.retention_policy ?? "",
+    Array.isArray(detail.redactions) ? detail.redactions : [],
+    Boolean(detail.truncated),
+  ]));
+  return `detail:${metadata}:${signatureHash(detail.raw_text || "")}`;
 }
 
 function renderEvidenceDetail() {
@@ -364,15 +388,7 @@ function renderEvidenceDetail() {
     swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect its raw snapshot and provenance.</div>`, "empty");
     return;
   }
-  const renderKey = [
-    detail.id,
-    detail.source_url,
-    detail.retrieved_at,
-    detail.sha256,
-    detail.size_bytes,
-    detail.blob_exists,
-    (detail.raw_text || "").length,
-  ].join("|");
+  const renderKey = evidenceDetailRenderKey(detail);
   swapEvidenceDetail(box, `
     <h3>Provenance metadata</h3>
     <table class="kv-table">
@@ -396,4 +412,4 @@ function renderEvidenceDetail() {
   `, renderKey);
 }
 
-export { evidenceListRenderSignature, evidenceCompareRenderSignature, renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, renderEvidenceDetail };
+export { evidenceListRenderSignature, evidenceCompareRenderSignature, renderEvidenceList, updateEvidenceCompareBar, toggleEvidenceCompareSelection, openEvidenceCompare, clearEvidenceCompare, loadEvidenceComparison, EVIDENCE_COMPARE_FIELDS, evidenceCompareFieldValue, renderEvidenceCompare, initEvidenceCompare, selectEvidence, swapEvidenceDetail, evidenceDetailRenderKey, renderEvidenceDetail };
