@@ -21,18 +21,17 @@ _TRUNCATION_SUFFIX = "...[TRUNCATED]"
 _MAX_SANITIZE_DEPTH = 20
 _DIAGNOSTIC_PRESETS = ("secret", "pii_email", "pii_phone", "credit_card")
 
-# The shared secret rules catch "api_key=value" and "Bearer token", but not
-# quoted JSON keys ("api_key": "value") or bare URL query parameters such as
-# "?token=value". Diagnostics logs can contain both, so add a focused rule.
+# The shared api_key rule already covers quoted JSON keys, URL query
+# parameters, cookies, and token/authorization-style names. Diagnostics only
+# add credential names that the shared rule does not recognize, avoiding
+# overlapping patterns that would emit inconsistent markers.
 _DIAGNOSTIC_EXTRA_RULES: tuple[RedactionRule, ...] = (
     RedactionRule(
         name="diagnostic_secret",
         pattern=(
             r"(?i)(?<![A-Za-z0-9_-])"
-            r"[\"']?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|"
-            r"id[_-]?token|token|secret|client[_-]?secret|password|passwd|"
-            r"passphrase|authorization|auth|x-scout-token|cookie|set-cookie|"
-            r"session[_-]?id|sessionid|signature|sig)[\"']?"
+            r"[\"']?(?:passphrase|session[_-]?id|sessionid|signature|sig|"
+            r"private[_-]?key|auth)[\"']?"
             r"\s*[:=]\s*[\"']?"
             r"(?!\[REDACTED:)[^\s\"'&,;}\]]+[\"']?"
         ),

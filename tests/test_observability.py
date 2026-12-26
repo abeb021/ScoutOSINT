@@ -65,6 +65,8 @@ def test_diagnostics_log_redacts_sensitive_values_before_persistence(tmp_path: P
     json_secret = "nested-json-secret-xyz"
     list_secret = "list-token-secret-xyz"
     exception_secret = "exception-api-key-secret-xyz"
+    session_secret = "session-secret-value-xyz"
+    passphrase_secret = "passphrase-secret-value-xyz"
     email = "analyst@example.com"
     phone = "+1-555-123-4567"
 
@@ -85,6 +87,7 @@ def test_diagnostics_log_redacts_sensitive_values_before_persistence(tmp_path: P
         },
         error_json=f'{{"password": "{json_secret}", "detail": "failed"}}',
         url=f"https://example.test/api?token={query_secret}&page=2",
+        extra=(f"session_id={session_secret}; passphrase={passphrase_secret}"),
         safe_note="nothing sensitive here",
         count=7,
     )
@@ -101,6 +104,8 @@ def test_diagnostics_log_redacts_sensitive_values_before_persistence(tmp_path: P
             json_secret,
             list_secret,
             exception_secret,
+            session_secret,
+            passphrase_secret,
             email,
             phone,
         ):
@@ -122,10 +127,20 @@ def test_diagnostics_log_redacts_sensitive_values_before_persistence(tmp_path: P
     assert entry["level"] == "warning"
     assert entry["safe_note"] == "nothing sensitive here"
     assert entry["count"] == 7
+    assert entry["selector"] == "[REDACTED:email]"
+    assert entry["selector_phone"] == "[REDACTED:phone]"
+    assert entry["authorization"] == "[REDACTED:sensitive_field]"
+    assert entry["api_key"] == "[REDACTED:sensitive_field]"
+    assert entry["nested"]["headers"]["Authorization"] == "[REDACTED:sensitive_field]"
     assert entry["nested"]["headers"]["X-Trace"] == "keep-me"
+    assert entry["nested"]["items"][0]["token"] == "[REDACTED:sensitive_field]"
+    assert entry["nested"]["items"][1]["label"] == "email [REDACTED:email]"
     assert entry["nested"]["items"][1]["status"] == "ok"
+    assert "[REDACTED:api_key]" in entry["url"]
     assert "page=2" in entry["url"]
+    assert "[REDACTED:api_key]" in entry["error_json"]
     assert "detail" in entry["error_json"]
+    assert entry["extra"].count("[REDACTED:diagnostic_secret]") == 2
 
     diagnostics.log(
         "error",
