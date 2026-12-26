@@ -67,6 +67,7 @@ DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 8.0
 DEFAULT_MAX_REDIRECTS = 3
+_DIRTY_FLUSH_THRESHOLD = 64
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -191,6 +192,8 @@ class MediaProxy:
         self._url_flights: dict[str, _Flight] = {}
         self._validation_local = threading.local()
         self._lru: OrderedDict[str, _CacheEntry] = OrderedDict()
+        self._dirty_keys: OrderedDict[str, None] = OrderedDict()
+        self._dirty_hits = 0
         self._digest_refs: dict[str, int] = {}
         self._verified_objects: dict[str, tuple[int, int, int]] = {}
         self._total_size = 0
@@ -208,6 +211,13 @@ class MediaProxy:
         # Cheap syntactic/blocked-host validation only. Full DNS validation is
         # deferred to the network path so cache hits never resolve hostnames.
         cleaned, _, _ = self._parse_url(url)
+        # Cache hits never need the per-URL single-flight lock, so concurrent
+        # requests for the same cached media stay fully parallel.
+        cached = self._cache_read(cleaned)
+        if cached is not None:
+            if case_id or evidence_id:
+                self.associate(cleaned, case_id=case_id, evidence_id=evidence_id)
+            return cached
         with self._url_flight(cleaned):
             cached = self._cache_read(cleaned)
             if cached is not None:
@@ -245,7 +255,6 @@ class MediaProxy:
             return
         key = self._meta_key(url.strip())
         with self._lock:
-            self._ensure_index_locked()
             entry = self._lru.get(key)
             if entry is None:
                 meta_path = self.meta_dir / f"{key}.json"
@@ -270,7 +279,7 @@ class MediaProxy:
                     entry.raw["evidence_ids"] = evidence_ids
                     changed = True
             if changed:
-                entry.dirty = True
+                self._mark_dirty_locked(key, entry)
 
     def close(self) -> None:
         """Flush lazy metadata updates and close the internally-owned HTTP client."""
@@ -692,22 +701,48 @@ class MediaProxy:
             meta_size=size,
         )
 
+    def _mark_dirty_locked(self, key: str, entry: _CacheEntry) -> None:
+        entry.dirty = True
+        self._dirty_keys[key] = None
+        self._dirty_keys.move_to_end(key)
+        self._dirty_hits += 1
+        if (
+            len(self._dirty_keys) >= _DIRTY_FLUSH_THRESHOLD
+            or self._dirty_hits >= _DIRTY_FLUSH_THRESHOLD
+        ):
+            self._flush_dirty_locked()
+
     def _ensure_index_locked(self) -> None:
         if self._index_loaded:
             return
         self._index_loaded = True
         if not self.meta_dir.exists():
             return
+        existing = dict(self._lru)
         loaded: list[_CacheEntry] = []
         for meta_path in self.meta_dir.glob("*.json"):
+            key = meta_path.stem
+            current = existing.get(key)
+            if current is not None and current.dirty:
+                loaded.append(current)
+                continue
             try:
                 stat = meta_path.stat()
+                if (
+                    current is not None
+                    and stat.st_mtime_ns == current.meta_mtime_ns
+                    and stat.st_size == current.meta_size
+                ):
+                    loaded.append(current)
+                    continue
                 raw = json.loads(meta_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 meta_path.unlink(missing_ok=True)
+                existing.pop(key, None)
                 continue
             if not isinstance(raw, dict):
                 meta_path.unlink(missing_ok=True)
+                existing.pop(key, None)
                 continue
             loaded.append(
                 self._entry_from_raw(
@@ -718,12 +753,19 @@ class MediaProxy:
                 )
             )
         loaded.sort(key=lambda entry: (entry.last_accessed, entry.meta_path.name))
+        self._lru.clear()
+        self._digest_refs.clear()
+        self._total_size = 0
         for entry in loaded:
-            key = entry.meta_path.name
+            key = entry.meta_path.stem
             self._lru[key] = entry
             self._total_size += entry.size
             if entry.digest is not None:
                 self._digest_refs[entry.digest] = self._digest_refs.get(entry.digest, 0) + 1
+        self._dirty_keys = OrderedDict(
+            (entry.meta_path.stem, None) for entry in loaded if entry.dirty
+        )
+        self._dirty_hits = 0
 
     def _drop_entry_locked(
         self,
@@ -732,15 +774,18 @@ class MediaProxy:
         unlink_meta: bool = False,
         unlink_object: bool = False,
     ) -> _CacheEntry | None:
+        self._dirty_keys.pop(key, None)
         entry = self._lru.pop(key, None)
         if entry is None:
+            if unlink_meta:
+                (self.meta_dir / f"{key}.json").unlink(missing_ok=True)
             return None
         self._total_size = max(0, self._total_size - entry.size)
         if entry.digest is not None:
             remaining = self._digest_refs.get(entry.digest, 0) - 1
             if remaining <= 0:
                 self._digest_refs.pop(entry.digest, None)
-                if unlink_object:
+                if unlink_object and self._index_loaded:
                     self._verified_objects.pop(entry.digest, None)
                     self._object_path(entry.digest).unlink(missing_ok=True)
             else:
@@ -758,6 +803,7 @@ class MediaProxy:
         mtime_ns: int,
         size: int,
     ) -> _CacheEntry:
+        self._dirty_keys.pop(key, None)
         old = self._lru.pop(key, None)
         new_digest = self._raw_digest(raw)
         if old is not None:
@@ -784,11 +830,11 @@ class MediaProxy:
             raw = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta_path.unlink(missing_ok=True)
-            self._drop_entry_locked(key, unlink_object=True)
+            self._drop_entry_locked(key, unlink_object=False)
             return None
         if not isinstance(raw, dict):
             meta_path.unlink(missing_ok=True)
-            self._drop_entry_locked(key, unlink_object=True)
+            self._drop_entry_locked(key, unlink_object=False)
             return None
         digest = raw.get("sha256")
         content_type = raw.get("content_type")
@@ -798,7 +844,7 @@ class MediaProxy:
             or not isinstance(content_type, str)
         ):
             meta_path.unlink(missing_ok=True)
-            self._drop_entry_locked(key, unlink_object=True)
+            self._drop_entry_locked(key, unlink_object=False)
             return None
         return self._upsert_entry_locked(
             key,
@@ -812,7 +858,8 @@ class MediaProxy:
         key = self._meta_key(url)
         meta_path = self.meta_dir / f"{key}.json"
         with self._lock:
-            self._ensure_index_locked()
+            # Per-key metadata loading keeps cache hits O(1) without warming
+            # the entire directory index.
             entry = self._lru.get(key)
             if entry is not None and entry.meta_path != meta_path:
                 entry = None
@@ -820,7 +867,7 @@ class MediaProxy:
                 try:
                     stat = meta_path.stat()
                 except OSError:
-                    self._drop_entry_locked(key, unlink_object=True)
+                    self._drop_entry_locked(key, unlink_meta=True)
                     return None
                 if stat.st_mtime_ns != entry.meta_mtime_ns or stat.st_size != entry.meta_size:
                     entry = self._reload_entry_locked(key, meta_path)
@@ -850,7 +897,7 @@ class MediaProxy:
             after = object_path.stat()
         except OSError:
             with self._lock:
-                self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
+                self._drop_entry_locked(key, unlink_meta=True, unlink_object=False)
             return None
 
         object_stat = (after.st_size, after.st_mtime_ns, after.st_ino)
@@ -863,6 +910,7 @@ class MediaProxy:
         if not (stat_stable and verified == object_stat):
             if hashlib.sha256(content).hexdigest() != digest:
                 with self._lock:
+                    self._ensure_index_locked()
                     self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
                 return None
             if stat_stable:
@@ -875,7 +923,7 @@ class MediaProxy:
             if current is not None and current.meta_path == meta_path and current.digest == digest:
                 current.last_accessed = now
                 current.raw["last_accessed"] = now
-                current.dirty = True
+                self._mark_dirty_locked(key, current)
                 self._lru.move_to_end(key)
         return MediaResult(
             content=content,
@@ -943,8 +991,13 @@ class MediaProxy:
             self._evict_locked()
 
     def _flush_dirty_locked(self) -> None:
-        for entry in self._lru.values():
+        for key in list(self._dirty_keys):
+            entry = self._lru.get(key)
+            if entry is None:
+                self._dirty_keys.pop(key, None)
+                continue
             if not entry.dirty:
+                self._dirty_keys.pop(key, None)
                 continue
             try:
                 self._atomic_write_text(entry.meta_path, json.dumps(entry.raw, sort_keys=True))
@@ -954,12 +1007,15 @@ class MediaProxy:
             entry.meta_mtime_ns = stat.st_mtime_ns
             entry.meta_size = stat.st_size
             entry.dirty = False
+            self._dirty_keys.pop(key, None)
+        self._dirty_hits = 0
 
     def _evict_locked(self) -> None:
         evicted = False
         while self._total_size > self.max_cache_bytes and self._lru:
             evicted = True
             _key, entry = self._lru.popitem(last=False)
+            self._dirty_keys.pop(_key, None)
             self._total_size = max(0, self._total_size - entry.size)
             entry.meta_path.unlink(missing_ok=True)
             if entry.digest is not None:

@@ -7,10 +7,16 @@ from uuid import uuid4
 import httpx
 import pytest
 
+import scout.identity as identity_mod
 from scout.domain.base import Actor
 from scout.domain.events import EventType
 from scout.domain.research_map import EdgeKind, EntityNode, EntityType
-from scout.identity import EmbeddingIdentityMatcher, HeuristicIdentityMatcher
+from scout.identity import (
+    EmbeddingIdentityMatcher,
+    HeuristicIdentityMatcher,
+    IdentityCandidate,
+    _confidence,
+)
 from scout.providers.demo import DemoProvider
 from scout.runtime.service import ScoutService
 from scout.security.pinned_http import PinnedHTTPTransport
@@ -302,3 +308,161 @@ def test_embedding_matcher_rejects_unsafe_endpoint_urls(base_url: str) -> None:
             matcher._embed(["hello"])
     finally:
         client.close()
+
+
+def _embedding_matcher(calls: list[list[str]]) -> EmbeddingIdentityMatcher:
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        body = json.loads(request.content.decode("utf-8"))
+        inputs = [str(item) for item in body["input"]]
+        calls.append(inputs)
+        vectors = []
+        for text in inputs:
+            vectors.append([0.0, 1.0, 0.0] if "gamma" in text else [1.0, 0.0, 0.0])
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": index, "embedding": vector} for index, vector in enumerate(vectors)
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return EmbeddingIdentityMatcher(
+        base_url="https://embed.test/v1",
+        model="embed-test",
+        api_key="secret",
+        client=client,
+    )
+
+
+def test_embedding_matcher_reuses_vectors_across_threshold_and_partial_updates() -> None:
+    calls: list[list[str]] = []
+    matcher = _embedding_matcher(calls)
+    entities = [
+        _entity("a", "alpha"),
+        _entity("b", "alpha-two"),
+        _entity("c", "gamma"),
+    ]
+    try:
+        first = matcher.suggest(entities, threshold=0.5)
+        assert first
+        assert len(calls) == 1
+        assert len(calls[0]) == 3
+
+        assert matcher.suggest(entities, threshold=0.5) == first
+        assert len(calls) == 1
+
+        # Suggestion cache misses on a new threshold, but vectors are reused.
+        assert matcher.suggest(entities, threshold=1.01) == []
+        assert len(calls) == 1
+
+        # Only the changed entity is re-embedded.
+        entities[2].name = "changed-gamma"
+        changed = matcher.suggest(entities, threshold=0.5)
+        assert changed == first
+        assert len(calls) == 2
+        assert len(calls[1]) == 1
+        assert "changed-gamma" in calls[1][0]
+
+        # Clearing the matcher cache drops embeddings as well.
+        matcher.clear_cache()
+        matcher.suggest(entities, threshold=0.5)
+        assert len(calls) == 3
+        assert len(calls[2]) == 3
+    finally:
+        matcher.clear_cache()
+        if matcher._client is not None:
+            matcher._client.close()
+
+
+def test_embedding_matcher_caps_entities_before_pair_scoring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(identity_mod, "MAX_EMBEDDING_ENTITIES", 2)
+    calls: list[list[str]] = []
+    matcher = _embedding_matcher(calls)
+    try:
+        entities = [_entity("a", "alpha"), _entity("b", "beta"), _entity("c", "gamma")]
+        with pytest.raises(ValueError, match="too many entities"):
+            matcher.suggest(entities)
+        assert calls == []
+        assert matcher.suggest(entities[:2], threshold=0.5)
+        assert len(calls) == 1
+    finally:
+        if matcher._client is not None:
+            matcher._client.close()
+
+
+def test_embedding_matcher_cached_results_match_bruteforce() -> None:
+    calls: list[list[str]] = []
+    matcher = _embedding_matcher(calls)
+    entities = [
+        _entity("a", "alpha", identifiers=["shared@example.test"]),
+        _entity(
+            "b",
+            "Alpha Two",
+            identifiers=["shared@example.test"],
+            entity_type=EntityType.USERNAME,
+        ),
+        _entity("c", "gamma"),
+        _entity("d", "gamma-two"),
+    ]
+    ordered = sorted(entities, key=lambda item: item.id)
+    vectors = [
+        [0.0, 1.0, 0.0] if "gamma" in matcher._embedding_text(item) else [1.0, 0.0, 0.0]
+        for item in ordered
+    ]
+    try:
+        for threshold in (0.0, 0.35, 0.75, 0.99):
+            expected: list[IdentityCandidate] = []
+            for index, left in enumerate(ordered):
+                for offset in range(index + 1, len(ordered)):
+                    right = ordered[offset]
+                    cosine = EmbeddingIdentityMatcher._cosine(vectors[index], vectors[offset])
+                    evaluation = matcher.heuristic.evaluate_pair(left, right)
+                    score = round(
+                        min(1.0, max(cosine, (cosine + evaluation.score) / 2)),
+                        4,
+                    )
+                    if score < threshold:
+                        continue
+                    expected.append(
+                        IdentityCandidate(
+                            source_id=left.id,
+                            target_id=right.id,
+                            source_name=left.name,
+                            target_name=right.name,
+                            score=score,
+                            confidence=_confidence(score),
+                            reasons=[
+                                f"embedding similarity {cosine:.2f}",
+                                *evaluation.reasons,
+                            ],
+                            matcher_name=matcher.name,
+                            signals=evaluation.signals,
+                        )
+                    )
+            expected.sort(key=lambda item: (-item.score, item.source_id, item.target_id))
+            actual = matcher.suggest(entities, threshold=threshold)
+            assert [item.model_dump(mode="json") for item in actual] == [
+                item.model_dump(mode="json") for item in expected
+            ]
+        # All four thresholds reuse the four cached vectors.
+        assert len(calls) == 1
+    finally:
+        if matcher._client is not None:
+            matcher._client.close()
+
+
+def test_embedding_vector_cache_is_bounded() -> None:
+    cache = identity_mod._EmbeddingVectorCache(maxsize=2)
+    cache.put(("a",), [1.0])
+    cache.put(("b",), [2.0])
+    assert cache.get(("a",)) == (1.0,)
+    cache.put(("c",), [3.0])
+    assert cache.get(("b",)) is None
+    assert cache.get(("a",)) == (1.0,)
+    assert cache.get(("c",)) == (3.0,)
