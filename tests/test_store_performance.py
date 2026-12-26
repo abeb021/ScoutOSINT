@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -23,7 +24,12 @@ from scout.domain.research_map import (
     ResearchNode,
 )
 from scout.providers.demo import DemoProvider
-from scout.runtime.engine import EXISTING_EVIDENCE_LIMIT, RunEngine
+from scout.runtime.engine import (
+    EXISTING_EVIDENCE_LIMIT,
+    FINGERPRINT_SCAN_RECENT_LIMIT,
+    MAX_FINGERPRINT_BLOB_BYTES,
+    RunEngine,
+)
 from scout.runtime.report import ReportBuilder
 from scout.runtime.service import ScoutService
 from scout.store.case_store import (
@@ -34,6 +40,7 @@ from scout.store.case_store import (
     is_case_encrypted,
 )
 from scout.store.encryption import open_database as real_open_database
+from scout.store.models import RunRecord, RunStatus
 from scout.tools.gateway import MCPGateway
 
 _NODE_ADAPTER: TypeAdapter[ResearchNode] = TypeAdapter(ResearchNode)
@@ -920,3 +927,285 @@ def test_schema_migration_adds_event_indexes_to_existing_v2_store(tmp_path: Path
         "idx_events_branch_seq",
         "idx_events_branch_type_seq",
     } <= indexes
+
+
+def test_fingerprint_index_reads_bounded_recent_blobs_and_reuses_store_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        case = _create_case(manager)
+        store = manager.get_store(case.id)
+        oversized_ref: str | None = None
+        for index in range(150):
+            payload = json.dumps({"index": index, "text": f"unique evidence {index}"}).encode(
+                "utf-8"
+            )
+            digest, size, ref = store.blobs.put(payload)
+            record = EvidenceRecord(
+                id=f"evi_{index:03d}",
+                case_id=case.id,
+                source_url="mcp://fixture/search_username",
+                retrieved_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+                content_type="application/json",
+                sha256=digest,
+                size_bytes=size,
+                blob_ref=ref,
+                tool_call_id=f"call_{index}",
+                tool_inputs={"username": f"user{index}"},
+                parser_version="fixture.search_username@1",
+            )
+            store.append_event(
+                EventType.EVIDENCE_STORED,
+                Actor.SYSTEM,
+                {"record": record.model_dump(mode="json")},
+            )
+        oversized_payload = b"x" * (MAX_FINGERPRINT_BLOB_BYTES + 1)
+        oversized_digest, oversized_size, oversized_ref = store.blobs.put(oversized_payload)
+        oversized_record = EvidenceRecord(
+            id="evi_oversized",
+            case_id=case.id,
+            source_url="mcp://fixture/search_username",
+            retrieved_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            content_type="text/plain",
+            sha256=oversized_digest,
+            size_bytes=oversized_size,
+            blob_ref=oversized_ref,
+            tool_call_id="call_oversized",
+            tool_inputs={"username": "oversized"},
+            parser_version="fixture.search_username@1",
+        )
+        store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": oversized_record.model_dump(mode="json")},
+        )
+        calls: list[str] = []
+        bytes_read = 0
+        original_get = store.blobs.get
+
+        def counting_get(blob_ref: str) -> bytes:
+            nonlocal bytes_read
+            calls.append(blob_ref)
+            data = original_get(blob_ref)
+            bytes_read += len(data)
+            return data
+
+        monkeypatch.setattr(store.blobs, "get", counting_get)
+        first_engine = RunEngine(store, DemoProvider(), MCPGateway([]))
+        first_engine._ensure_fingerprint_index()
+        assert 0 < len(calls) <= FINGERPRINT_SCAN_RECENT_LIMIT
+        assert oversized_ref not in calls
+        first_calls = len(calls)
+        first_bytes = bytes_read
+
+        second_engine = RunEngine(store, DemoProvider(), MCPGateway([]))
+        second_engine._ensure_fingerprint_index()
+        assert len(calls) == first_calls
+        assert bytes_read == first_bytes
+
+        recent_index = 148
+        recent_payload = json.dumps(
+            {"index": recent_index, "text": f"unique evidence {recent_index}"}
+        )
+        from scout.runtime.engine import evidence_content_fingerprint
+
+        found = second_engine._lookup_existing_evidence(
+            source_url="mcp://fixture/search_username",
+            arguments={"username": f"user{recent_index}"},
+            fingerprint=evidence_content_fingerprint(recent_payload),
+        )
+        assert found is not None
+        assert found.id == f"evi_{recent_index:03d}"
+        assert len(calls) == first_calls
+    finally:
+        manager.close()
+
+
+def test_claim_verification_reuses_verified_evidence_text_and_detects_tamper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        case = _create_case(manager)
+        store = manager.get_store(case.id)
+        evidence_text = json.dumps(
+            {
+                "username": "@demo",
+                "display_name": "Demo Person",
+                "platform": "GitHub",
+                "bio": "Synthetic profile matches @demo",
+            }
+        )
+        original_bytes = evidence_text.encode("utf-8")
+        digest, size, ref = store.blobs.put(original_bytes)
+        record = EvidenceRecord(
+            id="evi_claim_cache",
+            case_id=case.id,
+            source_url="https://example.test/demo",
+            retrieved_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            content_type="application/json",
+            sha256=digest,
+            size_bytes=size,
+            blob_ref=ref,
+            tool_call_id="call_claim_cache",
+            parser_version="fixture.profile@1",
+        )
+        store.append_event(
+            EventType.EVIDENCE_STORED,
+            Actor.SYSTEM,
+            {"record": record.model_dump(mode="json")},
+        )
+        calls: list[str] = []
+        bytes_read = 0
+        original_get = store.blobs.get
+
+        def counting_get(blob_ref: str) -> bytes:
+            nonlocal bytes_read
+            calls.append(blob_ref)
+            data = original_get(blob_ref)
+            bytes_read += len(data)
+            return data
+
+        monkeypatch.setattr(store.blobs, "get", counting_get)
+        claim = "Username @demo matches synthetic profile Demo Person on GitHub."
+        engine = RunEngine(store, DemoProvider(), MCPGateway([]))
+        first = engine._verify_claim_semantics(claim, [record.id])
+        second = engine._verify_claim_semantics(claim, [record.id])
+        assert first is not None and first.supported is True
+        assert second is not None and second.supported is True
+        assert len(calls) == 1
+        assert bytes_read == len(original_bytes)
+
+        second_engine = RunEngine(store, DemoProvider(), MCPGateway([]))
+        third = second_engine._verify_claim_semantics(claim, [record.id])
+        assert third is not None and third.supported is True
+        assert len(calls) == 1
+
+        blob_path = store.blobs.path(ref)
+        blob_path.write_bytes(b"tampered evidence payload with a different length")
+        tampered = second_engine._verify_claim_semantics(claim, [record.id])
+        assert tampered is not None
+        assert tampered.supported is False
+        assert "no readable evidence text" in tampered.reason
+        assert len(calls) == 2
+
+        blob_path.write_bytes(original_bytes)
+        restored = second_engine._verify_claim_semantics(claim, [record.id])
+        assert restored is not None and restored.supported is True
+        assert len(calls) == 3
+    finally:
+        manager.close()
+
+
+def test_compact_runs_skip_checkpoint_parse_dump_and_projection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        case = _create_case(manager)
+        store = manager.get_store(case.id)
+        huge_checkpoint = {
+            "observations": [{"result_text": "X" * 200_000}],
+            "padding": "Y" * 50_000,
+        }
+        run = RunRecord(
+            id="run_large_checkpoint",
+            case_id=case.id,
+            playbook="person_username",
+            status=RunStatus.COMPLETED,
+            checkpoint=huge_checkpoint,
+        )
+        store.save_run(run)
+
+        validated_inputs: list[str] = []
+        original_validate = RunRecord.model_validate_json
+
+        def recording_validate(raw: Any, *args: Any, **kwargs: Any) -> RunRecord:
+            validated_inputs.append(str(raw))
+            return original_validate(raw, *args, **kwargs)
+
+        monkeypatch.setattr(RunRecord, "model_validate_json", recording_validate)
+        compact_runs = store.list_runs(include_checkpoint=False)
+        assert [item.id for item in compact_runs] == [run.id]
+        assert compact_runs[0].checkpoint == {}
+        assert validated_inputs
+        assert all('"checkpoint"' not in raw for raw in validated_inputs)
+
+        validated_inputs.clear()
+        full_runs = store.list_runs()
+        assert full_runs[0].checkpoint == huge_checkpoint
+        assert validated_inputs
+        assert all('"checkpoint"' in raw for raw in validated_inputs)
+
+        dump_kwargs: list[dict[str, Any]] = []
+        original_dump = RunRecord.model_dump
+
+        def recording_dump(self: RunRecord, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            dump_kwargs.append(dict(kwargs))
+            return original_dump(self, *args, **kwargs)
+
+        monkeypatch.setattr(RunRecord, "model_dump", recording_dump)
+        compact_payload = ScoutService.serialize_run(full_runs[0], include_checkpoint=False)
+        assert "checkpoint" not in compact_payload
+        assert dump_kwargs[-1].get("exclude") == {"checkpoint"}
+        full_payload = ScoutService.serialize_run(full_runs[0])
+        assert full_payload["checkpoint"] == huge_checkpoint
+        assert {
+            key: value for key, value in full_payload.items() if key != "checkpoint"
+        } == compact_payload
+        assert len(json.dumps(compact_payload).encode("utf-8")) < 5_000
+        assert len(json.dumps(full_payload).encode("utf-8")) > 250_000
+    finally:
+        manager.close()
+
+
+def test_service_list_runs_page_compact_uses_store_projection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = ScoutService(
+        data_dir=tmp_path / "compact-runs-service",
+        provider=DemoProvider(),
+        token="test-token",
+    )
+    try:
+        case = service.create_case(
+            title="Compact runs page",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        store = service.manager.get_store(case.id)
+        huge_checkpoint = {"observations": [{"result_text": "Z" * 100_000}]}
+        store.save_run(
+            RunRecord(
+                id="run_page_compact",
+                case_id=case.id,
+                playbook="person_username",
+                status=RunStatus.COMPLETED,
+                checkpoint=huge_checkpoint,
+            )
+        )
+        include_flags: list[bool] = []
+        original_list_runs = store.list_runs
+
+        def recording_list_runs(*, include_checkpoint: bool = True) -> list[RunRecord]:
+            include_flags.append(include_checkpoint)
+            return original_list_runs(include_checkpoint=include_checkpoint)
+
+        monkeypatch.setattr(store, "list_runs", recording_list_runs)
+        page = service.list_runs_page(case.id, limit=10, include_checkpoint=False)
+        assert include_flags == [False]
+        assert len(page["items"]) == 1
+        assert "checkpoint" not in page["items"][0]
+        assert page["items"][0]["id"] == "run_page_compact"
+        full_page = service.list_runs_page(case.id, limit=10, include_checkpoint=True)
+        assert include_flags[-1] is True
+        assert full_page["items"][0]["checkpoint"] == huge_checkpoint
+    finally:
+        service.close()
