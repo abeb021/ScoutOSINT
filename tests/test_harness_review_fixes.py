@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from scout import __version__
 from scout.api.app import create_app
 from scout.domain.base import Actor
 from scout.domain.case import CaseRecord
@@ -33,10 +34,11 @@ from scout.dossier import build_dossier, format_dossier_markdown
 from scout.providers.demo import DemoProvider
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.claim_verifier import verify_claim
-from scout.runtime.engine import evidence_content_fingerprint
+from scout.runtime.engine import RunEngine, evidence_content_fingerprint
 from scout.runtime.report import ReportBuilder
 from scout.runtime.service import ScoutService
-from scout.store.models import RunStatus
+from scout.store.case_store import StoreManager
+from scout.store.models import RunRecord, RunStatus
 from scout.tools.gateway import MCPGateway, ToolCallResult, ToolGatewayError, ToolNotFoundError
 
 HEADERS = {"X-Scout-Token": "test-token"}
@@ -1146,3 +1148,43 @@ def test_report_and_dossier_separate_review_status_from_analytic_confidence(
         assert "confirmed: 1" in dossier_md
     finally:
         service.close()
+
+
+def test_engine_parser_version_fallback_uses_package_version(tmp_path: Path) -> None:
+    manager = StoreManager(tmp_path)
+    try:
+        case = manager.create_case(
+            title="Parser version fallback",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        store = manager.get_store(case.id)
+        manifest = ToolManifest(
+            id="web.web_fetch",
+            server_id="web",
+            name="web_fetch",
+            description="Parser version fixture",
+            input_schema={"type": "object"},
+            output_schema={"type": "object"},
+            tool_class=ToolClass.PASSIVE,
+            noise_level=NoiseLevel.NONE,
+            parser_version=None,
+        )
+        engine = RunEngine(store, DemoProvider(), MCPGateway([]))
+        run = RunRecord(id="run_parser_version", case_id=case.id)
+        record, _node = engine._persist_evidence(
+            run=run,
+            manifest=manifest,
+            arguments={},
+            tool_call_id="call_parser_version",
+            redacted_text="fixture text",
+            redactions=[],
+            content_type="text/plain",
+            source_url="fixture://parser-version",
+            summary="Parser version summary",
+        )
+        assert record.parser_version == f"web.web_fetch@{__version__}"
+    finally:
+        manager.close()
