@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import json
+import sys
+import textwrap
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from scout.domain.tools import NoiseLevel, ToolClass
-from scout.tools.gateway import MCPGateway, ToolNotFoundError, default_mcp_configs
+from scout.tools.gateway import (
+    MCPGateway,
+    MCPServerConfig,
+    SandboxMode,
+    ToolGatewayError,
+    ToolNotFoundError,
+    default_mcp_configs,
+)
 
 
 def test_fixture_mcp_gateway_manifests_and_tool_calls() -> None:
@@ -76,3 +86,78 @@ def test_mcp_gateway_serializes_concurrent_tool_calls() -> None:
         assert all(
             (count == 2 if username == "demo" else count == 0) for username, count in outcomes
         )
+
+
+_FAKE_MANIFEST_SERVER = textwrap.dedent(
+    """
+    import json
+    import sys
+
+    tools = json.loads(sys.argv[1])
+    for line in sys.stdin:
+        message = json.loads(line)
+        method = message.get("method")
+        if method == "initialize":
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {}}),
+                flush=True,
+            )
+        elif method == "notifications/initialized":
+            continue
+        elif method == "tools/list":
+            print(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {"tools": tools},
+                    }
+                ),
+                flush=True,
+            )
+    """
+)
+
+
+def _manifest_server(server_id: str, tool_names: list[str]) -> MCPServerConfig:
+    tools = [{"name": name, "inputSchema": {"type": "object"}} for name in tool_names]
+    return MCPServerConfig(
+        id=server_id,
+        command=sys.executable,
+        args=["-u", "-c", _FAKE_MANIFEST_SERVER, json.dumps(tools)],
+        sandbox=SandboxMode.DIRECT,
+        timeout_seconds=5.0,
+    )
+
+
+def test_mcp_gateway_rejects_ambiguous_dotted_server_namespace() -> None:
+    gateway = MCPGateway(
+        [_manifest_server("a", ["b.c"]), _manifest_server("a.b", ["c"])], timeout=5.0
+    )
+    try:
+        with pytest.raises(ToolGatewayError, match=r"ambiguous|namespace|duplicate"):
+            gateway.connect()
+    finally:
+        gateway.close()
+
+
+def test_mcp_gateway_rejects_duplicate_tool_names_on_server() -> None:
+    gateway = MCPGateway([_manifest_server("dup", ["lookup", "lookup"])], timeout=5.0)
+    try:
+        with pytest.raises(ToolGatewayError, match="duplicate tool name"):
+            gateway.connect()
+        assert gateway._processes == {}
+        assert gateway._manifests == {}
+    finally:
+        gateway.close()
+
+
+def test_mcp_gateway_allows_unique_manifests_across_servers() -> None:
+    with MCPGateway(
+        [_manifest_server("alpha", ["lookup"]), _manifest_server("beta", ["lookup"])],
+        timeout=5.0,
+    ) as gateway:
+        assert {manifest.id for manifest in gateway.list_manifests()} == {
+            "alpha.lookup",
+            "beta.lookup",
+        }

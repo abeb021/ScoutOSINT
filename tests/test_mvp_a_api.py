@@ -86,7 +86,7 @@ def test_mcp_config_api_save_test_delete_and_templates(tmp_path: Path) -> None:
             command=sys.executable,
             args=["-m", "scout.mcp_fixture.server"],
             sandbox=SandboxMode.DIRECT,
-            env={"TOKEN": "${SCOUT_TEST_TOKEN:-demo}"},
+            env={"TOKEN": "${SCOUT_TEST_TOKEN:-}"},
         )
         saved = client.post(
             "/api/mcp/servers",
