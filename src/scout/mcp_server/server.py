@@ -2,10 +2,28 @@
 
 Protocol: newline-delimited JSON-RPC 2.0 MCP over stdin/stdout.
 Uses SCOUT_DATA_DIR for local storage (default ~/.local/share/scout).
+
+Security defaults:
+- The server surface is read-only by default. Mutating tools (case creation,
+  run start/resume/cancel/steer, approval resolution, entity/relationship
+  edits, benchmark runs, imports/attachments, etc.) are hidden from
+  ``tools/list`` and refused with structured permission errors unless
+  ``--allow-write`` or ``SCOUT_MCP_ALLOW_WRITE=1`` is set.
+- ``scout_start_run`` defaults to ``mode="restricted"``. ``mode="unrestricted"``
+  additionally requires explicit ``--allow-unrestricted`` or
+  ``SCOUT_MCP_ALLOW_UNRESTRICTED=1`` opt-in and is refused otherwise.
+- ``scout_resolve_approval`` requires both write opt-in and a separate server
+  approval credential configured via ``SCOUT_MCP_APPROVAL_TOKEN``. Callers must
+  pass the matching ``approval_token`` argument; without a configured token the
+  tool is hidden and refused. The operator identity recorded on approvals comes
+  from ``SCOUT_MCP_OPERATOR`` (default ``mcp-operator``) so prompt-injected
+  clients cannot blindly self-approve.
 """
 
 from __future__ import annotations
 
+import argparse
+import hmac
 import json
 import os
 import sys
@@ -75,6 +93,27 @@ DELETE_ANNOTATIONS: dict[str, Any] = {
     "destructiveHint": True,
     "openWorldHint": False,
 }
+
+ALLOW_WRITE_ENV = "SCOUT_MCP_ALLOW_WRITE"
+ALLOW_UNRESTRICTED_ENV = "SCOUT_MCP_ALLOW_UNRESTRICTED"
+APPROVAL_TOKEN_ENV = "SCOUT_MCP_APPROVAL_TOKEN"
+OPERATOR_ENV = "SCOUT_MCP_OPERATOR"
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+WRITE_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "scout_create_case",
+        "scout_start_run",
+        "scout_resolve_approval",
+        "scout_add_entity",
+        "scout_update_entity",
+        "scout_delete_entity",
+        "scout_merge_entities",
+        "scout_add_relationship",
+        "scout_run_benchmark",
+    }
+)
+APPROVAL_TOOL_NAMES: frozenset[str] = frozenset({"scout_resolve_approval"})
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -147,7 +186,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "scout_start_run",
-        "description": "Start and run an investigation loop for a case.",
+        "description": (
+            "Start and run an investigation loop for a case. Mutating tool: disabled "
+            "unless --allow-write or SCOUT_MCP_ALLOW_WRITE=1 is enabled. mode defaults to "
+            "restricted; mode=unrestricted additionally requires --allow-unrestricted or "
+            "SCOUT_MCP_ALLOW_UNRESTRICTED=1."
+        ),
         "inputSchema": _schema(
             {
                 "case_id": _STR,
@@ -185,13 +229,25 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "scout_resolve_approval",
-        "description": "Approve or deny a pending tool approval and resume the run.",
+        "description": (
+            "Approve or deny a pending tool approval and resume the run. Mutating tool "
+            "disabled unless --allow-write/SCOUT_MCP_ALLOW_WRITE=1 and a server approval "
+            "credential via SCOUT_MCP_APPROVAL_TOKEN are configured. The caller must pass "
+            "the matching approval_token argument; operator identity is recorded from "
+            "SCOUT_MCP_OPERATOR."
+        ),
         "inputSchema": _schema(
             {
                 "case_id": _STR,
                 "approval_id": _STR,
                 "approved": {"type": "boolean"},
                 "note": {"type": "string"},
+                "approval_token": {
+                    "type": "string",
+                    "description": (
+                        "Required on call: must match server env SCOUT_MCP_APPROVAL_TOKEN."
+                    ),
+                },
             },
             ["case_id", "approval_id", "approved"],
         ),
@@ -409,6 +465,138 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE_VALUES
+
+
+def _write_enabled() -> bool:
+    return _env_flag(ALLOW_WRITE_ENV)
+
+
+def _unrestricted_enabled() -> bool:
+    return _env_flag(ALLOW_UNRESTRICTED_ENV)
+
+
+def _approval_token() -> str:
+    return os.environ.get(APPROVAL_TOKEN_ENV, "").strip()
+
+
+def _operator(default: str = "mcp-client") -> str:
+    value = os.environ.get(OPERATOR_ENV, "").strip()
+    return value or default
+
+
+def _visible_tools() -> list[dict[str, Any]]:
+    write_allowed = _write_enabled()
+    approval_configured = bool(_approval_token())
+    visible: list[dict[str, Any]] = []
+    for tool in TOOLS:
+        name = str(tool["name"])
+        if name in WRITE_TOOL_NAMES and not write_allowed:
+            continue
+        if name in APPROVAL_TOOL_NAMES and not approval_configured:
+            continue
+        visible.append(tool)
+    return visible
+
+
+def _permission_error(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    if name in WRITE_TOOL_NAMES and not _write_enabled():
+        how_to_enable = (
+            "Enable with --allow-write in the MCP server args or "
+            f"{ALLOW_WRITE_ENV}=1 in the MCP server env. The Scout MCP server is "
+            "read-only by default; mutating tools are hidden and refused."
+        )
+        return _tool_result(
+            {
+                "error": f"tool {name} is disabled in read-only MCP mode; {how_to_enable}",
+                "status": "permission_denied",
+                "reason": "write_disabled",
+                "tool": name,
+                "how_to_enable": how_to_enable,
+            },
+            is_error=True,
+        )
+    if name in APPROVAL_TOOL_NAMES:
+        configured = _approval_token()
+        if not configured:
+            how_to_enable = (
+                f"Set {APPROVAL_TOKEN_ENV} in the MCP server env to enable approval "
+                "resolution, and pass the matching approval_token argument on each call."
+            )
+            return _tool_result(
+                {
+                    "error": (
+                        f"tool {name} is disabled because no approval credential is "
+                        f"configured; {how_to_enable}"
+                    ),
+                    "status": "permission_denied",
+                    "reason": "approval_token_not_configured",
+                    "tool": name,
+                    "how_to_enable": how_to_enable,
+                },
+                is_error=True,
+            )
+        provided = arguments.get("approval_token")
+        if not isinstance(provided, str) or not provided:
+            how_to_enable = (
+                f"Pass approval_token matching the server's {APPROVAL_TOKEN_ENV} value "
+                "to resolve approvals through MCP."
+            )
+            return _tool_result(
+                {
+                    "error": f"tool {name} requires an approval credential; {how_to_enable}",
+                    "status": "permission_denied",
+                    "reason": "approval_token_required",
+                    "tool": name,
+                    "how_to_enable": how_to_enable,
+                },
+                is_error=True,
+            )
+        if not hmac.compare_digest(
+            provided.encode("utf-8"), configured.encode("utf-8")
+        ):
+            how_to_enable = (
+                f"Pass approval_token matching the server's {APPROVAL_TOKEN_ENV} value "
+                "to resolve approvals through MCP."
+            )
+            return _tool_result(
+                {
+                    "error": f"tool {name} rejected an invalid approval credential",
+                    "status": "permission_denied",
+                    "reason": "approval_token_invalid",
+                    "tool": name,
+                    "how_to_enable": how_to_enable,
+                },
+                is_error=True,
+            )
+    if name == "scout_start_run":
+        raw_mode = arguments.get("mode", AutonomyMode.RESTRICTED.value)
+        if (
+            str(raw_mode) == AutonomyMode.UNRESTRICTED.value
+            and not _unrestricted_enabled()
+        ):
+            how_to_enable = (
+                "Use mode=restricted (default), or opt in with --allow-unrestricted "
+                f"in the MCP server args or {ALLOW_UNRESTRICTED_ENV}=1 in the MCP "
+                "server env for explicit unrestricted runs."
+            )
+            return _tool_result(
+                {
+                    "error": (
+                        "scout_start_run mode=unrestricted is disabled by default; "
+                        f"{how_to_enable}"
+                    ),
+                    "status": "permission_denied",
+                    "reason": "unrestricted_mode_disabled",
+                    "tool": name,
+                    "how_to_enable": how_to_enable,
+                },
+                is_error=True,
+            )
+    return None
+
+
 def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
     tool = next((item for item in TOOLS if item.get("name") == name), None)
     if tool is None:
@@ -429,6 +617,9 @@ def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
         _validate_tool_arguments(name, arguments)
+        permission_error = _permission_error(name, arguments)
+        if permission_error is not None:
+            return permission_error
         service = get_service()
         if name == "scout_list_cases":
             payload: Any = {
@@ -508,7 +699,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 approved=bool(arguments["approved"]),
                 note=str(arguments["note"]) if arguments.get("note") is not None else None,
                 background=False,
-                operator="mcp-client",
+                operator=_operator("mcp-operator"),
             )
         elif name == "scout_get_report":
             case_id = str(arguments["case_id"])
@@ -583,7 +774,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                     else None
                 ),
                 evidence_ids=[str(item) for item in arguments.get("evidence_ids") or []],
-                operator="mcp-client",
+                operator=_operator(),
             )
         elif name == "scout_update_entity":
             raw = arguments
@@ -622,13 +813,13 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 str(arguments["case_id"]),
                 str(arguments["entity_id"]),
                 updates=updates,
-                operator="mcp-client",
+                operator=_operator(),
             )
         elif name == "scout_delete_entity":
             payload = service.delete_entity(
                 str(arguments["case_id"]),
                 str(arguments["entity_id"]),
-                operator="mcp-client",
+                operator=_operator(),
             )
         elif name == "scout_merge_entities":
             merge_sources = [str(item) for item in arguments.get("source_ids") or []]
@@ -640,7 +831,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 target_id=str(arguments["target_id"]),
                 source_ids=merge_sources,
                 source_id=merge_source_single,
-                operator="mcp-client",
+                operator=_operator(),
             )
         elif name == "scout_add_relationship":
             payload = service.add_relationship(
@@ -655,7 +846,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                     if arguments.get("confidence") is not None
                     else None
                 ),
-                operator="mcp-client",
+                operator=_operator(),
             )
         elif name == "scout_run_benchmark":
             payload = service.run_benchmark()
@@ -691,7 +882,7 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": _visible_tools()}
     elif method == "tools/call":
         raw_params = message.get("params")
         params = raw_params if isinstance(raw_params, dict) else {}
@@ -713,7 +904,36 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="scout-mcp-server",
+        description=(
+            "Expose Scout as a read-only stdio MCP server by default; mutating tools "
+            "require explicit opt-in."
+        ),
+    )
+    parser.add_argument(
+        "--allow-write",
+        action="store_true",
+        help=(
+            "Also list/call mutating tools (case creation, run control, approval "
+            "resolution, entity/relationship edits, benchmark runs). Off by default: "
+            f"read-only surface only. Same as {ALLOW_WRITE_ENV}=1."
+        ),
+    )
+    parser.add_argument(
+        "--allow-unrestricted",
+        action="store_true",
+        help=(
+            "Allow scout_start_run to use mode=unrestricted. Off by default: restricted "
+            f"mode remains the only accepted mode. Same as {ALLOW_UNRESTRICTED_ENV}=1."
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.allow_write:
+        os.environ[ALLOW_WRITE_ENV] = "1"
+    if args.allow_unrestricted:
+        os.environ[ALLOW_UNRESTRICTED_ENV] = "1"
     try:
         for line in sys.stdin:
             line = line.strip()

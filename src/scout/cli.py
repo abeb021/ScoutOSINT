@@ -100,10 +100,15 @@ def _cmd_export_schemas(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_mcp_server(_: argparse.Namespace) -> int:
+def _cmd_mcp_server(args: argparse.Namespace) -> int:
     from .mcp_server.server import main as mcp_main
 
-    mcp_main()
+    mcp_argv: list[str] = []
+    if getattr(args, "allow_write", False):
+        mcp_argv.append("--allow-write")
+    if getattr(args, "allow_unrestricted", False):
+        mcp_argv.append("--allow-unrestricted")
+    mcp_main(mcp_argv)
     return 0
 
 
@@ -657,7 +662,27 @@ def build_parser() -> argparse.ArgumentParser:
     schemas.add_argument("output_dir", nargs="?", default="schemas")
     schemas.set_defaults(func=_cmd_export_schemas)
 
-    mcp_server = sub.add_parser("mcp-server", help="Expose Scout as a stdio MCP server")
+    mcp_server = sub.add_parser(
+        "mcp-server",
+        help="Expose Scout as a stdio MCP server (read-only by default)",
+    )
+    mcp_server.add_argument(
+        "--allow-write",
+        action="store_true",
+        help=(
+            "Also expose mutating tools (case creation, run control, approval "
+            "resolution with a configured credential, entity/relationship edits, "
+            "benchmarks). Off by default. Same as SCOUT_MCP_ALLOW_WRITE=1."
+        ),
+    )
+    mcp_server.add_argument(
+        "--allow-unrestricted",
+        action="store_true",
+        help=(
+            "Allow scout_start_run mode=unrestricted. Off by default; restricted mode "
+            "remains the default. Same as SCOUT_MCP_ALLOW_UNRESTRICTED=1."
+        ),
+    )
     mcp_server.set_defaults(func=_cmd_mcp_server)
 
     doctor = sub.add_parser("doctor", help="Run local preflight diagnostics")
