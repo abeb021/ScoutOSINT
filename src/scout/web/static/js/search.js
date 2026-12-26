@@ -254,7 +254,8 @@ async function runGlobalSearch(rawQuery) {
   try {
     const payload = await api(`/api/search?${params.toString()}`);
     if (requestSeq !== state.searchRequestSeq) return;
-    const results = Array.isArray(payload && payload.results) ? payload.results : [];
+    const results = (Array.isArray(payload && payload.results) ? payload.results : [])
+      .filter((item) => item && typeof item === "object");
     state.searchLoading = false;
     state.searchResults = {
       query: payload && payload.query ? String(payload.query) : query,
@@ -286,7 +287,9 @@ async function runGlobalSearch(rawQuery) {
 
 function searchResultGroups(results) {
   const groups = new Map();
-  results.forEach((result, index) => {
+  (Array.isArray(results) ? results : [])
+    .filter((item) => item && typeof item === "object")
+    .forEach((result, index) => {
     const kind = String(result && result.kind || "other");
     if (!groups.has(kind)) groups.set(kind, []);
     groups.get(kind).push({ result, index });
@@ -335,7 +338,8 @@ function renderSearchResults() {
     container.innerHTML = `<div class="empty-note search-empty" role="status">Waiting for results…</div>`;
     return;
   }
-  const results = state.searchResults.results || [];
+  const results = (Array.isArray(state.searchResults.results) ? state.searchResults.results : [])
+    .filter((item) => item && typeof item === "object");
   const total = Number(state.searchResults.total || results.length) || 0;
   const fallbackNote = state.searchFallback ? ", local fallback (server search unavailable)" : "";
   status.textContent = total
@@ -368,7 +372,6 @@ function renderSearchResults() {
         return `
           <button type="button" class="search-result" data-search-result-index="${index}">
             <span class="search-result-top">
-              <span class="muted small">${esc(result.kind || "result")}</span>
               <span class="search-result-title">${highlightSearchText(title, query)}</span>
               <span class="search-result-meta">${esc(metaBits.join(", "))}</span>
             </span>

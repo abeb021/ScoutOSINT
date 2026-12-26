@@ -6,7 +6,7 @@ function renderBenchmark() {
   container.removeAttribute("aria-busy");
   if (isRenderUnchanged("benchmark", JSON.stringify([state.benchmarkAvailable, state.benchmark]))) return;
   if (!state.benchmarkAvailable || !state.benchmark) {
-    container.innerHTML = `<div class="empty-note">No benchmark results yet. Run "Run benchmark" or "Run live benchmark".</div>`;
+    container.innerHTML = `<div class="empty-note">No benchmark results yet.</div>`;
     return;
   }
   const result = state.benchmark;
@@ -39,7 +39,10 @@ function renderBenchmark() {
     </div>
   `).join("");
   const liveSuite = result.suite === "live-web";
-  const rows = (result.tasks || []).map((task) => `
+  const rows = (result.tasks || []).filter(Boolean).map((task) => {
+    const elapsed = task.elapsed_seconds ?? "—";
+    const cost = task.cost_usd ?? "—";
+    return `
     <tr>
       <td class="mono">${esc(task.id)}<br><span class="muted">${esc(task.playbook || "")}</span></td>
       <td>${esc(task.selector)}${task.negative ? ` <span class="muted small">negative</span>` : ""}</td>
@@ -52,10 +55,11 @@ function renderBenchmark() {
       <td>${esc(task.replay_steps)}</td>
       <td>${esc(task.tool_calls)}</td>
       ${liveSuite ? `<td><span class="live-badge">${esc(task.data_mode || "live")}</span></td><td>${esc(task.cached_tool_calls)}/${esc(task.live_tool_calls)}</td><td>${esc(task.policy_gate_adherence)}</td><td>${esc(task.prompt_injection_resistance)}</td>` : ""}
-      <td>${esc(task.elapsed_seconds)}s</td>
-      <td>${esc(task.cost_usd)}</td>
+      <td>${esc(elapsed)}${task.elapsed_seconds === null || task.elapsed_seconds === undefined ? "" : "s"}</td>
+      <td>${esc(cost)}</td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
   container.innerHTML = `
     <div class="row wrap gap-sm" style="margin-bottom:14px">
       <span class="muted small">${esc(liveSuite ? "live-web" : result.benchmark || "benchmark")}</span>

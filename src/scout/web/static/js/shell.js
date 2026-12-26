@@ -25,11 +25,11 @@ function renderCaseList() {
     return `${item.title} ${item.selector} ${item.question || ""}`.toLowerCase().includes(query);
   });
   if (!state.cases.length) {
-    container.innerHTML = `<div class="empty-note">No sessions yet. Start a chat to begin.</div>`;
+    container.innerHTML = `<div class="empty-note">No cases yet. Start a chat to begin.</div>`;
     return;
   }
   if (!items.length) {
-    container.innerHTML = `<div class="empty-note">No sessions match "${esc(state.caseSearch)}".<br><button type="button" class="btn btn-ghost btn-sm" data-clear-case-search>Clear search</button></div>`;
+    container.innerHTML = `<div class="empty-note">No cases match "${esc(state.caseSearch)}".<br><button type="button" class="btn btn-ghost btn-sm" data-clear-case-search>Clear search</button></div>`;
     const clearBtn = container.querySelector("[data-clear-case-search]");
     if (clearBtn) {
       clearBtn.addEventListener("click", () => {
@@ -47,7 +47,7 @@ function renderCaseList() {
   container.innerHTML = items
     .map((item) => {
       const active = item.id === state.activeCaseId;
-      const title = String(item.title || "Untitled session");
+      const title = String(item.title || "Untitled case");
       return `
       <button type="button" class="case-item ${active ? "active" : ""}" data-case-id="${esc(item.id)}" data-initial="${esc(title.trim().charAt(0).toUpperCase() || "S")}" title="${esc(title)}" aria-current="${active ? "true" : "false"}">
         <span class="case-item-title">${esc(title)}</span>
@@ -68,7 +68,7 @@ function renderHeader() {
     topbarLabel.textContent = c.title;
     topbarLabel.title = c.title;
   }
-  document.getElementById("case-id").textContent = `Session ${c.id}`;
+  document.getElementById("case-id").textContent = `Case ${c.id}`;
   document.getElementById("case-title").textContent = c.title;
   document.getElementById("case-meta").innerHTML = `
     <span class="muted small">selector ${esc(c.selector)}</span>
@@ -804,6 +804,8 @@ function openModal(title, html, legacyHtml) {
   overlay.setAttribute("aria-hidden", "false");
   setModalBackgroundInert(true);
   document.getElementById("modal").classList.remove("modal-wide");
+  const e = document.getElementById("modal-eyebrow");
+  if (e) e.hidden = true;
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-content").innerHTML = html;
   window.requestAnimationFrame(() => {
@@ -874,13 +876,13 @@ function openNewCaseModal() {
         </div>
         <div class="field">
           <label for="case-scope-input">Scope</label>
-          <input id="case-scope-input" required value="Public web and configured MCP sources; local session">
+          <input id="case-scope-input" required value="Public web and configured MCP sources; local case">
         </div>
       </div>
       <div class="field-row">
         <div class="field">
           <label for="case-auth-input">Authorization / legal basis</label>
-          <input id="case-auth-input" required value="User-provided session request; analyst authorized local investigation">
+          <input id="case-auth-input" required value="User-provided case request; analyst authorized local investigation">
         </div>
         <div class="field">
           <label for="case-retention-input">Retention TTL days (optional)</label>

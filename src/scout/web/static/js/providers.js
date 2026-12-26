@@ -137,7 +137,7 @@ const PROVIDER_PRESETS = [
     key: "opencode",
     name: "OpenCode CLI (legacy)",
     tag: "cli",
-    description: "Deprecated local CLI bridge — creates an OpenCode session per call",
+    description: "Deprecated local CLI bridge; creates an OpenCode session per call",
     needsKey: false,
     menuHidden: true,
     showBaseUrlMain: false,
@@ -391,6 +391,33 @@ function humanizeProviderName(name) {
   return raw.replace(/[-_]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+function providerCompositeLabel(providerLabel, modelName, modelId = "") {
+  const provider = String(providerLabel || "").trim();
+  const name = String(modelName || "").trim();
+  const id = String(modelId || "").trim();
+  const baseName = name || id;
+  if (!provider) {
+    if (name && id && name.toLowerCase() !== id.toLowerCase()) return `${name} (${id})`;
+    return baseName;
+  }
+  if (!baseName) return provider;
+  const providerHasParens = /[()]/.test(provider);
+  if (provider.toLowerCase() === baseName.toLowerCase()) {
+    if (name && id && name.toLowerCase() !== id.toLowerCase()) {
+      return providerHasParens ? `${provider}, ${id}` : `${provider} (${id})`;
+    }
+    return provider;
+  }
+  if (provider.toLowerCase() === id.toLowerCase()) return provider;
+  const modelHasParens = /[()]/.test(baseName);
+  if (name && id && name.toLowerCase() !== id.toLowerCase()) {
+    if (providerHasParens || modelHasParens) return `${provider}, ${name}, ${id}`;
+    return `${provider}, ${name} (${id})`;
+  }
+  if (providerHasParens || modelHasParens) return `${provider}, ${baseName}`;
+  return `${provider} (${baseName})`;
+}
+
 function providerLabelFromBaseUrl(baseUrl) {
   const raw = String(baseUrl || "").trim().toLowerCase();
   if (!raw) return "";
@@ -438,8 +465,14 @@ function providerDisplayName(profile) {
     const prefix = label.split(" · ")[0].trim();
     if (prefix) return prefix;
   }
-  const parenthetical = label.match(/^(.+?)\s*\([^()]*\)$/);
-  if (parenthetical && parenthetical[1].trim()) return parenthetical[1].trim();
+  const model = String(profile.model || "").trim();
+  if (model) {
+    const suffix = ` (${model})`;
+    if (label.endsWith(suffix)) {
+      const prefix = label.slice(0, -suffix.length).trim();
+      if (prefix) return prefix;
+    }
+  }
   if (label) return label;
   return humanizeProviderName(kind) || "OpenAI-compatible";
 }
@@ -484,7 +517,8 @@ function providerLabelForRun(run) {
           return id === model;
         });
         if (match && match.name && String(match.name).trim() !== model) {
-          model = `${String(match.name).trim()} (${model})`;
+          const matchName = String(match.name).trim();
+          model = /[()]/.test(matchName) ? `${matchName}, ${model}` : `${matchName} (${model})`;
         }
       }
     }
@@ -492,7 +526,7 @@ function providerLabelForRun(run) {
   if (!label && !model) return "";
   if (!label) return model;
   if (!model) return label;
-  return label.toLowerCase() === model.toLowerCase() ? label : `${label} (${model})`;
+  return providerCompositeLabel(label, model);
 }
 
 function composerVisibleProfiles() {
@@ -593,7 +627,7 @@ function composerModelOptions() {
           providerLabel,
           modelName: model,
           modelId: "",
-          label: `${providerLabel} (${model})`,
+          label: providerCompositeLabel(providerLabel, model),
           disabled,
         });
       }
@@ -603,13 +637,7 @@ function composerModelOptions() {
       const modelId = entry.id;
       const modelName = entry.name || modelId;
       const isEnv = kind === "env";
-      let label = modelName;
-      if (providerLabel && providerLabel.toLowerCase() !== modelName.toLowerCase()) {
-        label = `${providerLabel} (${modelName})`;
-      }
-      if (modelName && modelId && modelName.toLowerCase() !== modelId.toLowerCase()) {
-        label = `${label} (${modelId})`;
-      }
+      const label = providerCompositeLabel(providerLabel, modelName, modelId);
       options.push({
         value: `${profile.id}::${isEnv ? "" : modelId}`,
         profileId: profile.id,
@@ -883,7 +911,7 @@ function syncProviderFormState() {
   const labelInput = document.getElementById("provider-label");
   if (labelInput) {
     const model = providerModelValue();
-    labelInput.placeholder = `Auto: ${preset.name}${model ? ` (${model})` : ""}`;
+    labelInput.placeholder = `Auto: ${providerCompositeLabel(preset.name, model)}`;
   }
   const apiKeyInput = document.getElementById("provider-api-key");
   if (apiKeyInput) {
@@ -958,7 +986,7 @@ function providerFormConfig() {
   let id = value("provider-id");
   if (!id) id = state.providersEditingId || generateProviderProfileId();
   const labelInput = value("provider-label");
-  const label = labelInput || `${preset.name}${model ? ` (${model})` : ""}`;
+  const label = labelInput || providerCompositeLabel(preset.name, model);
   const baseUrl = value("provider-base-url");
   const envName = value("provider-api-key-env");
   const command = value("provider-command");
@@ -1120,7 +1148,7 @@ function renderProviderCard(profile, { builtin = false } = {}) {
   else subBits.push(profile.available ? "ready" : "needs setup");
   const actions = [];
   if (!isDefault) {
-    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider">Use</button>`);
+    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider" aria-label="Use ${esc(title)} as default provider">Use</button>`);
   }
   if (!builtin) {
     actions.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
@@ -1205,7 +1233,7 @@ function renderProvidersModal() {
   const customCards = custom.map((profile) => renderProviderCard(profile)).join("");
   const customEmpty = custom.length
     ? ""
-    : `<div class="empty-note">No connected providers yet — add one above.</div>`;
+    : `<div class="empty-note">No connected providers yet.</div>`;
   const editing = providerEditingProfile();
   const selectedPreset = providerSelectedPreset();
   const selectedKind = (editing && editing.kind) || selectedPreset.profile.kind || "openai";
@@ -1226,6 +1254,13 @@ function renderProvidersModal() {
       <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off">
     </div>
   `;
+  const noKeyHint = needsKey
+    ? ""
+    : selectedKind === "opencode"
+      ? "Legacy local CLI bridge; for OpenCode Go use the OpenCode Go API-key preset."
+      : selectedKind === "env"
+        ? "Uses environment variables."
+        : "Local endpoint; no key needed.";
   const keyFieldHtml = needsKey
     ? `
       <div class="field" data-provider-field="api_key">
@@ -1233,11 +1268,7 @@ function renderProvidersModal() {
         <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…">
       </div>
     `
-    : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
-      ? "Legacy local CLI bridge; for OpenCode Go use the OpenCode Go API-key preset."
-      : selectedKind === "env"
-        ? "Uses environment variables."
-        : "Local endpoint; no key needed."}</p>`;
+    : "";
   document.getElementById("modal-content").innerHTML = `
     <div class="providers-modal providers-simple">
       ${state.providersError ? `<div class="provider-notice">Provider API unavailable (${esc(state.providersError)}).</div>` : ""}
@@ -1249,7 +1280,7 @@ function renderProvidersModal() {
         <div class="provider-preset-pills" role="group" aria-label="Provider presets">
           ${presetsHtml}
         </div>
-        <div class="provider-form-card provider-connect-card">
+        <div class="provider-form-card provider-connect-card"${noKeyHint ? ` title="${esc(noKeyHint)}"` : ""}>
           <input type="hidden" id="provider-kind" value="${esc(selectedKind)}">
           <div class="provider-form-head provider-form-head-simple">
             <h3 id="provider-form-title">${editing ? `Edit ${esc(editing.label || editing.id)}` : `Connect ${esc(selectedPreset.name)}`}</h3>

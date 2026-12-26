@@ -6,7 +6,7 @@ import { hasActiveRun, refreshCaseData, schedulePoll } from "./shell.js";
 
 function runStatusMarkup(status) {
   const value = String(status || "");
-  const alert = ["failed", "cancelled", "awaiting_approval", "paused", "running"].includes(value);
+  const alert = ["failed", "awaiting_approval"].includes(value);
   return alert
     ? `<span class="pill status-${esc(value)}">${esc(value)}</span>`
     : `<span class="muted small status-${esc(value)}">${esc(value)}</span>`;
@@ -36,7 +36,7 @@ function renderRuns() {
       if (canResume) buttons.push(`<button class="btn btn-green btn-sm" data-resume="${esc(run.id)}">Resume</button>`);
       if (canPause) buttons.push(`<button class="btn btn-amber btn-sm" data-pause="${esc(run.id)}">Pause</button>`);
       if (canCancel) buttons.push(`<button class="btn btn-danger btn-sm" data-cancel="${esc(run.id)}">Cancel</button>`);
-      buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect / replay</button>`);
+      buttons.push(`<button class="btn btn-ghost btn-sm" data-replay="${esc(run.id)}">Inspect run</button>`);
       buttons.push(`<button class="btn btn-ghost btn-sm" data-fork="${esc(run.id)}">Fork branch</button>`);
       if (run.branch_id) buttons.push(`<button class="btn btn-ghost btn-sm" data-merge="${esc(run.id)}" title="Inspect branch diff and merge changes">Merge branch</button>`);
       return `
@@ -420,7 +420,7 @@ function branchMergeResultMarkup(bd) {
     parts.push(`
       <div class="branch-result is-error" role="alert">
         <div>${esc(bd.mergeError)}</div>
-        ${conflicts.length ? `<div>Conflicting items:</div><ul>${conflicts.map((conflict) => `<li>${esc(conflict.kind || "item")} ${esc(conflict.id || "")}${Array.isArray(conflict.changed_fields) && conflict.changed_fields.length ? ` — ${esc(conflict.changed_fields.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
+        ${conflicts.length ? `<div>Conflicting items:</div><ul>${conflicts.map((conflict) => `<li>${esc(conflict.kind || "item")} ${esc(conflict.id || "")}${Array.isArray(conflict.changed_fields) && conflict.changed_fields.length ? `, ${esc(conflict.changed_fields.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
       </div>
     `);
   }

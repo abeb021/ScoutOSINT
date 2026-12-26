@@ -1,5 +1,18 @@
 import { api, esc, fmtTime, isRenderUnchanged, prefersReducedMotion, state, syncRoute, toast } from "./core.js";
 
+function evidenceShortSha(value, length = 24) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  return `${text.slice(0, Math.max(0, length))}…`;
+}
+
+function evidenceSizeLabel(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const size = Number(value);
+  if (!Number.isFinite(size)) return "—";
+  return `${Math.max(0, Math.trunc(size))} bytes`;
+}
+
 function renderEvidenceList() {
   const container = document.getElementById("evidence-list");
   const knownIds = new Set(state.evidence.map((item) => item.id));
@@ -24,12 +37,17 @@ function renderEvidenceList() {
   }
   container.innerHTML = state.evidence.map((item) => {
     const selectedForCompare = state.evidenceCompareIds.includes(item.id);
+    const shaText = evidenceShortSha(item.sha256);
+    const sizeText = evidenceSizeLabel(item.size_bytes);
+    const metaBits = [];
+    if (shaText) metaBits.push(shaText);
+    if (sizeText !== "—") metaBits.push(sizeText);
     return `
       <div class="evidence-row">
         <button type="button" class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}" aria-pressed="${item.id === state.selectedEvidenceId ? "true" : "false"}">
           <div class="evidence-id">${esc(item.id)}</div>
           <div class="evidence-url">${esc(item.source_url)}</div>
-          <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}…, ${item.size_bytes} bytes</div>
+          <div class="evidence-sha">${esc(metaBits.join(", ") || "—")}</div>
         </button>
         <label class="evidence-compare-toggle ${selectedForCompare ? "is-selected" : ""}" title="Select for side-by-side comparison">
           <input type="checkbox" data-evidence-compare="${esc(item.id)}" ${selectedForCompare ? "checked" : ""} aria-label="Select evidence ${esc(item.id)} for comparison">
@@ -168,7 +186,7 @@ function evidenceCompareFieldValue(detail, key) {
   if (!detail) return "";
   const value = detail[key];
   if (key === "retrieved_at") return fmtTime(value);
-  if (key === "size_bytes") return `${value ?? 0} bytes`;
+  if (key === "size_bytes") return evidenceSizeLabel(value);
   if (key === "blob_exists") return value ? "yes" : "no";
   if (key === "redactions") return Array.isArray(value) ? (value.join(", ") || "—") : "—";
   if (value === null || value === undefined || value === "") return "—";
@@ -333,8 +351,8 @@ function renderEvidenceDetail() {
       <tr><td>Source URL</td><td class="mono">${esc(detail.source_url)}</td></tr>
       <tr><td>Retrieved</td><td>${esc(fmtTime(detail.retrieved_at))}</td></tr>
       <tr><td>Content type</td><td class="mono">${esc(detail.content_type)}</td></tr>
-      <tr><td>SHA-256</td><td class="mono">${esc(detail.sha256)}</td></tr>
-      <tr><td>Size</td><td>${detail.size_bytes} bytes</td></tr>
+      <tr><td>SHA-256</td><td class="mono">${esc(detail.sha256 || "—")}</td></tr>
+      <tr><td>Size</td><td>${esc(evidenceSizeLabel(detail.size_bytes))}</td></tr>
       <tr><td>Blob ref</td><td class="mono">${esc(detail.blob_ref)}</td></tr>
       <tr><td>Blob present</td><td>${detail.blob_exists ? "yes" : "no"}</td></tr>
       <tr><td>Tool call</td><td class="mono">${esc(detail.tool_call_id)}</td></tr>
@@ -342,7 +360,7 @@ function renderEvidenceDetail() {
       <tr><td>Parser</td><td class="mono">${esc(detail.parser_version)}</td></tr>
       <tr><td>Run and branch</td><td class="mono">${esc(detail.run_id || "—")}, ${esc(detail.branch_id || "—")}</td></tr>
       <tr><td>Retention</td><td>${esc(detail.retention_policy || "—")}</td></tr>
-      <tr><td>Redactions</td><td>${(detail.redactions || []).map(esc).join(", ") || "—"}</td></tr>
+      <tr><td>Redactions</td><td>${(Array.isArray(detail.redactions) ? detail.redactions : []).map(esc).join(", ") || "—"}</td></tr>
     </table>
     <h3>Raw snapshot ${detail.truncated ? "(truncated for display)" : ""}</h3>
     <pre class="raw">${esc(detail.raw_text)}</pre>

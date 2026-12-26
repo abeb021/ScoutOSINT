@@ -33,7 +33,7 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
       `).join("")
     : `<div class="empty-note">No local diagnostics entries yet.</div>`;
   const caseBlock = caseDiagnostics
-    ? `<h3 class="mt">Case diagnostics — ${esc(caseDiagnostics.case_id)}</h3>
+    ? `<h3 class="mt">Case diagnostics: ${esc(caseDiagnostics.case_id)}</h3>
       <div class="diag-grid">
         <div class="stat"><div class="stat-value">${esc(caseDiagnostics.event_count)}</div><div class="stat-label">events</div></div>
         <div class="stat"><div class="stat-value">${caseDiagnostics.event_chain_valid ? "valid" : "bad"}</div><div class="stat-label">event chain</div></div>
@@ -51,7 +51,8 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
           <tr><td>Log lines</td><td>${esc(diagnostics.log_lines)}</td></tr>
           <tr><td>Retention policy</td><td class="mono">${esc(diagnostics.settings.retention_policy)}</td></tr>
           <tr><td>Redaction rules</td><td class="mono">${esc((diagnostics.settings.redaction_rules || []).join(", "))}</td></tr>
-          <tr><td>Local-first / telemetry</td><td>${diagnostics.settings.local_first ? "yes" : "no"} / ${diagnostics.settings.telemetry ? "yes" : "no"}</td></tr>
+          <tr><td>Local-first</td><td>${diagnostics.settings.local_first ? "yes" : "no"}</td></tr>
+          <tr><td>Telemetry</td><td>${diagnostics.settings.telemetry ? "yes" : "no"}</td></tr>
           <tr><td>Cases on disk</td><td>${esc(diagnostics.cases)}</td></tr>
         </table>
       </div>
@@ -60,14 +61,19 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
   const providerRow = isFallbackProvider(config.provider)
     ? "local fallback"
     : `${esc(config.provider.name)} (${esc(config.provider.model)}, ${esc(config.provider.mode)})`;
+  const redactionPresets = Array.isArray(config.redaction_presets) ? config.redaction_presets : [];
+  const redactionRules = Array.isArray(config.redaction_rules) ? config.redaction_rules : [];
   document.getElementById("modal-content").innerHTML = `
     <div class="kv-table-wrapper">
       <table class="kv-table">
         <tr><td>Provider</td><td class="mono">${providerRow}</td></tr>
         <tr><td>Capabilities</td><td class="mono">${esc(JSON.stringify(config.provider.capabilities))}</td></tr>
         <tr><td>Data dir</td><td class="mono">${esc(config.data_dir)}</td></tr>
-        <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"}, telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>
-        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")}, presets ${esc((config.redaction_presets || []).join(", ") || "—")}, rules ${esc((config.redaction_rules || []).join(", "))}</td></tr>
+        <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"}</td></tr>
+        <tr><td>Telemetry</td><td>${config.telemetry ? "yes" : "no"}</td></tr>
+        <tr><td>Retention policy</td><td class="mono">${esc(config.retention_policy || "—")}</td></tr>
+        <tr><td>Redaction presets</td><td class="mono">${esc(redactionPresets.join(", ") || "—")}</td></tr>
+        <tr><td>Redaction rules</td><td class="mono">${esc(redactionRules.join(", ") || "—")}</td></tr>
         <tr><td>Playbooks</td><td class="mono">${esc((config.playbooks || []).map((p) => `${p.name}@${p.version}`).join(", "))}</td></tr>
       </table>
     </div>
@@ -310,8 +316,16 @@ function renderMCPModal() {
   const selectedServer = editing ? servers.find((item) => item.id === editing) : null;
   const templates = config.templates || [];
   const serversHtml = servers.map((server) => {
-    const serverHealth = health.filter((item) => item.server_id === server.id);
+    const serverHealth = health.filter((item) => item && item.server_id === server.id);
     const overrides = Object.keys(server.tool_overrides || {});
+    const healthHtml = serverHealth.map((h) => {
+      const toolId = String(h.tool_id || "");
+      const toolName = toolId.split(".").pop() || "tool";
+      const failureCount = Number(h.failures || 0);
+      const successCount = Number(h.successes || 0);
+      const warning = h.circuit_open ? ` <span class="pill fail">circuit open</span>` : "";
+      return `${esc(toolName)} fail=${esc(failureCount)} ok=${esc(successCount)}${warning}`;
+    }).join(", ");
     return `
       <div class="mcp-card">
         <div class="row wrap gap-sm">
@@ -322,7 +336,7 @@ function renderMCPModal() {
         <div class="mcp-meta">
           ${esc(server.command)} ${esc((server.args || []).join(" "))}<br>
           env: ${esc(Object.keys(server.env || {}).join(", ") || "—")}, timeout ${esc(server.timeout_seconds || 20)}s, overrides: ${esc(overrides.length ? overrides.join(", ") : "—")}
-          ${serverHealth.length ? `<br>health: ${esc(serverHealth.map((h) => `${h.tool_id.split(".").pop()} fail=${h.failures} ok=${h.successes}${h.circuit_open ? " circuit open" : ""}`).join(", "))}` : ""}
+          ${serverHealth.length ? `<br>health: ${healthHtml}` : ""}
         </div>
         <div class="item-card-actions">
           <button class="btn btn-ghost btn-sm" data-mcp-test-server="${esc(server.id)}">Test server</button>
@@ -359,7 +373,7 @@ function renderMCPModal() {
         <pre id="mcp-test-result" class="raw mcp-result hidden" role="status" aria-live="polite"></pre>
       </div>
       <div>
-        <h3>${editing ? `Edit server: ${esc(editing)}` : "Add / edit MCP server"}</h3>
+        <h3>${editing ? `Edit server ${esc(editing)}` : "Server details"}</h3>
         <div class="form-grid">
           <div class="field-row">
             <div class="field"><label for="mcp-id">Server ID</label><input id="mcp-id" value="${esc(initial.id)}"></div>
@@ -372,7 +386,7 @@ function renderMCPModal() {
           <div class="field"><label for="mcp-command">Command</label><input id="mcp-command" value="${esc(initial.command)}"></div>
           <div class="field"><label for="mcp-args">Arguments (one per line)</label><textarea id="mcp-args">${esc((initial.args || []).join("\n"))}</textarea></div>
           <div class="field"><label for="mcp-env">Environment references (KEY=${"${ENV_VAR}"}, one per line)</label><textarea id="mcp-env">${esc(Object.entries(initial.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"))}</textarea></div>
-          <div class="field"><label for="mcp-overrides">Tool overrides JSON (class/noise/rate_limit)</label><textarea id="mcp-overrides">${esc(JSON.stringify(initial.tool_overrides || {}, null, 2))}</textarea></div>
+          <div class="field"><label for="mcp-overrides">Tool overrides JSON</label><textarea id="mcp-overrides" title="Keys: class, noise, rate_limit" placeholder='{"tool_name": {"class": "...", "noise": 0, "rate_limit": 1}}'>${esc(JSON.stringify(initial.tool_overrides || {}, null, 2))}</textarea></div>
           <div class="field-row">
             <div class="field"><label for="mcp-timeout">Timeout (s)</label><input id="mcp-timeout" type="number" min="1" value="${esc(initial.timeout_seconds ?? 20)}"></div>
             <div class="field"><label for="mcp-image">Docker image</label><input id="mcp-image" value="${esc(initial.sandbox_image || "python:3.12-slim")}"></div>
@@ -383,12 +397,8 @@ function renderMCPModal() {
           </div>
           <div class="field-row">
             <div class="field"><label for="mcp-pids">PIDs limit</label><input id="mcp-pids" type="number" min="1" value="${esc(initial.pids_limit ?? "")}" placeholder="none"></div>
-            <div class="field"><label for="mcp-max-failures">Circuit max failures / cooldown s</label>
-              <div class="row gap-sm">
-                <input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}" aria-label="Circuit max failures">
-                <input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}" aria-label="Cooldown seconds">
-              </div>
-            </div>
+            <div class="field"><label for="mcp-max-failures">Circuit max failures</label><input id="mcp-max-failures" type="number" min="1" value="${esc(initial.max_failures ?? 3)}"></div>
+            <div class="field"><label for="mcp-cooldown">Cooldown (s)</label><input id="mcp-cooldown" type="number" min="0" value="${esc(initial.cooldown_seconds ?? 30)}"></div>
           </div>
           <label class="checkbox-line"><input type="checkbox" id="mcp-allow-network" ${initial.allow_network === false ? "" : "checked"}> Allow network from sandbox</label>
           <div id="mcp-form-error" class="form-error hidden" role="alert"></div>

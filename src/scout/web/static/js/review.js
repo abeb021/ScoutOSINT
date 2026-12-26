@@ -25,7 +25,7 @@ function renderReview(options = {}) {
   const resolved = state.approvals.filter((item) => item.status !== "pending");
   const approvalsBox = document.getElementById("approval-list");
   if (!pending.length) {
-    approvalsBox.innerHTML = `<div class="empty-note">No pending approvals. Restricted runs pause here for active/noisy tools.</div>`;
+    approvalsBox.innerHTML = `<div class="empty-note">No pending approvals.</div>`;
   } else {
     approvalsBox.innerHTML = pending.map((item) => {
       const checked = state.reviewSelectedApprovals.includes(item.id);
@@ -79,7 +79,7 @@ function renderReview(options = {}) {
   state.reviewSelectedApprovals = state.reviewSelectedApprovals.filter((id) => pendingApprovalIds.has(id));
   const reviewBox = document.getElementById("review-findings");
   if (!reviewFindings.length) {
-    reviewBox.innerHTML = `<div class="empty-note">No findings waiting for analyst review.</div>`;
+    reviewBox.innerHTML = `<div class="empty-note">No findings awaiting review.</div>`;
   } else {
     reviewBox.innerHTML = reviewFindings.map((node) => findingCard(node, true)).join("");
     bindFindingButtons(reviewBox);
@@ -98,22 +98,38 @@ function renderReview(options = {}) {
   const suggestionsBox = document.getElementById("identity-suggestions");
   const suggestions = state.identityCandidates || [];
   if (!suggestions.length) {
-    suggestionsBox.innerHTML = `<div class="empty-note">No new identity suggestions. Add entity nodes with names/identifiers to generate candidates.</div>`;
+    suggestionsBox.innerHTML = `<div class="empty-note">No identity suggestions.</div>`;
   } else {
     suggestionsBox.innerHTML = suggestions.map((candidate) => {
       const left = entityInfo(candidate.source_id);
       const right = entityInfo(candidate.target_id);
       const scorePct = Math.round(Number(candidate.score || 0) * 100);
-      const signals = Array.isArray(candidate.signals) ? candidate.signals : [];
+      const reasons = Array.isArray(candidate.reasons) ? candidate.reasons : [];
+      const signals = (Array.isArray(candidate.signals) ? candidate.signals : [])
+        .filter((signal) => signal && typeof signal === "object");
       const signalsHtml = signals.length
         ? `<div class="row wrap gap-sm suggestion-signals">${signals.map((signal) => {
-            const effectivePct = Math.round(Number(signal.effective || 0) * 100);
-            const sign = signal.negative ? "-" : "+";
-            const title = `${signal.category || ""}${signal.explanation ? `: ${signal.explanation}` : ""}`;
-            const signalText = `${sign}${signal.id}, ${signal.category || ""}, ${effectivePct}%`;
+            const signalParts = [];
+            const idText = signal.id !== undefined && signal.id !== null ? String(signal.id).trim() : "";
+            if (idText) signalParts.push(`${signal.negative ? "-" : "+"}${idText}`);
+            const category = signal.category !== undefined && signal.category !== null ? String(signal.category).trim() : "";
+            if (category) signalParts.push(category);
+            const effective = Number(signal.effective);
+            if (
+              signal.effective !== undefined
+              && signal.effective !== null
+              && signal.effective !== ""
+              && Number.isFinite(effective)
+            ) {
+              signalParts.push(`${Math.round(effective * 100)}%`);
+            }
+            if (!signalParts.length) return "";
+            const title = [signal.category, signal.explanation].filter(Boolean).join(": ");
+            const titleAttr = title ? ` title="${esc(title)}"` : "";
+            const signalText = signalParts.join(", ");
             return signal.negative
-              ? `<span class="pill fail" title="${esc(title)}">${esc(signalText)}</span>`
-              : `<span class="muted small" title="${esc(title)}">${esc(signalText)}</span>`;
+              ? `<span class="pill fail"${titleAttr}>${esc(signalText)}</span>`
+              : `<span class="muted small"${titleAttr}>${esc(signalText)}</span>`;
           }).join("")}</div>`
         : "";
       return `
@@ -132,9 +148,9 @@ function renderReview(options = {}) {
             </div>
           </div>
           ${signalsHtml}
-          <div class="suggestion-reasons">${(candidate.reasons || []).map(esc).join(", ")}</div>
+          <div class="suggestion-reasons">${reasons.map(esc).join(", ")}</div>
           <div class="item-card-actions">
-            <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc((candidate.reasons || []).join("; "))}">Create candidate link</button>
+            <button class="btn btn-ghost btn-sm" data-propose-identity="${esc(candidate.source_id)}|${esc(candidate.target_id)}|${esc(candidate.score)}|${esc(reasons.join("; "))}">Create candidate link</button>
           </div>
         </div>
       `;
@@ -150,7 +166,7 @@ function renderReview(options = {}) {
   const edges = (state.map?.edges || []).filter((edge) => edge.kind === "same_as");
   const edgesBox = document.getElementById("identity-edges");
   if (!edges.length) {
-    edgesBox.innerHTML = `<div class="empty-note">No same_as identity candidate edges yet.</div>`;
+    edgesBox.innerHTML = `<div class="empty-note">No identity candidate edges yet.</div>`;
   } else {
     edgesBox.innerHTML = edges.map((edge) => {
       const edgeStatus = String(edge.same_as_status || "candidate");
@@ -376,7 +392,7 @@ async function proposeIdentityCandidate(sourceId, targetId, score, reasons) {
         score: Number.isFinite(score) ? score : null,
       },
     });
-    toast("Candidate identity edge created — review and decide");
+    toast("Candidate identity edge created. Review and decide.");
     await refreshCaseData(false);
   } catch (error) {
     toast(error.message, true);

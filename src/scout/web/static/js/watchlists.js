@@ -68,10 +68,14 @@ const WATCHLIST_CHANGE_GROUPS = [
 
 function watchlistStatusLabel(status) {
   if (!status) return "Not checked";
-  return WATCHLIST_STATUS_LABELS[status] || String(status).replace(/_/g, " ");
+  const key = String(status);
+  if (WATCHLIST_STATUS_LABELS[key]) return WATCHLIST_STATUS_LABELS[key];
+  const humanized = key.replace(/[_-]+/g, " ").trim();
+  if (!humanized) return "Not checked";
+  return humanized.replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-const WATCHLIST_ALERT_STATUSES = new Set(["failed", "awaiting_approval", "running", "paused", "cancelled"]);
+const WATCHLIST_ALERT_STATUSES = new Set(["failed", "awaiting_approval"]);
 
 function watchlistStatusTag(status, label) {
   const statusText = status ? String(status) : "";
@@ -84,8 +88,7 @@ function watchlistStatusTag(status, label) {
 
 function watchlistStatusPill(watchlist) {
   const status = watchlist && watchlist.last_run_status ? String(watchlist.last_run_status) : "";
-  const label = status ? watchlistStatusLabel(status) : (watchlist && watchlist.enabled ? "Ready" : "Disabled");
-  return watchlistStatusTag(status, label);
+  return watchlistStatusTag(status, watchlistStatusLabel(status));
 }
 
 function watchlistModeLabel(mode) {
@@ -232,8 +235,8 @@ function renderWatchlistList() {
   if (!state.watchlists.length) {
     container.innerHTML = `
       <div class="empty-note">
-        No watchlists yet. Create a local watchlist to track a selector and review changes between checks.
-        <br><button type="button" class="btn btn-primary btn-sm" id="empty-new-watchlist-btn">New watchlist</button>
+        No watchlists yet.
+        <br><button type="button" class="btn btn-ghost btn-sm" id="empty-new-watchlist-btn">New watchlist</button>
       </div>
     `;
     const createBtn = document.getElementById("empty-new-watchlist-btn");
@@ -266,7 +269,7 @@ function renderWatchlistList() {
           </span>
           <span class="watchlist-card-selector mono">${esc(watchlist.selector || "—")}</span>
           <span class="watchlist-card-question">${esc(watchlist.question || "")}</span>
-          <span class="watchlist-card-meta">${esc(lastChecked)}, ${esc(String(changes))} change${changes === 1 ? "" : "s"}, ${esc(watchlist.mode || "restricted")}${esc(summary)}</span>
+          <span class="watchlist-card-meta">${esc(lastChecked)}, ${esc(String(changes))} change${changes === 1 ? "" : "s"}, ${esc(watchlistModeLabel(watchlist.mode || "restricted"))}${esc(summary)}</span>
           ${error}
         </button>
         <div class="watchlist-card-foot">
@@ -454,7 +457,7 @@ function renderWatchlistDetail() {
     }
     const empty = state.watchlistsLoading
       ? "Loading watchlists…"
-      : "Choose a watchlist from the list or create a new one to monitor a selector locally.";
+      : "Select a watchlist.";
     container.innerHTML = `<div class="empty-note" role="status">${esc(empty)}</div>`;
     return;
   }
@@ -467,7 +470,6 @@ function renderWatchlistDetail() {
   }
   const lastStatus = String(watchlist.last_run_status || "");
   const activeStatus = ["running", "awaiting_approval", "paused"].includes(lastStatus);
-  const running = lastStatus === "running";
   const runBusy = isWatchlistBusy(id, "run");
   const toggleBusy = isWatchlistBusy(id, "toggle");
   const deleteBusy = isWatchlistBusy(id, "delete");
@@ -491,12 +493,12 @@ function renderWatchlistDetail() {
     ? `<div class="empty-note" role="status">Loading change history…</div>`
     : changes.length
       ? changes.map((change, index) => watchlistChangeMarkup(change, index, watchlist)).join("")
-      : `<div class="empty-note">No change snapshots yet. Run a check to establish a baseline.</div>`;
+      : `<div class="empty-note">No change history yet.</div>`;
   const runsBody = historyLoading && !runs.length
     ? `<div class="empty-note" role="status">Loading check runs…</div>`
     : runs.length
       ? runs.map((run) => watchlistRunMarkup(run, watchlist)).join("")
-      : `<div class="empty-note">No checks yet. Use Run now to start the first local check.</div>`;
+      : `<div class="empty-note">No checks yet.</div>`;
   container.innerHTML = `
     <div class="watchlist-detail-head">
       <div>
@@ -509,7 +511,7 @@ function renderWatchlistDetail() {
         </div>
       </div>
       <div class="watchlist-detail-actions row wrap gap-sm">
-        <button type="button" class="btn btn-primary btn-sm" data-watchlist-run="${esc(id)}" ${activeStatus || runBusy ? "disabled" : ""}>${runBusy ? "Starting…" : lastStatus === "running" ? "Running…" : lastStatus === "awaiting_approval" ? "Awaiting approval" : lastStatus === "paused" ? "Paused" : "Run now"}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-watchlist-run="${esc(id)}" ${activeStatus || runBusy ? "disabled" : ""}>${runBusy ? "Starting…" : "Run now"}</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-edit="${esc(id)}" ${editDisabled ? "disabled" : ""}>Edit</button>
         <button type="button" class="btn btn-ghost btn-sm" data-watchlist-toggle-btn="${esc(id)}" ${editDisabled ? "disabled" : ""}>${toggleBusy ? "Saving…" : (watchlist.enabled ? "Disable" : "Enable")}</button>
         <button type="button" class="btn btn-danger btn-sm" data-watchlist-delete="${esc(id)}" ${editDisabled ? "disabled" : ""}>${deleteBusy ? "Deleting…" : "Delete"}</button>

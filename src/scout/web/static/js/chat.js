@@ -745,7 +745,7 @@ function renderRunActivity(run, runEvents, status) {
         <summary>
           ${spinner}
           <span class="activity-summary-label">${esc(label)}</span>
-          <span class="activity-chevron" aria-hidden="true">›</span>
+          <svg class="icon activity-chevron" aria-hidden="true" focusable="false"><use href="#i-arrow-right"></use></svg>
         </summary>
         <div class="chat-activity-body">${body}</div>
       </details>
