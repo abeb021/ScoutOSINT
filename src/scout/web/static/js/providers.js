@@ -137,7 +137,7 @@ const PROVIDER_PRESETS = [
     key: "opencode",
     name: "OpenCode CLI (legacy)",
     tag: "cli",
-    description: "Deprecated local CLI bridge — creates an OpenCode session per call",
+    description: "Deprecated local CLI bridge; creates an OpenCode session per call",
     needsKey: false,
     menuHidden: true,
     showBaseUrlMain: false,
@@ -391,6 +391,33 @@ function humanizeProviderName(name) {
   return raw.replace(/[-_]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+function providerCompositeLabel(providerLabel, modelName, modelId = "") {
+  const provider = String(providerLabel || "").trim();
+  const name = String(modelName || "").trim();
+  const id = String(modelId || "").trim();
+  const baseName = name || id;
+  if (!provider) {
+    if (name && id && name.toLowerCase() !== id.toLowerCase()) return `${name} (${id})`;
+    return baseName;
+  }
+  if (!baseName) return provider;
+  const providerHasParens = /[()]/.test(provider);
+  if (provider.toLowerCase() === baseName.toLowerCase()) {
+    if (name && id && name.toLowerCase() !== id.toLowerCase()) {
+      return providerHasParens ? `${provider}, ${id}` : `${provider} (${id})`;
+    }
+    return provider;
+  }
+  if (provider.toLowerCase() === id.toLowerCase()) return provider;
+  const modelHasParens = /[()]/.test(baseName);
+  if (name && id && name.toLowerCase() !== id.toLowerCase()) {
+    if (providerHasParens || modelHasParens) return `${provider}, ${name}, ${id}`;
+    return `${provider}, ${name} (${id})`;
+  }
+  if (providerHasParens || modelHasParens) return `${provider}, ${baseName}`;
+  return `${provider} (${baseName})`;
+}
+
 function providerLabelFromBaseUrl(baseUrl) {
   const raw = String(baseUrl || "").trim().toLowerCase();
   if (!raw) return "";
@@ -438,6 +465,14 @@ function providerDisplayName(profile) {
     const prefix = label.split(" · ")[0].trim();
     if (prefix) return prefix;
   }
+  const model = String(profile.model || "").trim();
+  if (model) {
+    const suffix = ` (${model})`;
+    if (label.endsWith(suffix)) {
+      const prefix = label.slice(0, -suffix.length).trim();
+      if (prefix) return prefix;
+    }
+  }
   if (label) return label;
   return humanizeProviderName(kind) || "OpenAI-compatible";
 }
@@ -482,7 +517,8 @@ function providerLabelForRun(run) {
           return id === model;
         });
         if (match && match.name && String(match.name).trim() !== model) {
-          model = `${String(match.name).trim()} (${model})`;
+          const matchName = String(match.name).trim();
+          model = /[()]/.test(matchName) ? `${matchName}, ${model}` : `${matchName} (${model})`;
         }
       }
     }
@@ -490,7 +526,7 @@ function providerLabelForRun(run) {
   if (!label && !model) return "";
   if (!label) return model;
   if (!model) return label;
-  return label.toLowerCase() === model.toLowerCase() ? label : `${label} · ${model}`;
+  return providerCompositeLabel(label, model);
 }
 
 function composerVisibleProfiles() {
@@ -591,7 +627,7 @@ function composerModelOptions() {
           providerLabel,
           modelName: model,
           modelId: "",
-          label: `${providerLabel} · ${model}`,
+          label: providerCompositeLabel(providerLabel, model),
           disabled,
         });
       }
@@ -601,13 +637,7 @@ function composerModelOptions() {
       const modelId = entry.id;
       const modelName = entry.name || modelId;
       const isEnv = kind === "env";
-      let label = modelName;
-      if (providerLabel && providerLabel.toLowerCase() !== modelName.toLowerCase()) {
-        label = `${providerLabel} · ${modelName}`;
-      }
-      if (modelName && modelId && modelName.toLowerCase() !== modelId.toLowerCase()) {
-        label = `${label} (${modelId})`;
-      }
+      const label = providerCompositeLabel(providerLabel, modelName, modelId);
       options.push({
         value: `${profile.id}::${isEnv ? "" : modelId}`,
         profileId: profile.id,
@@ -850,16 +880,13 @@ function syncProviderFormState() {
   }
 
   const baseUrl = document.getElementById("provider-base-url");
-  const baseHint = document.getElementById("provider-base-url-hint");
   if (baseUrl) {
     baseUrl.placeholder = kind === "anthropic"
       ? "https://api.anthropic.com (optional)"
       : "https://.../v1";
-  }
-  if (baseHint) {
-    baseHint.textContent = kind === "anthropic"
-      ? "Optional — defaults to https://api.anthropic.com."
-      : "OpenAI-compatible endpoint, e.g. https://api.openai.com/v1 or a local server.";
+    baseUrl.title = kind === "anthropic"
+      ? "Defaults to https://api.anthropic.com"
+      : "OpenAI-compatible endpoint, for example https://api.openai.com/v1";
   }
 
   const command = document.getElementById("provider-command");
@@ -884,18 +911,15 @@ function syncProviderFormState() {
   const labelInput = document.getElementById("provider-label");
   if (labelInput) {
     const model = providerModelValue();
-    labelInput.placeholder = `Auto: ${preset.name}${model ? ` · ${model}` : ""}`;
+    labelInput.placeholder = `Auto: ${providerCompositeLabel(preset.name, model)}`;
   }
   const apiKeyInput = document.getElementById("provider-api-key");
-  const apiKeyHint = document.getElementById("provider-api-key-hint");
   if (apiKeyInput) {
     const keyPlaceholder = preset.key === "opencode-go" ? "oc_sk_…" : "sk-…";
     apiKeyInput.placeholder = editing && editing.api_key_set
-      ? "Stored locally — leave blank to keep"
+      ? "Stored locally, leave blank to keep"
       : keyPlaceholder;
-  }
-  if (apiKeyHint) {
-    apiKeyHint.textContent = editing && editing.api_key_set
+    apiKeyInput.title = editing && editing.api_key_set
       ? "Stored locally, never returned. Leave blank to keep the saved key; type a new key to replace it."
       : "Stored locally, never returned.";
   }
@@ -962,7 +986,7 @@ function providerFormConfig() {
   let id = value("provider-id");
   if (!id) id = state.providersEditingId || generateProviderProfileId();
   const labelInput = value("provider-label");
-  const label = labelInput || `${preset.name}${model ? ` · ${model}` : ""}`;
+  const label = labelInput || providerCompositeLabel(preset.name, model);
   const baseUrl = value("provider-base-url");
   const envName = value("provider-api-key-env");
   const command = value("provider-command");
@@ -1031,7 +1055,7 @@ function renderProviderTestResult() {
     box.className = "provider-test-result pending";
     box.innerHTML = `
       <div class="provider-test-line">
-        <span class="pill status-awaiting_approval">testing…</span>
+        <span class="muted small">testing…</span>
         <span class="muted small">${esc(entry.label || "Provider test")}</span>
       </div>
     `;
@@ -1053,11 +1077,13 @@ function renderProviderTestResult() {
   const latency = result.latency_ms !== null && result.latency_ms !== undefined
     ? `${Number(result.latency_ms).toFixed(1)} ms`
     : "";
-  const modelLine = [result.provider || "provider", result.model || "model"].join(" · ");
+  const modelLine = `${result.provider || "provider"} (${result.model || "model"})`;
   box.className = `provider-test-result ${ok ? "ok" : "fail"}`;
   box.innerHTML = `
     <div class="provider-test-line">
-      <span class="pill ${ok ? "pass" : "fail"}">${ok ? "connected" : "failed"}</span>
+      ${ok
+        ? `<span class="muted small">connected</span>`
+        : `<span class="pill fail">failed</span>`}
       <span class="provider-test-name">${esc(modelLine)}</span>
       ${latency ? `<span class="muted small">${esc(latency)}</span>` : ""}
     </div>
@@ -1076,7 +1102,7 @@ async function testProviderRequest(body, label, button) {
     state.providersTestResult = { testing: false, label, result };
     toast(
       result.ok
-        ? `Connection ok: ${result.provider || "provider"} · ${result.model || "model"}`
+        ? `Connection ok: ${result.provider || "provider"} (${result.model || "model"})`
         : `Provider test failed: ${result.error || "unknown error"}`,
       !result.ok
     );
@@ -1090,26 +1116,26 @@ async function testProviderRequest(body, label, button) {
 }
 
 function renderProviderStatusPills(profile) {
-  const pills = [];
+  const parts = [];
   if (profile.id === "default") {
-    if (profile.api_key_set) pills.push(`<span class="pill pass">API key set</span>`);
-    if (profile.available) pills.push(`<span class="pill pass">ready</span>`);
-    else pills.push(`<span class="pill fail">not configured</span>`);
-    return pills.join("");
+    if (profile.api_key_set) parts.push(`<span class="muted small">API key set</span>`);
+    if (profile.available) parts.push(`<span class="muted small">ready</span>`);
+    else parts.push(`<span class="pill fail">not configured</span>`);
+    return parts.join(" ");
   }
-  if (profile.api_key_set) pills.push(`<span class="pill pass">API key set</span>`);
+  if (profile.api_key_set) parts.push(`<span class="muted small">API key set</span>`);
   if (profile.api_key_env && !profile.api_key_set) {
-    pills.push(
+    parts.push(
       profile.available
-        ? `<span class="pill pass">env: ${esc(profile.api_key_env)} set</span>`
+        ? `<span class="muted small">env: ${esc(profile.api_key_env)} set</span>`
         : `<span class="pill fail">env: ${esc(profile.api_key_env)} missing</span>`
     );
   }
-  if (profile.available) pills.push(`<span class="pill pass">ready</span>`);
+  if (profile.available) parts.push(`<span class="muted small">ready</span>`);
   else if (!(profile.api_key_env && !profile.api_key_set)) {
-    pills.push(`<span class="pill fail">not ready</span>`);
+    parts.push(`<span class="pill fail">not ready</span>`);
   }
-  return pills.join("");
+  return parts.join(" ");
 }
 
 function renderProviderCard(profile, { builtin = false } = {}) {
@@ -1122,7 +1148,7 @@ function renderProviderCard(profile, { builtin = false } = {}) {
   else subBits.push(profile.available ? "ready" : "needs setup");
   const actions = [];
   if (!isDefault) {
-    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider">Use</button>`);
+    actions.push(`<button class="btn btn-ghost btn-sm" data-provider-default="${esc(profile.id)}" title="Use as default provider" aria-label="Use ${esc(title)} as default provider">Use</button>`);
   }
   if (!builtin) {
     actions.push(`<button class="btn btn-ghost btn-sm" data-provider-edit="${esc(profile.id)}">Edit</button>`);
@@ -1131,8 +1157,8 @@ function renderProviderCard(profile, { builtin = false } = {}) {
   return `
     <div class="provider-row ${isDefault ? "is-default" : ""}" title="${esc(profile.id)}">
       <div class="provider-row-main">
-        <div class="provider-row-title">${esc(title)}${isDefault ? ` <span class="pill pill-default">default</span>` : ""}</div>
-        <div class="provider-row-sub">${esc(subBits.join(" · "))}</div>
+        <div class="provider-row-title">${esc(title)}${isDefault ? ` <span class="muted small">default</span>` : ""}</div>
+        <div class="provider-row-sub">${esc(subBits.join(", "))}</div>
       </div>
       ${actions.length ? `<div class="provider-row-actions">${actions.join("")}</div>` : ""}
     </div>
@@ -1157,12 +1183,11 @@ function renderProviderActiveSummary(profiles, defaultId) {
   const model = fallback ? "deterministic" : (defaultProfile.model || active.model || "—");
   const statusPill = fallback
     ? `<span class="pill status-awaiting_approval">local fallback</span>`
-    : `<span class="pill pass">connected</span>`;
+    : `<span class="muted small">connected</span>`;
   return `
     <div class="provider-current-strip">
       <div class="provider-current-main">
-        <span class="eyebrow">CURRENT AI</span>
-        <div class="provider-current-value">${esc(providerName)} · ${esc(model)}</div>
+        <div class="provider-current-value">${esc(providerName)} (${esc(model)})</div>
       </div>
       <div class="provider-current-status">${statusPill}</div>
     </div>
@@ -1200,7 +1225,6 @@ function renderProvidersModal() {
   const focusToken = typeof captureModalFocusToken === "function" ? captureModalFocusToken() : null;
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
-  document.getElementById("modal-eyebrow").textContent = "AI PROVIDERS";
   document.getElementById("modal-title").textContent = "Connect AI";
   const { defaultProfile, custom } = providerBuiltins();
   const profiles = [defaultProfile, ...custom];
@@ -1209,7 +1233,7 @@ function renderProvidersModal() {
   const customCards = custom.map((profile) => renderProviderCard(profile)).join("");
   const customEmpty = custom.length
     ? ""
-    : `<div class="empty-note">No connected providers yet — add one above.</div>`;
+    : `<div class="empty-note">No connected providers yet.</div>`;
   const editing = providerEditingProfile();
   const selectedPreset = providerSelectedPreset();
   const selectedKind = (editing && editing.kind) || selectedPreset.profile.kind || "openai";
@@ -1227,23 +1251,24 @@ function renderProvidersModal() {
   const baseFieldHtml = `
     <div class="field ${selectedKind === "opencode" || selectedKind === "env" ? "hidden" : ""}" data-provider-field="base_url">
       <label for="provider-base-url">Base URL</label>
-      <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off" aria-describedby="provider-base-url-hint">
-      <span class="hint" id="provider-base-url-hint">OpenAI-compatible endpoint URL.</span>
+      <input id="provider-base-url" placeholder="https://.../v1" spellcheck="false" autocomplete="off">
     </div>
   `;
+  const noKeyHint = needsKey
+    ? ""
+    : selectedKind === "opencode"
+      ? "Legacy local CLI bridge; for OpenCode Go use the OpenCode Go API-key preset."
+      : selectedKind === "env"
+        ? "Uses environment variables."
+        : "Local endpoint; no key needed.";
   const keyFieldHtml = needsKey
     ? `
       <div class="field" data-provider-field="api_key">
         <label for="provider-api-key">API key</label>
-        <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…" aria-describedby="provider-api-key-hint">
-        <span class="hint" id="provider-api-key-hint">Stored locally, never returned.</span>
+        <input id="provider-api-key" type="password" autocomplete="new-password" placeholder="sk-…">
       </div>
     `
-    : `<p class="hint provider-no-key-hint">${selectedKind === "opencode"
-      ? "Legacy local CLI bridge — for OpenCode Go, use the OpenCode Go API-key preset instead."
-      : selectedKind === "env"
-        ? "Uses environment variables."
-        : "Local endpoint — no key needed."}</p>`;
+    : "";
   document.getElementById("modal-content").innerHTML = `
     <div class="providers-modal providers-simple">
       ${state.providersError ? `<div class="provider-notice">Provider API unavailable (${esc(state.providersError)}).</div>` : ""}
@@ -1251,12 +1276,11 @@ function renderProvidersModal() {
       <section class="provider-block">
         <div class="provider-simple-head">
           <h3>${editing ? "Edit provider" : "Add provider"}</h3>
-          <span class="muted small">${editing ? "Leave key blank to keep it" : "Keys stay local"}</span>
         </div>
         <div class="provider-preset-pills" role="group" aria-label="Provider presets">
           ${presetsHtml}
         </div>
-        <div class="provider-form-card provider-connect-card">
+        <div class="provider-form-card provider-connect-card"${noKeyHint ? ` title="${esc(noKeyHint)}"` : ""}>
           <input type="hidden" id="provider-kind" value="${esc(selectedKind)}">
           <div class="provider-form-head provider-form-head-simple">
             <h3 id="provider-form-title">${editing ? `Edit ${esc(editing.label || editing.id)}` : `Connect ${esc(selectedPreset.name)}`}</h3>
@@ -1287,13 +1311,11 @@ function renderProvidersModal() {
               ${showBaseMain ? "" : baseFieldHtml}
               <div class="field" data-provider-field="env">
                 <label for="provider-api-key-env">Environment variable for key</label>
-                <input id="provider-api-key-env" placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off">
-                <span class="hint">Optional fallback when no stored key is set.</span>
+                <input id="provider-api-key-env" placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off" title="Optional fallback when no stored key is set">
               </div>
               <div class="field ${selectedKind === "opencode" ? "" : "hidden"}" data-provider-field="command">
                 <label for="provider-command">Command</label>
-                <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false" autocomplete="off">
-                <span class="hint">Include the {prompt} placeholder.</span>
+                <input id="provider-command" placeholder="opencode run {prompt}" spellcheck="false" autocomplete="off" title="Include the {prompt} placeholder">
               </div>
               <div class="field-row provider-small-grid">
                 <div class="field"><label for="provider-timeout">Timeout (sec)</label><input id="provider-timeout" type="number" min="1" value="60"></div>
@@ -1393,11 +1415,7 @@ async function openProvidersModal() {
   state.providersTestResult = null;
   state.providersError = null;
   state.providersPresetKey = DEFAULT_PROVIDER_PRESET_KEY;
-  openModal(
-    "AI PROVIDERS",
-    "Connect AI",
-    `<div class="muted">Loading providers…</div>`
-  );
+  openModal("Connect AI", `<div class="muted">Loading providers…</div>`);
   const modal = document.getElementById("modal");
   if (modal) modal.classList.add("modal-wide");
   await loadProviders();
@@ -1504,7 +1522,7 @@ async function testProviderForm() {
   const button = document.getElementById("provider-test-form-btn");
   await testProviderRequest(
     { profile_id: null, profile, api_key: apiKey || null },
-    `form · ${profile.id}`,
+    `form ${profile.id}`,
     button
   );
 }

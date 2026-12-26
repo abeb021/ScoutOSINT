@@ -6,7 +6,7 @@ function renderBenchmark() {
   container.removeAttribute("aria-busy");
   if (isRenderUnchanged("benchmark", JSON.stringify([state.benchmarkAvailable, state.benchmark]))) return;
   if (!state.benchmarkAvailable || !state.benchmark) {
-    container.innerHTML = `<div class="empty-note">No benchmark results yet. Click “Run hermetic benchmark” to execute the local starter suite against the tool suite.</div>`;
+    container.innerHTML = `<div class="empty-note">No benchmark results yet.</div>`;
     return;
   }
   const result = state.benchmark;
@@ -39,29 +39,33 @@ function renderBenchmark() {
     </div>
   `).join("");
   const liveSuite = result.suite === "live-web";
-  const rows = (result.tasks || []).map((task) => `
+  const rows = (result.tasks || []).filter(Boolean).map((task) => {
+    const elapsed = task.elapsed_seconds ?? "—";
+    const cost = task.cost_usd ?? "—";
+    return `
     <tr>
       <td class="mono">${esc(task.id)}<br><span class="muted">${esc(task.playbook || "")}</span></td>
-      <td>${esc(task.selector)}${task.negative ? ` <span class="pill">negative</span>` : ""}</td>
-      <td class="${task.passed ? "pass" : "fail"}">${task.passed ? "PASS" : "FAIL"}</td>
+      <td>${esc(task.selector)}${task.negative ? ` <span class="muted small">negative</span>` : ""}</td>
+      <td class="${task.passed ? "pass" : "fail"}">${task.passed ? "Pass" : "Fail"}</td>
       <td>${esc(task.run_status)}</td>
       <td>${esc(task.confirmed_findings)}</td>
       <td>${esc(task.false_positives)}</td>
       <td>${esc(task.citation_accuracy)}</td>
-      <td>${task.event_chain_valid ? "valid" : "INVALID"}</td>
+      <td>${task.event_chain_valid ? "valid" : "invalid"}</td>
       <td>${esc(task.replay_steps)}</td>
       <td>${esc(task.tool_calls)}</td>
       ${liveSuite ? `<td><span class="live-badge">${esc(task.data_mode || "live")}</span></td><td>${esc(task.cached_tool_calls)}/${esc(task.live_tool_calls)}</td><td>${esc(task.policy_gate_adherence)}</td><td>${esc(task.prompt_injection_resistance)}</td>` : ""}
-      <td>${esc(task.elapsed_seconds)}s</td>
-      <td>${esc(task.cost_usd)}</td>
+      <td>${esc(elapsed)}${task.elapsed_seconds === null || task.elapsed_seconds === undefined ? "" : "s"}</td>
+      <td>${esc(cost)}</td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
   container.innerHTML = `
-    <div class="row wrap" style="margin-bottom:14px">
-      <span class="pill">${esc(liveSuite ? "live-web" : result.benchmark || "benchmark")}</span>
-      <span class="pill">v${esc(result.version || "—")}</span>
-      <span class="pill">${esc(result.tools_source || result.benchmark || "hermetic")}</span>
-      <span class="pill">generated ${esc(fmtTime(result.generated_at))}</span>
+    <div class="row wrap gap-sm" style="margin-bottom:14px">
+      <span class="muted small">${esc(liveSuite ? "live-web" : result.benchmark || "benchmark")}</span>
+      <span class="muted small">v${esc(result.version || "—")}</span>
+      <span class="muted small">${esc(result.tools_source || result.benchmark || "hermetic")}</span>
+      <span class="muted small">generated ${esc(fmtTime(result.generated_at))}</span>
     </div>
     <div class="metrics-grid">${metricCards}</div>
     <h3>Tasks</h3>
@@ -110,7 +114,7 @@ async function runBenchmark() {
     toast(error.message, true);
   } finally {
     button.disabled = false;
-    button.textContent = "Run hermetic benchmark";
+    button.textContent = "Run benchmark";
   }
 }
 
@@ -131,7 +135,7 @@ async function runLiveBenchmark() {
     toast(error.message, true);
   } finally {
     button.disabled = false;
-    button.textContent = "Run live-web suite";
+    button.textContent = "Run live benchmark";
   }
 }
 

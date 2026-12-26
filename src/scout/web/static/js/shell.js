@@ -25,11 +25,11 @@ function renderCaseList() {
     return `${item.title} ${item.selector} ${item.question || ""}`.toLowerCase().includes(query);
   });
   if (!state.cases.length) {
-    container.innerHTML = `<div class="empty-note">No sessions yet. Start a chat to begin.</div>`;
+    container.innerHTML = `<div class="empty-note">No cases yet. Start a chat to begin.</div>`;
     return;
   }
   if (!items.length) {
-    container.innerHTML = `<div class="empty-note">No sessions match “${esc(state.caseSearch)}”.<br><button type="button" class="btn btn-ghost btn-sm" data-clear-case-search>Clear search</button></div>`;
+    container.innerHTML = `<div class="empty-note">No cases match "${esc(state.caseSearch)}".<br><button type="button" class="btn btn-ghost btn-sm" data-clear-case-search>Clear search</button></div>`;
     const clearBtn = container.querySelector("[data-clear-case-search]");
     if (clearBtn) {
       clearBtn.addEventListener("click", () => {
@@ -47,7 +47,7 @@ function renderCaseList() {
   container.innerHTML = items
     .map((item) => {
       const active = item.id === state.activeCaseId;
-      const title = String(item.title || "Untitled session");
+      const title = String(item.title || "Untitled case");
       return `
       <button type="button" class="case-item ${active ? "active" : ""}" data-case-id="${esc(item.id)}" data-initial="${esc(title.trim().charAt(0).toUpperCase() || "S")}" title="${esc(title)}" aria-current="${active ? "true" : "false"}">
         <span class="case-item-title">${esc(title)}</span>
@@ -68,17 +68,17 @@ function renderHeader() {
     topbarLabel.textContent = c.title;
     topbarLabel.title = c.title;
   }
-  document.getElementById("case-id").textContent = `SESSION · ${c.id}`;
+  document.getElementById("case-id").textContent = `Case ${c.id}`;
   document.getElementById("case-title").textContent = c.title;
   document.getElementById("case-meta").innerHTML = `
-    <span class="pill">selector ${esc(c.selector)}</span>
-    <span class="pill">mode ${esc(c.status)}</span>
-    <span class="pill">created ${esc(fmtTime(c.created_at))}</span>
+    <span class="muted small">selector ${esc(c.selector)}</span>
+    <span class="muted small">mode ${esc(c.status)}</span>
+    <span class="muted small">created ${esc(fmtTime(c.created_at))}</span>
   `;
   const latest = state.runs[0];
   const pill = document.getElementById("active-run-status");
   if (latest) {
-    pill.textContent = `latest run · ${latest.status}`;
+    pill.textContent = `Latest run: ${latest.status}`;
     pill.className = `run-status-pill status-${latest.status}`;
   } else {
     pill.className = "run-status-pill hidden";
@@ -783,7 +783,11 @@ function setModalBackgroundInert(inert) {
   }
 }
 
-function openModal(eyebrow, title, html) {
+function openModal(title, html, legacyHtml) {
+  if (legacyHtml !== undefined) {
+    title = html;
+    html = legacyHtml;
+  }
   const active = document.activeElement;
   const overlay = document.getElementById("modal-overlay");
   const topbarMenu = document.getElementById("topbar-menu");
@@ -800,7 +804,8 @@ function openModal(eyebrow, title, html) {
   overlay.setAttribute("aria-hidden", "false");
   setModalBackgroundInert(true);
   document.getElementById("modal").classList.remove("modal-wide");
-  document.getElementById("modal-eyebrow").textContent = eyebrow;
+  const e = document.getElementById("modal-eyebrow");
+  if (e) e.hidden = true;
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-content").innerHTML = html;
   window.requestAnimationFrame(() => {
@@ -854,7 +859,7 @@ function closeModal() {
 
 function openNewCaseModal() {
   state.modalMode = "new-case";
-  openModal("NEW CASE", "Create investigation case", `
+  openModal("Create investigation case", `
     <form id="new-case-form" class="form-grid">
       <div class="field">
         <label for="case-title-input">Title</label>
@@ -871,20 +876,19 @@ function openNewCaseModal() {
         </div>
         <div class="field">
           <label for="case-scope-input">Scope</label>
-          <input id="case-scope-input" required value="Public web and configured MCP sources; local session">
+          <input id="case-scope-input" required value="Public web and configured MCP sources; local case">
         </div>
       </div>
       <div class="field-row">
         <div class="field">
           <label for="case-auth-input">Authorization / legal basis</label>
-          <input id="case-auth-input" required value="User-provided session request; analyst authorized local investigation">
+          <input id="case-auth-input" required value="User-provided case request; analyst authorized local investigation">
         </div>
         <div class="field">
           <label for="case-retention-input">Retention TTL days (optional)</label>
           <input id="case-retention-input" type="number" min="0" placeholder="no expiry">
         </div>
       </div>
-      <p class="hint">All case state, evidence snapshots, and runs stay in your local Scout data directory.</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="cancel-case-btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Create case</button>
