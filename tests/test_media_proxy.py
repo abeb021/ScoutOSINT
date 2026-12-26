@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import scout.media as media_mod
 from scout.api.app import create_app
 from scout.media import MediaProxy, MediaProxyError, MediaResult
 from scout.providers.scripted import ScriptedProvider
@@ -563,3 +564,125 @@ def test_media_proxy_eviction_large_shared_digest_cache(tmp_path: Path) -> None:
 
     assert len(list((cache_dir / "meta").glob("*.json"))) == 3
     assert len(list((cache_dir / "objects").iterdir())) == 1
+
+
+def test_media_proxy_first_cache_hit_does_not_scan_all_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    data_dir = tmp_path / "lazy-index"
+    populate = MediaProxy(
+        data_dir,
+        max_cache_bytes=1024 * 1024,
+        client=http_client,
+        resolver=_resolver,
+    )
+    try:
+        cached_url = "https://cdn.example.org/image-42.png"
+        for index in range(60):
+            populate.fetch(f"https://cdn.example.org/image-{index}.png")
+    finally:
+        populate.close()
+
+    fresh = MediaProxy(
+        data_dir,
+        max_cache_bytes=1024 * 1024,
+        client=http_client,
+        resolver=_resolver,
+    )
+    meta_reads: list[str] = []
+    original_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self.parent == fresh.meta_dir:
+            meta_reads.append(self.name)
+        return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    try:
+        calls["count"] = 0
+        result = fresh.fetch(cached_url)
+        assert result.from_cache is True
+        assert result.content == PNG
+        assert calls["count"] == 0
+        assert len(meta_reads) <= 1
+    finally:
+        fresh.close()
+        http_client.close()
+
+
+def test_media_proxy_concurrent_cache_hits_do_not_serialize_on_url_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(tmp_path / "parallel-hits", client=http_client, resolver=_resolver)
+    try:
+        url = "https://cdn.example.org/parallel.png"
+        assert proxy.fetch(url).from_cache is False
+        barrier = threading.Barrier(2)
+        original_cache_read = proxy._cache_read
+
+        def synchronized_read(target_url: str) -> MediaResult | None:
+            barrier.wait(timeout=2.0)
+            return original_cache_read(target_url)
+
+        monkeypatch.setattr(proxy, "_cache_read", synchronized_read)
+        first_thread, first_outcome = _spawn(lambda: proxy.fetch(url))
+        second_thread, second_outcome = _spawn(lambda: proxy.fetch(url))
+        first_thread.join(timeout=2.0)
+        second_thread.join(timeout=2.0)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+        assert "error" not in first_outcome
+        assert "error" not in second_outcome
+        first_result = first_outcome["value"]
+        second_result = second_outcome["value"]
+        assert isinstance(first_result, MediaResult)
+        assert isinstance(second_result, MediaResult)
+        assert first_result.from_cache is True
+        assert second_result.from_cache is True
+    finally:
+        proxy.close()
+        http_client.close()
+
+
+def test_media_proxy_flushes_dirty_last_accessed_periodically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    proxy = MediaProxy(tmp_path / "periodic-flush", client=http_client, resolver=_resolver)
+    try:
+        url = "https://cdn.example.org/periodic.png"
+        proxy.fetch(url)
+        writes = 0
+        original_write = MediaProxy._atomic_write_text
+
+        def counted_write(path: Path, text: str) -> None:
+            nonlocal writes
+            writes += 1
+            original_write(path, text)
+
+        monkeypatch.setattr(MediaProxy, "_atomic_write_text", staticmethod(counted_write))
+        monkeypatch.setattr(media_mod, "_DIRTY_FLUSH_THRESHOLD", 4)
+        for _ in range(3):
+            assert proxy.fetch(url).from_cache is True
+        assert writes == 0
+        assert proxy._dirty_keys
+        assert proxy.fetch(url).from_cache is True
+        assert writes >= 1
+        assert not proxy._dirty_keys
+    finally:
+        proxy.close()
+        http_client.close()

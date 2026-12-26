@@ -19,13 +19,16 @@ runs under the service's data lock and uses the same opt-in notifier
 configuration.
 
 Scout holds an exclusive advisory `flock` for a data directory while a service
-or maintenance command is active (normally `<data_dir>/.scout.lock`; a
-path-derived sidecar in the nearest existing ancestor is used before the data
-directory exists). Keep only one live service per data directory: a second
-`serve`/`init`/`prune` or standalone `backup`/`restore`/`encrypt`/`decrypt`
-refuses cleanly rather than racing writes or recovery. Stop the service before
-running standalone maintenance commands when using systemd, Task Scheduler, or
-cron.
+or maintenance command is active, keyed by the SHA-256 of the resolved data-dir
+path in a private per-user directory (`<tmp>/scout-locks-<uid>/<digest>.lock`,
+stable before the data directory exists; mode `0600`). Keep only one live
+service per data directory: a second `serve`/`init`/`prune` or standalone
+`backup`/`restore`/`encrypt`/`decrypt`/`verify` refuses cleanly rather than
+racing writes or recovery. Stop the service before running standalone maintenance
+commands when using systemd, Task Scheduler, or cron. Live backups snapshot case
+databases through the SQLite backup API and exclude/reject SQLite sidecars;
+restore validates staged databases and rolls back disk/service state on reload
+failure.
 
 ## Environment variables
 
@@ -103,8 +106,12 @@ as shown in `deploy/windows/README.md`.
   the container (for example `sudo chown -R 10001:10001 ./scout-data`) or use a
   named volume instead.
 - CI pins every GitHub Action `uses:` reference to a full 40-character commit
-  SHA, verifies `uv.lock` with `uv lock --check`, and installs Node.js for the
-  JavaScript syntax/module/unit checks instead of silently skipping them.
+  SHA, verifies `uv.lock` with `uv lock --check`, sets up Node.js before pytest
+  (so static/JS checks never silently skip), runs a single pytest suite that
+  includes static/forbidden-substring tests, and runs the JavaScript
+  syntax/module/unit checks. Container smoke passes `SCOUT_ALLOW_REMOTE_UI=1`
+  explicitly while publishing only loopback; `/api/health` returns 503 when
+  degraded/unready, so health-gated deployment checks should wait for 200.
 
 ## Platform guides
 

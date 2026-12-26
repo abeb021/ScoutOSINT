@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -190,3 +191,36 @@ def test_diagnostics_redaction_preserves_bounds_and_bounds_large_fields(
     parsed = json.loads(lines[0])
     assert parsed["truncated"] is True
     assert small.recent(10)[0] == parsed
+
+
+def test_diagnostics_compaction_is_amortized_after_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "logs" / "scout.jsonl"
+    diagnostics = LocalDiagnostics(path, max_bytes=2048)
+    replace_calls = 0
+    real_replace = os.replace
+
+    def counted_replace(src: str, dst: str) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", counted_replace)
+    for index in range(500):
+        diagnostics.log("info", "event", index=index, payload="x" * 100)
+
+    assert replace_calls > 0
+    # Old behavior rewrote on nearly every post-cap line (~490 replacements).
+    # Compacting to half-full then appending gives amortized O(N) I/O.
+    assert replace_calls < 200
+    assert path.stat().st_size <= diagnostics.max_bytes
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not list(path.parent.glob(".scout-log-*.tmp"))
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines
+    parsed = [json.loads(line) for line in lines]
+    assert parsed[-1]["index"] == 499
+    assert [item["index"] for item in diagnostics.recent(len(parsed))] == [
+        item["index"] for item in parsed
+    ]

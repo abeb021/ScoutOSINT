@@ -308,6 +308,8 @@ def _normalized_secondary(value: str | None) -> tuple[str, str]:
 _AVATAR_DHASH_KEY_SET = frozenset(key.lower() for key in AVATAR_DHASH_KEYS)
 
 _CANDIDATE_CACHE_MAXSIZE = 32
+_EMBEDDING_VECTOR_CACHE_MAXSIZE = 4096
+MAX_EMBEDDING_ENTITIES = 256
 
 
 @dataclass(frozen=True)
@@ -331,6 +333,35 @@ class _EntityFeatures:
     organization_key: str
     location_display: str
     location_key: str
+
+
+class _EmbeddingVectorCache:
+    """Bounded, thread-safe LRU cache of per-entity embedding vectors."""
+
+    def __init__(self, maxsize: int = _EMBEDDING_VECTOR_CACHE_MAXSIZE) -> None:
+        self._maxsize = max(1, maxsize)
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[object, ...], tuple[float, ...]] = OrderedDict()
+
+    def get(self, key: tuple[object, ...]) -> tuple[float, ...] | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is None:
+                return None
+            self._entries.move_to_end(key)
+            return value
+
+    def put(self, key: tuple[object, ...], vector: Sequence[float]) -> None:
+        stored = tuple(float(value) for value in vector)
+        with self._lock:
+            self._entries[key] = stored
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._maxsize:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
 
 
 class _SuggestResultCache:
@@ -800,11 +831,13 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         self.heuristic = heuristic or HeuristicIdentityMatcher()
         self.capabilities = {"embeddings": True}
         self._suggest_cache = _SuggestResultCache()
+        self._embedding_cache = _EmbeddingVectorCache()
 
     def clear_cache(self) -> None:
-        """Drop cached suggestions for this matcher instance."""
+        """Drop cached suggestions and embedding vectors for this matcher instance."""
 
         self._suggest_cache.clear()
+        self._embedding_cache.clear()
 
     def _cache_config(self) -> tuple[object, ...]:
         return (
@@ -923,7 +956,7 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         return vectors
 
     @staticmethod
-    def _cosine(left: list[float], right: list[float]) -> float:
+    def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
         if not left or not right or len(left) != len(right):
             return 0.0
         dot = sum(a * b for a, b in zip(left, right, strict=False))
@@ -932,6 +965,32 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         if norm_left == 0 or norm_right == 0:
             return 0.0
         return max(0.0, min(1.0, dot / (norm_left * norm_right)))
+
+    def _embedding_cache_key(self, entity: EntityNode, text: str) -> tuple[object, ...]:
+        text_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return (
+            entity.id,
+            text_digest,
+            self.base_url,
+            self.model,
+            hashlib.sha256(self.api_key.encode("utf-8")).hexdigest(),
+        )
+
+    def _vectors_for(self, ordered: Sequence[EntityNode]) -> list[tuple[float, ...]]:
+        texts = [self._embedding_text(entity) for entity in ordered]
+        keys = [
+            self._embedding_cache_key(entity, text)
+            for entity, text in zip(ordered, texts, strict=True)
+        ]
+        vectors: list[tuple[float, ...] | None] = [self._embedding_cache.get(key) for key in keys]
+        missing = [index for index, vector in enumerate(vectors) if vector is None]
+        if missing:
+            embedded = self._embed([texts[index] for index in missing])
+            for index, raw_vector in zip(missing, embedded, strict=True):
+                vector = tuple(float(value) for value in raw_vector)
+                self._embedding_cache.put(keys[index], vector)
+                vectors[index] = vector
+        return [vector if vector is not None else () for vector in vectors]
 
     def suggest(
         self,
@@ -942,12 +1001,17 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         ordered = sorted(entities, key=lambda item: item.id)
         if len(ordered) < 2:
             return []
+        if len(ordered) > MAX_EMBEDDING_ENTITIES:
+            raise ValueError(
+                f"too many entities for embedding matcher: {len(ordered)} exceeds "
+                f"maximum {MAX_EMBEDDING_ENTITIES}"
+            )
         cache_key = self._cache_key(ordered, threshold)
         cached = self._suggest_cache.get(cache_key)
         if cached is not None:
             return _clone_candidates(cached)
 
-        vectors = self._embed([self._embedding_text(entity) for entity in ordered])
+        vectors = self._vectors_for(ordered)
         uses_base_heuristic = (
             type(self.heuristic).evaluate_pair is HeuristicIdentityMatcher.evaluate_pair
         )

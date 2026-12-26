@@ -33,6 +33,7 @@ EVENT_SCAN_BATCH_SIZE = 250
 # revisions so repeated queries stay fast without hiding case mutations.
 MAX_CACHED_CORPORA = 64
 MAX_CACHED_CORPUS_CHARS = 4 * 1024 * 1024
+MAX_CACHED_REVISIONS = 256
 MAX_CACHED_PREFIX_ENTRIES = 512
 MAX_CACHED_PREFIX_CHARS = 4 * 1024 * 1024
 MAX_QUERY_CACHE_ENTRIES = 256
@@ -261,6 +262,13 @@ class _CorpusEntry:
 
 
 @dataclass(slots=True)
+class _RevisionEntry:
+    store_ref: weakref.ReferenceType[CaseStore]
+    fingerprint: tuple[Any, ...]
+    revision: tuple[Any, ...]
+
+
+@dataclass(slots=True)
 class _QueryEntry:
     expires_at: float
     response: dict[str, Any]
@@ -304,9 +312,12 @@ class _SearchCache:
         self.max_prefix_chars = MAX_CACHED_PREFIX_CHARS
         self.max_query_entries = MAX_QUERY_CACHE_ENTRIES
         self.max_query_chars = MAX_QUERY_CACHE_CHARS
+        self.max_revisions = MAX_CACHED_REVISIONS
         self.ttl_seconds = SEARCH_CACHE_TTL_SECONDS
         self.corpora: OrderedDict[str, _CorpusEntry] = OrderedDict()
         self.corpus_chars = 0
+        self.revisions: OrderedDict[str, _RevisionEntry] = OrderedDict()
+        self._revision_counter = 0
         self.prefixes: OrderedDict[tuple[str, str, int, int], str] = OrderedDict()
         self.prefix_chars = 0
         self.queries: OrderedDict[tuple[Any, ...], _QueryEntry] = OrderedDict()
@@ -335,6 +346,33 @@ class _SearchCache:
                 self.prefix_chars -= len(evicted)
             self.prefixes[key] = value
             self.prefix_chars += len(value)
+
+    def resolve_revision(
+        self,
+        case_id: str,
+        store: CaseStore,
+        fingerprint: tuple[Any, ...],
+    ) -> tuple[Any, ...]:
+        with self.lock:
+            entry = self.revisions.get(case_id)
+            if (
+                entry is not None
+                and entry.store_ref() is store
+                and entry.fingerprint == fingerprint
+            ):
+                self.revisions.move_to_end(case_id)
+                return entry.revision
+            self._revision_counter += 1
+            revision = (*fingerprint, self._revision_counter)
+            self.revisions.pop(case_id, None)
+            self.revisions[case_id] = _RevisionEntry(
+                store_ref=weakref.ref(store),
+                fingerprint=fingerprint,
+                revision=revision,
+            )
+            while len(self.revisions) > self.max_revisions:
+                self.revisions.popitem(last=False)
+            return revision
 
     def get_corpus(
         self,
@@ -437,41 +475,59 @@ def clear_search_cache(manager: StoreManager) -> None:
         with cache.lock:
             cache.corpora.clear()
             cache.corpus_chars = 0
+            cache.revisions.clear()
             cache.prefixes.clear()
             cache.prefix_chars = 0
             cache.queries.clear()
             cache.query_chars = 0
 
 
-def _case_revision(store: CaseStore, case: CaseRecord) -> tuple[Any, ...]:
-    """Return a cheap fingerprint covering every input search reads."""
+def _db_file_signature(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (int(stat.st_size), int(stat.st_mtime_ns), int(stat.st_ino))
 
+
+def _case_revision(
+    store: CaseStore,
+    case: CaseRecord,
+    cache: _SearchCache | None = None,
+) -> tuple[Any, ...]:
+    """Return a cheap incremental fingerprint covering every input search reads.
+
+    Instead of scanning evidence/attachment rows (and their JSON lengths), this
+    combines the in-process event version, the indexed event sequence, SQLite's
+    connection-local ``data_version`` change counter, and database/WAL file
+    signatures. Mutations from this connection, another connection, or a direct
+    SQL edit all change at least one of these cheap signals.
+    """
+
+    db_path = store.db_path
+    wal_path = Path(f"{db_path}-wal")
     with store._lock:
         latest_seq = store.latest_seq()
+        event_version = store.event_version()
         conn = store._connection()
-        evidence = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(rowid), 0), "
-            "COALESCE(SUM(LENGTH(data_json)), 0) FROM evidence"
-        ).fetchone()
-        attachments = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(SUM(rowid), 0), "
-            "COALESCE(SUM(LENGTH(data_json)), 0) FROM attachments"
-        ).fetchone()
-    return (
+        row = conn.execute("PRAGMA data_version").fetchone()
+        data_version = int(row[0]) if row is not None else 0
+        total_changes = int(getattr(conn, "total_changes", 0))
+    fingerprint = (
         case.id,
         case.title,
         case.question,
         case.selector,
+        event_version,
         latest_seq,
-        int(evidence[0]),
-        int(evidence[1]),
-        int(evidence[2]),
-        int(evidence[3]),
-        int(attachments[0]),
-        int(attachments[1]),
-        int(attachments[2]),
-        int(attachments[3]),
+        data_version,
+        total_changes,
+        _db_file_signature(db_path),
+        _db_file_signature(wal_path),
     )
+    if cache is None:
+        return fingerprint
+    return cache.resolve_revision(case.id, store, fingerprint)
 
 
 def _iter_docs(
@@ -623,7 +679,7 @@ def _corpus_for_case(
             cache,
             max_chars=cache.max_corpus_chars,
         )
-        after = _case_revision(store, case)
+        after = _case_revision(store, case, cache)
         if after == revision:
             if corpus is not None:
                 cache.put_corpus(case.id, store, revision, corpus)
@@ -764,7 +820,7 @@ def search_cases(
     scope_revisions: list[tuple[str, tuple[Any, ...]]] = []
     resolved: list[tuple[CaseRecord, CaseStore, tuple[Any, ...]]] = []
     for case, store in pairs:
-        revision = _case_revision(store, case)
+        revision = _case_revision(store, case, cache)
         scope_revisions.append((case.id, revision))
         resolved.append((case, store, revision))
 

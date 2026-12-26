@@ -60,7 +60,7 @@ uv build --out-dir dist
 uv run python scripts/check_release.py --dist-dir dist
 ```
 
-The default test suite is hermetic: it must pass offline without real provider keys or live target queries. The opt-in real-provider smoke test is skipped unless `SCOUT_RUN_REAL_PROVIDER_SMOKE=1` is set with a configured provider. Keep the suite fast and 4 GiB-friendly: avoid launching parallel heavy compilers, containers, or browsers.
+The default test suite is hermetic: it must pass offline without real provider keys or live target queries. The opt-in real-provider smoke test is skipped unless `SCOUT_RUN_REAL_PROVIDER_SMOKE=1` is set with a configured provider. Keep the suite fast and 4 GiB-friendly: avoid launching parallel heavy compilers, containers, or browsers. CI sets up Node.js before pytest and runs a single pytest suite that includes the static/forbidden-substring tests, followed by the JS syntax/module/unit checks.
 
 ## Worktrees and branches
 
@@ -105,7 +105,7 @@ Provider adapters implement the `LLMProvider` contract in `src/scout/providers/`
 
 ### UI contribution rules
 
-The UI is self-contained static HTML/CSS/ES-module JS served by FastAPI with no mandatory runtime frontend build step. Keep it accessible (semantics, focus handling, ARIA, reduced motion), responsive/touch-friendly (safe areas, 44px targets, 16px mobile inputs, no hover-only affordances), CSP-safe (no inline scripts/styles), and self-contained. Product-facing static UI must not advertise internal demo/fixture/synthetic labels; `tests/test_ui_static.py` and `tests/test_ui_mobile_smooth.py` enforce markers and check that referenced static assets are served. When adding JS modules, export/import explicitly through the module graph (single `app.js` entry), keep `scripts/check_js_modules.mjs` and `node --test tests/js/*.test.mjs` passing, run `node --check`/optional `tsc -p jsconfig.json`, and update JSDoc where useful.
+The UI is self-contained static HTML/CSS/ES-module JS served by FastAPI with no mandatory runtime frontend build step. Keep it accessible (semantics, focus handling, ARIA, reduced motion), responsive/touch-friendly (safe areas, 44px targets, 16px mobile inputs, no hover-only affordances), CSP-safe (no inline scripts/styles), and self-contained. Mirror backend roles: keep viewer read-only states/notices, hide/disable analyst-only mutations and admin-only settings/MCP/team/import/provider controls, and rely on `requireWrite()`/`canWrite()`/`isAdmin()` rather than client-only assumptions. Preserve hidden-tab dirty-slice gating/single-flight refresh, SSE terminal reconnect suppression, consistent error/retry states, humanized status/skip labels, and friendly MCP sandbox labels. Product-facing static UI must not advertise internal demo/fixture/synthetic labels; `tests/test_ui_static.py` and `tests/test_ui_mobile_smooth.py` enforce markers and check that referenced static assets are served. When adding JS modules, export/import explicitly through the module graph (single `app.js` entry), keep `scripts/check_js_modules.mjs` and `node --test tests/js/*.test.mjs` passing, run `node --check`/optional `tsc -p jsconfig.json`, and update JSDoc where useful.
 
 ### Benchmark contributions
 
