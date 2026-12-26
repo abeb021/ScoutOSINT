@@ -153,3 +153,109 @@ def test_openai_compatible_opencode_go_headers_and_stable_session_header() -> No
     assert captured[3]["headers"]["x-opencode-session"] == "ses_scout_default"
     assert captured[0]["body"]["model"] == "deepseek-v4.1-flash"
     assert captured[0]["body"]["response_format"] == {"type": "json_object"}
+
+
+def test_openai_compatible_owned_client_disables_env_and_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.Client
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {},
+            },
+        )
+
+    def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        captured_kwargs.append(dict(kwargs))
+        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    provider = OpenAICompatibleProvider(
+        base_url="http://127.0.0.1:11434/v1",
+        model="local-model",
+        timeout=12.5,
+    )
+    response = provider.complete([{"role": "user", "content": "{}"}])
+    assert response.content == "ok"
+    assert captured_kwargs
+    assert captured_kwargs[0]["trust_env"] is False
+    assert captured_kwargs[0]["follow_redirects"] is False
+    assert captured_kwargs[0]["timeout"] == 12.5
+
+
+def test_openai_compatible_rejects_redirect_without_following() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if len(requested) == 1:
+            return httpx.Response(302, headers={"Location": "https://evil.test/steal"})
+        raise AssertionError("redirect should not be followed")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://example.test/v1",
+        model="m",
+        api_key="secret",
+        client=client,
+    )
+    try:
+        with pytest.raises(ProviderError, match="redirect"):
+            provider.complete([{"role": "user", "content": "{}"}])
+    finally:
+        client.close()
+    assert requested == ["https://example.test/v1/chat/completions"]
+
+
+def test_openai_compatible_rejects_oversized_response() -> None:
+    payload = b'{"choices":[]}' + b" " * 2_000_100
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json", "content-length": str(len(payload))},
+            content=payload,
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(
+        base_url="https://example.test/v1",
+        model="m",
+        client=client,
+    )
+    try:
+        with pytest.raises(ProviderError, match="exceeds"):
+            provider.complete([{"role": "user", "content": "{}"}])
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///etc",
+        "ftp://example.test/v1",
+        "https://user:pass@example.test/v1",
+        "https://example.test/v1 bad",
+    ],
+)
+def test_openai_compatible_rejects_unsafe_base_urls(base_url: str) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("unsafe base URL must not be requested")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(base_url=base_url, model="m", client=client)
+    try:
+        with pytest.raises(ProviderError):
+            provider.complete([{"role": "user", "content": "{}"}])
+    finally:
+        client.close()

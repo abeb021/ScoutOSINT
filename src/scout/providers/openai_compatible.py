@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -19,6 +22,47 @@ from .base import (
     is_retryable_http_status,
     retry_settings,
 )
+
+_MAX_RESPONSE_BYTES = 2_000_000
+
+
+def _validate_provider_endpoint(url: str) -> str:
+    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise ProviderError(
+            "provider endpoint URL must not contain whitespace or control characters"
+        )
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ProviderError(f"provider endpoint URL is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ProviderError("provider endpoint URL must be an absolute http or https URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ProviderError("provider endpoint URL must not contain embedded credentials")
+    return url
+
+
+def _read_bounded_body(
+    response: httpx.Response,
+    error_factory: Callable[[str], Exception],
+    *,
+    max_bytes: int = _MAX_RESPONSE_BYTES,
+) -> bytes:
+    declared = response.headers.get("content-length")
+    if declared is not None and declared.strip().isdigit():
+        if int(declared.strip()) > max_bytes:
+            raise error_factory(f"provider response exceeds {max_bytes} byte limit")
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise error_factory(f"provider response exceeds {max_bytes} byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class _RetryableProviderError(ProviderError):
@@ -215,34 +259,52 @@ class OpenAICompatibleProvider(LLMProvider):
         *,
         response_formats: list[dict[str, Any] | None],
     ) -> dict[str, Any]:
-        client = self._client or httpx.Client(timeout=self.timeout)
+        endpoint = _validate_provider_endpoint(endpoint)
+        client = self._client or httpx.Client(
+            timeout=self.timeout,
+            follow_redirects=False,
+            trust_env=False,
+        )
         owns_client = self._client is None
+        attempted = False
+        data: Any = None
         try:
-            response: httpx.Response | None = None
             for index, response_format in enumerate(response_formats):
                 request_payload: dict[str, Any] = dict(payload)
                 if response_format is None:
                     request_payload.pop("response_format", None)
                 else:
                     request_payload["response_format"] = response_format
-                response = client.post(endpoint, headers=headers, json=request_payload)
-                if response.status_code == 400 and index < len(response_formats) - 1:
-                    continue
+                attempted = True
+                with client.stream(
+                    "POST",
+                    endpoint,
+                    headers=headers,
+                    json=request_payload,
+                    follow_redirects=False,
+                ) as response:
+                    status_code = response.status_code
+                    if 300 <= status_code < 400:
+                        raise ProviderError(f"provider returned redirect HTTP {status_code}")
+                    if status_code == 400 and index < len(response_formats) - 1:
+                        continue
+                    if status_code >= 400:
+                        body = _read_bounded_body(response, ProviderError)
+                        snippet = body.decode("utf-8", errors="replace")[:500]
+                        if self.api_key:
+                            snippet = snippet.replace(self.api_key, "[redacted]")
+                        message = f"provider returned HTTP {status_code}: {snippet}"
+                        if is_retryable_http_status(status_code):
+                            raise _RetryableProviderError(message)
+                        raise ProviderError(message)
+                    body = _read_bounded_body(response, ProviderError)
+                    data = json.loads(body)
                 break
-            if response is None:  # pragma: no cover - defensive
-                raise ProviderError("provider request was not attempted")
-            if response.status_code >= 400:
-                snippet = response.text[:500]
-                if self.api_key:
-                    snippet = snippet.replace(self.api_key, "[redacted]")
-                message = f"provider returned HTTP {response.status_code}: {snippet}"
-                if is_retryable_http_status(response.status_code):
-                    raise _RetryableProviderError(message)
-                raise ProviderError(message)
-            data = response.json()
         finally:
             if owns_client:
                 client.close()
+        if not attempted:  # pragma: no cover - defensive
+            raise ProviderError("provider request was not attempted")
         if not isinstance(data, dict):
             raise ProviderError("provider returned a non-object JSON response")
         return data

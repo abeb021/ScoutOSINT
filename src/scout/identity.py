@@ -98,6 +98,40 @@ from .identity_signals import (
 
 _EMAIL_IDENTIFIER_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE_IDENTIFIER_RE = re.compile(r"^\+?[\d().\-\s]{7,32}$")
+_MAX_EMBEDDING_RESPONSE_BYTES = 2_000_000
+
+
+def _validate_embedding_endpoint(url: str) -> str:
+    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise ValueError("embedding endpoint URL must not contain whitespace or control characters")
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"embedding endpoint URL is invalid: {exc}") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("embedding endpoint URL must be an absolute http or https URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("embedding endpoint URL must not contain embedded credentials")
+    return url
+
+
+def _read_bounded_embedding_body(response: httpx.Response) -> bytes:
+    max_bytes = _MAX_EMBEDDING_RESPONSE_BYTES
+    declared = response.headers.get("content-length")
+    if declared is not None and declared.strip().isdigit():
+        if int(declared.strip()) > max_bytes:
+            raise ValueError(f"embedding endpoint response exceeds {max_bytes} byte limit")
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"embedding endpoint response exceeds {max_bytes} byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class IdentityCandidate(ScoutModel):
@@ -837,23 +871,36 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         ).strip()
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
-        endpoint = f"{self.base_url}/embeddings"
+        endpoint = _validate_embedding_endpoint(f"{self.base_url}/embeddings")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        client = self._client or httpx.Client(timeout=self.timeout)
+        client = self._client or httpx.Client(
+            timeout=self.timeout,
+            follow_redirects=False,
+            trust_env=False,
+        )
         owns = self._client is None
         try:
-            response = client.post(
+            with client.stream(
+                "POST",
                 endpoint,
                 headers=headers,
                 json={"model": self.model, "input": texts},
-            )
-            if response.status_code >= 400:
-                raise ValueError(f"embedding endpoint returned HTTP {response.status_code}")
-            data = response.json()
+                follow_redirects=False,
+            ) as response:
+                status_code = response.status_code
+                if 300 <= status_code < 400:
+                    raise ValueError(f"embedding endpoint returned redirect HTTP {status_code}")
+                if status_code >= 400:
+                    raise ValueError(f"embedding endpoint returned HTTP {status_code}")
+                body = _read_bounded_embedding_body(response)
+            data = json.loads(body)
         except httpx.HTTPError as exc:
-            raise ValueError(f"embedding request failed: {exc}") from exc
+            detail = str(exc)
+            if self.api_key:
+                detail = detail.replace(self.api_key, "[redacted]")
+            raise ValueError(f"embedding request failed: {detail}") from exc
         finally:
             if owns:
                 client.close()

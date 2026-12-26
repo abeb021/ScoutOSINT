@@ -169,3 +169,116 @@ def test_opencode_provider_parses_json_events_and_model_placeholder() -> None:
     )
     with pytest.raises(ProviderError, match="auth required"):
         error_provider.complete([{"role": "user", "content": "hello"}])
+
+
+def test_anthropic_provider_owned_client_disables_env_and_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.Client
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "model": "claude-local",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 1, "output_tokens": 2},
+            },
+        )
+
+    def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        captured_kwargs.append(dict(kwargs))
+        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+    provider = AnthropicProvider(
+        model="claude-local",
+        api_key="k",
+        base_url="http://127.0.0.1:11434",
+        timeout=14.5,
+    )
+    response = provider.complete([{"role": "user", "content": "hi"}])
+    assert response.content == "ok"
+    assert captured_kwargs
+    assert captured_kwargs[0]["trust_env"] is False
+    assert captured_kwargs[0]["follow_redirects"] is False
+    assert captured_kwargs[0]["timeout"] == 14.5
+
+
+def test_anthropic_provider_rejects_redirect_without_following() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if len(requested) == 1:
+            return httpx.Response(302, headers={"Location": "https://evil.test/steal"})
+        raise AssertionError("redirect should not be followed")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+    )
+    provider = AnthropicProvider(
+        model="claude-test",
+        api_key="k",
+        client=client,
+    )
+    try:
+        with pytest.raises(ProviderError, match="redirect"):
+            provider.complete([{"role": "user", "content": "hi"}])
+    finally:
+        client.close()
+    assert requested == ["https://api.anthropic.com/v1/messages"]
+
+
+def test_anthropic_provider_rejects_oversized_response() -> None:
+    payload = b'{"content":[]}' + b" " * 2_000_100
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json", "content-length": str(len(payload))},
+            content=payload,
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = AnthropicProvider(
+        model="claude-test",
+        api_key="k",
+        client=client,
+    )
+    try:
+        with pytest.raises(ProviderError, match="exceeds"):
+            provider.complete([{"role": "user", "content": "hi"}])
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "file:///etc",
+        "ftp://example.test",
+        "https://user:pass@example.test",
+        "https://example.test bad",
+    ],
+)
+def test_anthropic_provider_rejects_unsafe_base_urls(base_url: str) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("unsafe base URL must not be requested")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = AnthropicProvider(
+        model="claude-test",
+        api_key="k",
+        base_url=base_url,
+        client=client,
+    )
+    try:
+        with pytest.raises(ProviderError):
+            provider.complete([{"role": "user", "content": "hi"}])
+    finally:
+        client.close()
