@@ -841,19 +841,36 @@ def _restore_backup_locked(
             root.chmod(0o700)
         except OSError:
             pass
+        if lock is not None:
+            # Prepare/complete the handoff before committing restored files.
+            # The in-directory lock is acquired while the pre-creation lock is
+            # still held, so any handoff failure happens before target mutation
+            # and no committed restore can be left without an anchored lock.
+            try:
+                lock.handoff()
+            except BaseException:
+                if not root_existed:
+                    try:
+                        lock._discard_created_target()
+                    finally:
+                        try:
+                            root.rmdir()
+                        except OSError:
+                            pass
+                raise
         try:
             result = _commit_staged(root, staging_dir, staged, overwrite=overwrite)
         except BaseException:
             if not root_existed:
                 try:
-                    root.rmdir()
-                except OSError:
-                    pass
+                    if lock is not None:
+                        lock._discard_created_target()
+                finally:
+                    try:
+                        root.rmdir()
+                    except OSError:
+                        pass
             raise
-        if lock is not None:
-            # Atomically anchor the lock inside the newly created data directory
-            # before the ancestor pre-creation lock is released.
-            lock.handoff()
         return result
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)

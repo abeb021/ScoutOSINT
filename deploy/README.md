@@ -26,7 +26,8 @@ directory filesystem rather than `/tmp`, it remains shared across `TMPDIR`
 changes, systemd `PrivateTmp`, bind mounts (for example host `./scout-data` vs
 container `/data`), and path aliases. Before the data directory exists, a
 pre-creation lock is held in a stable highest existing same-filesystem
-owned/writable ancestor (falling back to the highest writable ancestor) and
+writable/searchable ancestor (ignoring descendant ownership so a root-owned
+writable directory such as `/tmp` stays the anchor) and
 handed off gap-free to the in-directory lock once created, so newly created
 intermediate parent directories cannot split ownership. Keep only one live service per
 data directory: a second `serve`/`init`/`prune` or standalone
