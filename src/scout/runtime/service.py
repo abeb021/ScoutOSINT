@@ -1786,7 +1786,7 @@ class ScoutService:
         self,
         case_id: str,
         filename: str,
-        data: bytes,
+        data: bytes | Path,
         *,
         content_type: str | None = None,
         source: str | None = None,
@@ -1794,11 +1794,30 @@ class ScoutService:
     ) -> AttachmentRecord:
         store = self.manager.get_store(case_id)
         max_bytes = self._attachment_max_bytes()
-        if len(data) > max_bytes:
-            raise ValueError(f"attachment exceeds maximum size of {max_bytes} bytes")
         safe_name = sanitize_filename(filename)
-        sha256, size_bytes, blob_ref = store.blobs.put(data)
-        guessed = guess_content_type(safe_name, data)
+        if isinstance(data, Path):
+            size_hint = data.stat().st_size
+            if size_hint > max_bytes:
+                raise ValueError(f"attachment exceeds maximum size of {max_bytes} bytes")
+            with data.open("rb") as handle:
+                head = handle.read(64)
+                handle.seek(0)
+                guessed = guess_content_type(safe_name, head)
+                try:
+                    sha256, size_bytes, blob_ref = store.blobs.put_stream(
+                        handle, max_bytes=max_bytes
+                    )
+                except ValueError as exc:
+                    if "maximum size" in str(exc):
+                        raise ValueError(
+                            f"attachment exceeds maximum size of {max_bytes} bytes"
+                        ) from exc
+                    raise
+        else:
+            if len(data) > max_bytes:
+                raise ValueError(f"attachment exceeds maximum size of {max_bytes} bytes")
+            sha256, size_bytes, blob_ref = store.blobs.put(data)
+            guessed = guess_content_type(safe_name, data)
         ctype = (content_type or "").strip() or guessed
         record = AttachmentRecord(
             id=new_id("att"),
@@ -3940,13 +3959,27 @@ class ScoutService:
 
     # ---------------------------------------------------------- export/import
 
-    def export_case(self, case_id: str, *, redact_evidence: bool = False) -> bytes:
+    def export_case(
+        self,
+        case_id: str,
+        *,
+        redact_evidence: bool = False,
+        output_path: Path | None = None,
+    ) -> bytes:
+        if output_path is not None:
+            self.manager.export_case_to_file(
+                case_id,
+                output_path,
+                redact_evidence=redact_evidence,
+                redactor=self.redactor,
+            )
+            return b""
         return self.manager.export_case(
             case_id, redact_evidence=redact_evidence, redactor=self.redactor
         )
 
     @_service_mutation
-    def import_case(self, bundle: bytes) -> CaseRecord:
+    def import_case(self, bundle: bytes | Path | str) -> CaseRecord:
         return self.manager.import_case(bundle)
 
     @_service_mutation

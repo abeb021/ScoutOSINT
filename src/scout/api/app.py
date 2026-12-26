@@ -76,8 +76,10 @@ from .models import (
     WatchlistUpdateRequest,
 )
 from .security_middleware import (
+    BODY_SPOOL_SCOPE_KEY,
     BUNDLE_BODY_LIMIT,
     SecurityGuardMiddleware,
+    SpooledRequestBody,
     _attachment_body_limit,
     allowed_hosts_from_env,
 )
@@ -189,6 +191,54 @@ class _CaseStreamHub:
 
     def close(self) -> None:
         self.events.close()
+
+
+async def _spool_limited_body(request: Request, limit: int) -> tuple[Path, int, bool]:
+    """Stream a request body into a private temp file with a hard size limit.
+
+    Returns ``(path, size, owned)``. When the security middleware already
+    spilled the same request to disk, its spool file is reused directly instead
+    of copying the payload a second time.
+    """
+
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid Content-Length header") from exc
+        if declared < 0:
+            raise HTTPException(status_code=400, detail="invalid Content-Length header")
+        if declared > limit:
+            raise HTTPException(status_code=413, detail=f"request body exceeds {limit} byte limit")
+    spooled = request.scope.get(BODY_SPOOL_SCOPE_KEY)
+    if isinstance(spooled, SpooledRequestBody):
+        if spooled.size > limit:
+            raise HTTPException(status_code=413, detail=f"request body exceeds {limit} byte limit")
+        if spooled.path.exists():
+            return spooled.path, spooled.size, False
+    fd, tmp_name = tempfile.mkstemp(prefix="scout-upload-")
+    tmp_path = Path(tmp_name)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(
+                        status_code=413, detail=f"request body exceeds {limit} byte limit"
+                    )
+                handle.write(chunk)
+            handle.flush()
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return tmp_path, total, True
 
 
 def _service_from_request(request: Request) -> ScoutService:
@@ -662,18 +712,27 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
 
     @app.post("/api/cases/import", dependencies=[Depends(require_admin)])
     async def import_case(request: Request) -> dict[str, Any]:
-        body = await _read_limited_body(request, BUNDLE_BODY_LIMIT)
-        if not body:
-            raise ValueError("empty case bundle body")
-        service_obj = current_service(request)
+        upload_path, upload_size, owns_upload = await _spool_limited_body(
+            request, BUNDLE_BODY_LIMIT
+        )
+        try:
+            if upload_size == 0:
+                raise ValueError("empty case bundle body")
+            service_obj = current_service(request)
 
-        def _import_guarded() -> Any:
-            with service_obj._mutation_guard():
-                return service_obj.import_case(body)
+            def _import_guarded() -> Any:
+                with service_obj._mutation_guard():
+                    return service_obj.import_case(upload_path)
 
-        case = await run_in_threadpool(_import_guarded)
-        payload: dict[str, Any] = case.model_dump(mode="json")
-        return payload
+            case = await run_in_threadpool(_import_guarded)
+            payload: dict[str, Any] = case.model_dump(mode="json")
+            return payload
+        finally:
+            if owns_upload:
+                try:
+                    upload_path.unlink()
+                except OSError:
+                    pass
 
     @app.get("/api/cases/{case_id}", dependencies=[Depends(require_token)])
     def get_case(case_id: str, request: Request) -> dict[str, Any]:
@@ -987,10 +1046,15 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         dependencies=[Depends(require_token)],
     )
     def get_evidence_raw(case_id: str, evidence_id: str, request: Request) -> Response:
-        raw, _content_type = current_service(request).get_evidence_raw(case_id, evidence_id)
+        service_obj = current_service(request)
+        store = service_obj.manager.get_store(case_id)
+        record = store.get_evidence(evidence_id)
+        if record is None:
+            raise KeyError(f"evidence not found: {evidence_id}")
+        blob_path = store.blobs.verified_path(record.blob_ref)
         safe_name = sanitize_filename(evidence_id).replace('"', "")
-        return Response(
-            content=raw,
+        return FileResponse(
+            blob_path,
             media_type="application/octet-stream",
             headers={
                 "Content-Disposition": f'attachment; filename="evidence-{safe_name}.bin"',
@@ -1010,17 +1074,26 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         actor: Annotated[ActorContext, Depends(require_analyst)],
         source: str | None = None,
     ) -> dict[str, Any]:
-        body = await _read_limited_body(request, _attachment_body_limit())
-        service_obj = current_service(request)
-        record = await run_in_threadpool(
-            service_obj.add_attachment,
-            case_id,
-            filename,
-            body,
-            source=source,
-            operator=actor.id,
+        upload_path, _upload_size, owns_upload = await _spool_limited_body(
+            request, _attachment_body_limit()
         )
-        return record.model_dump(mode="json")
+        try:
+            service_obj = current_service(request)
+            record = await run_in_threadpool(
+                service_obj.add_attachment,
+                case_id,
+                filename,
+                upload_path,
+                source=source,
+                operator=actor.id,
+            )
+            return record.model_dump(mode="json")
+        finally:
+            if owns_upload:
+                try:
+                    upload_path.unlink()
+                except OSError:
+                    pass
 
     @app.get("/api/cases/{case_id}/attachments", dependencies=[Depends(require_token)])
     def list_attachments(case_id: str, request: Request) -> list[dict[str, Any]]:
@@ -1043,10 +1116,15 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         dependencies=[Depends(require_token)],
     )
     def get_attachment_raw(case_id: str, attachment_id: str, request: Request) -> Response:
-        raw, record = current_service(request).get_attachment_raw(case_id, attachment_id)
+        service_obj = current_service(request)
+        store = service_obj.manager.get_store(case_id)
+        record = store.get_attachment(attachment_id)
+        if record is None:
+            raise KeyError(f"attachment not found: {attachment_id}")
+        blob_path = store.blobs.verified_path(record.blob_ref)
         safe_name = sanitize_filename(record.filename).replace('"', "")
-        return Response(
-            content=raw,
+        return FileResponse(
+            blob_path,
             media_type="application/octet-stream",
             headers={
                 "Content-Disposition": f'attachment; filename="{safe_name}"',
@@ -1395,16 +1473,32 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     @app.get("/api/cases/{case_id}/export", dependencies=[Depends(require_analyst)])
     async def export_case(case_id: str, request: Request, redact: bool = False) -> Response:
         service_obj = current_service(request)
-        bundle = await run_in_threadpool(service_obj.export_case, case_id, redact_evidence=redact)
         suffix = "-redacted" if redact else ""
-        return Response(
-            content=bundle,
+
+        def _build_export_file() -> tuple[Path, Path]:
+            tmp_dir = Path(tempfile.mkdtemp(prefix="scout-export-"))
+            archive_path = tmp_dir / f"{case_id}{suffix}-scout-bundle.zip"
+            try:
+                service_obj.export_case(case_id, redact_evidence=redact, output_path=archive_path)
+                try:
+                    os.chmod(archive_path, 0o600)
+                except OSError:
+                    pass
+            except BaseException:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise
+            return tmp_dir, archive_path
+
+        tmp_dir, archive_path = await run_in_threadpool(_build_export_file)
+        return FileResponse(
+            archive_path,
             media_type="application/zip",
             headers={
                 "Content-Disposition": (
                     f'attachment; filename="{case_id}{suffix}-scout-bundle.zip"'
                 )
             },
+            background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
         )
 
     @app.post("/api/prune")
