@@ -43,8 +43,9 @@ Local runtime:
 - `SCOUT_ALLOW_REMOTE_UI` / `--allow-remote-ui` — explicit opt-in required for
   non-loopback binding; off by default because the served page embeds the local
   owner token. Keep loopback only unless behind SSH tunneling, Tailscale ACLs,
-  or an authenticated reverse proxy (the Docker image opts in internally for
-  `0.0.0.0` while Compose publishes only `127.0.0.1:8765`).
+  or an authenticated reverse proxy. The Docker image binds `0.0.0.0` inside the
+  container and requires `SCOUT_ALLOW_REMOTE_UI=1` (set by `docker-compose.yml`,
+  which publishes only `127.0.0.1:8765`).
 
 Opt-in contentless watchlist notifications (all optional; Telegram takes
 priority over SMTP when completely configured):
@@ -85,11 +86,13 @@ as shown in `deploy/windows/README.md`.
   registry digests, installs dependencies from `uv.lock` via
   `uv sync --frozen --no-dev`, separates the dependency layer from the source
   copy, runs as non-root UID `10001`, and defines a `HEALTHCHECK` against
-  `/api/health`. The container command binds `0.0.0.0` inside the container and
-  explicitly opts in with `--allow-remote-ui` (keep host publishing restricted
-  to loopback via the Compose port mapping, or place remote access behind SSH
-  tunneling/Tailscale/an authenticated reverse proxy). Custom container commands
-  binding beyond loopback must also pass `--allow-remote-ui` or set
+  `/api/health`. The container command binds `0.0.0.0` inside the container, so
+  non-loopback serving requires explicit opt-in via `SCOUT_ALLOW_REMOTE_UI=1` or
+  `--allow-remote-ui` (the UI embeds the local owner token). `docker-compose.yml`
+  sets `SCOUT_ALLOW_REMOTE_UI=1` while publishing only `127.0.0.1:8765`; keep
+  host publishing restricted to loopback or place remote access behind SSH
+  tunneling/Tailscale/an authenticated reverse proxy. Custom container commands
+  binding beyond loopback must pass `--allow-remote-ui` or set
   `SCOUT_ALLOW_REMOTE_UI=1`.
 - `docker-compose.yml` binds only `127.0.0.1:8765`, runs with a read-only root
   filesystem, a `noexec,nosuid,nodev` `/tmp` tmpfs, `cap_drop: ["ALL"]`,
