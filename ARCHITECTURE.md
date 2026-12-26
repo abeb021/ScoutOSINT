@@ -24,10 +24,10 @@ Core invariants:
 | Path | Responsibility |
 | --- | --- |
 | `src/scout/domain/` | Strict Pydantic contracts: `case`, `events`, `evidence`, `research_map` (nodes/edges/identity entities including optional `platform_evidence`), `tools` (manifests/classes/noise/rate limits), `policy` (autonomy/rules/decisions), `attachment`, `export`. |
-| `src/scout/store/` | `StoreManager` + per-case `CaseStore` (SQLite WAL, optional SQLCipher via `SCOUT_DB_PASSPHRASE`), append-only hash-chained events, projections/research maps, branches/forks, runs/approvals, content-addressed `BlobStore` (`blobs/sha256/<prefix>/<hash>`; plaintext `0600` files), schema migrations, export/import bundles, and `encryption.py` migration helpers (`scout encrypt`/`decrypt`). |
-| `src/scout/runtime/` | `ScoutService` orchestration, `RunEngine` planner→executor→verifier→reporter loop with citable error-evidence retention, cross-run content-fingerprint dedupe and `existing_evidence` planner context, playbooks, nonce-bounded prompts/schema validation, claim verifier (shorthand ranges/lists, list-length counts, conservative morphology), dossiers, reports (JSON/Markdown/HTML/PDF) with confidence-vs-status clarity, link-chart/diagram exports, redaction, retention/prune, backup/verify, watchlist snapshot/diff gating. |
+| `src/scout/store/` | `StoreManager` + per-case `CaseStore` (SQLite WAL with reused RLock-guarded connection and optional SQLCipher via `SCOUT_DB_PASSPHRASE`), append-only hash-chained events with in-process event version/subscriber notifications, incrementally maintained research-map projections with cache invalidation, branches/forks, runs/approvals, content-addressed `BlobStore` (`blobs/sha256/<prefix>/<hash>`; plaintext `0600` files), schema migrations, export/import bundles (including metadata-only redacted copies), and `encryption.py` standard-KDF SQLCipher migration helpers (`scout encrypt`/`decrypt`, legacy raw-key upgrade). |
+| `src/scout/runtime/` | `ScoutService` orchestration (single-writer data lock, restore hooks, bounded shutdown, revision-keyed dossier/report caches), `RunEngine` planner→executor→verifier→reporter loop with citable error-evidence retention, tool-argument redaction and HMAC cache keys, cross-run content-fingerprint dedupe and `existing_evidence` planner context, playbooks, nonce-bounded prompts/schema validation, claim verifier (shorthand ranges/lists, list-length counts, conservative morphology), dossiers, reports (JSON/Markdown/HTML/PDF) with confidence-vs-status clarity, link-chart/diagram exports, redaction, retention/prune, backup/verify, watchlist snapshot/diff gating. |
 | `src/scout/policy/` | Deterministic `PolicyEngine` evaluating tool manifests against autonomy mode, explicit allow/ask/deny rules, budgets, rate limits, and URL risk reasons. |
-| `src/scout/tools/` | Stdio JSON-RPC MCP `MCPGateway`, server configs and env placeholders, sandbox launch (`direct`/`bubblewrap`/`docker`), output schema validation/caps, circuit breakers/rate limits, `CachingMCPGateway` for reproducible live benchmarks. |
+| `src/scout/tools/` | Stdio JSON-RPC MCP `MCPGateway`, server configs and env placeholders, sandbox launch (`direct`/`bubblewrap`/`docker`; new configs default to `bubblewrap` with `allow_network=False`, Docker defaults to read-only/non-root/512 MB/1 CPU/128 PIDs/network `none` unless opted in), output schema validation/caps, circuit breakers/rate limits, `CachingMCPGateway` for reproducible live benchmarks. |
 | `src/scout/providers/` | `LLMProvider` adapters: OpenAI-compatible (DeepSeek/OpenRouter/Ollama/vLLM/etc.), Anthropic Messages, OpenCode API/legacy command, deterministic `web-local`/`DemoProvider`/`ScriptedProvider` test aids, provider profiles and write-only secret storage. |
 | `src/scout/mcp_config.py` | Local MCP server config store (`<data_dir>/mcp_servers.json`), templates, validation/testing, placeholder-only secret references. |
 | `src/scout/web_tools/` + `web_mcp/` | Public web `web_search` and SSRF-safe `web_fetch` with direct/crawl lanes, crawl-lane `robots.txt`, per-host rate limiting, bounded shared-server TTL cache, Wikipedia/Wikidata/GitHub, crt.sh, Wayback, Shodan InternetDB, RDAP IP tools and their stdio MCP server. |
@@ -36,7 +36,7 @@ Core invariants:
 | `src/scout/intel_tools/` + `intel_mcp/` | Extended source server: Tranco rank, URLhaus host reputation, hashed-email Gravatar, keys.openpgp.org PGP, mail-provider/BIMI/SPF/DMARC profile, website fingerprint (headers/tech/favicon hash/analytics IDs), keyed on-chain scam reports, and active-gated handle presence + TCP port check (public-target bounded). |
 | `src/scout/mcp_fixture/` | Deterministic synthetic fixture MCP server used by hermetic tests, benchmarks, and offline demos. |
 | `src/scout/mcp_server/` | Scout-as-MCP-server exposing cases, maps, runs, approvals, dossiers, diagrams, skills, entities/relationships, and benchmark runs to external MCP clients over stdio. |
-| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts), DNS-pinned HTTP transport, bounded HTTP helpers, safe XML parsing (DTD/entity rejection), atomic file writes, sandbox env scrubbing. |
+| `src/scout/security/` | URL risk assessment (shorteners, raw IPs, punycode, userinfo, suspicious TLDs, dangerous extensions, non-standard ports, internal hosts), DNS-pinned HTTP transport, bounded HTTP helpers, safe XML parsing (DTD/entity rejection), atomic file writes, sandbox env scrubbing, exclusive single-writer data-directory lock (`data_lock.py`). |
 | `src/scout/attachment_sandbox.py` | Safe attachment filename/type checks, static risk analysis (magic/type mismatch, double extensions, macro/script/executable/PDF flags, archive entries, extracted indicators), and isolated Docker/bubblewrap command execution. |
 | `src/scout/identity.py`, `identity_signals.py`, `identity_images.py`, `pivot.py`, `target_classifier.py` | Signal-weighted candidate matcher (strong/medium/weak/negative catalog, noisy-OR/negatives, rarity, Jaro-Winkler+Soundex safeguards, path decay, per-signal breakdown; optional embedding), dHash avatar correlation, bounded auto/approval-gated pivot engine, and deterministic selector classifier. |
 | `src/scout/benchmarks/` | Hermetic `runner.py`, live-web-style `live.py`, provenance-tagged task loading `tasks.py`. |
@@ -46,7 +46,7 @@ Core invariants:
 | `src/scout/web/static/` | Self-contained HTML/CSS/ES-module JS UI (no runtime build step): single `js/app.js` module entry with explicit imports, routed chat workspace + watchlists view, dark/light themes, SSE live updates, global search, artifacts tabs (Dossier, Map, Link chart, Evidence, Approvals, Runs, Report, Benchmark, Team), identity edit/merge/media, modals, providers/MCP managers, keyed chat reconciliation/render caching, responsive/touch-safe layout and reduced-motion handling. |
 | `src/scout/knowledge/` | Built-in MIT-attributed OSINT methodology skills pack (`skills.json`). |
 | `src/scout/team.py` | Local member roles (`admin`/`analyst`/`viewer`) with hashed tokens in `<data_dir>/team.json` (mode 0600); owner implicit via local API token. |
-| `src/scout/sdk.py`, `cli.py`, `doctor.py`, `observability.py`, `backup.py` | Local Python client SDK, `scout` CLI (serve/benchmark/mcp-server/connect/cases/runs/exports/team/diagnostics/backup/prune/encrypt/decrypt/classify), preflight doctor, JSONL diagnostics, backup/restore/verify. |
+| `src/scout/sdk.py`, `cli.py`, `doctor.py`, `observability.py`, `backup.py` | Local Python client SDK (honors `SCOUT_DATA_DIR` for default token path), `scout` CLI (serve/init/benchmark/mcp-server/connect/cases/runs/exports/team/diagnostics/backup/prune/encrypt/decrypt/classify; confirmed `encrypt`/`decrypt` require `--yes`), preflight doctor, field-redacted bounded JSONL diagnostics, validated atomic backup/restore/verify. |
 
 ## Runtime topology
 
@@ -73,10 +73,17 @@ Core invariants:
 
 `scout serve` creates one `ScoutService` bound to a data directory (default
 `~/.local/share/scout`, override `SCOUT_DATA_DIR`). The service load is protected
-by a non-blocking file lock; a second process does not interrupt in-flight runs.
-A gateway reload swaps server configs under a lock/ref-counted call proxy so
-background run threads do not talk to a closed gateway. `scout mcp-server` runs
-Scout as a separate stdio MCP server against the same local data model.
+by a non-blocking exclusive advisory `flock` (`DataDirLock`) so only one
+write-enabled service or maintenance process owns the directory at a time; a
+second `serve`/`init`/`prune` or standalone `backup`/`restore`/`encrypt`/`decrypt`
+process is refused (`DataDirectoryLockedError`) instead of racing recovery or
+mutations, and a server's own HTTP backup/restore routes reuse the held lock via
+a maintenance context. A gateway reload swaps server configs under a lock with a
+ref-counted call proxy so background run threads keep using the old gateway until
+in-flight calls finish and closure is deferred. `scout mcp-server` runs Scout as
+a separate stdio MCP server against the same local data model, read-only by
+default (write/approval/unrestricted tools require explicit flags or env
+opt-ins and an approval credential).
 
 ## Data flow: investigation run
 
@@ -125,9 +132,10 @@ Under `<data_dir>/`:
   runs, approvals (WAL mode; SQLCipher-encrypted when `SCOUT_DB_PASSPHRASE` is set).
 - `cases/<case_id>/blobs/sha256/<prefix>/<hash>` — raw evidence bytes, verified
   by SHA-256 on read (plaintext `0600` files; not encrypted by SQLCipher mode).
-- `scout encrypt`/`scout decrypt --yes` migrate all case databases for a data dir
-  between plaintext SQLite and SQLCipher; export bundles stay portable plaintext
-  and import re-encrypts when a passphrase is configured.
+- `scout encrypt --yes`/`scout decrypt --yes` migrate all case databases for a
+  data dir between plaintext SQLite and SQLCipher (standard passphrase KDF with
+  legacy raw-key databases verified/migrated transparently); export bundles stay
+  portable plaintext and import re-encrypts when a passphrase is configured.
 - `api_token` — per-install local API token (mode 0600, injected into served
   index HTML; excluded from backups).
 - `team.json` — local members/roles/hashed tokens (mode 0600).
@@ -135,29 +143,86 @@ Under `<data_dir>/`:
   local API keys (mode 0600; secrets excluded from API responses/logs/backups).
 - `mcp_servers.json` — configured MCP servers (env placeholder references and
   metadata; mode 0600).
-- `logs/scout.jsonl` — local diagnostic/audit log (no telemetry).
+- `logs/scout.jsonl` — local diagnostic/audit log (bounded, field-redacted and
+  truncated before persistence; no telemetry).
 - `benchmark_results.json`, `benchmark_live_results.json`,
   `benchmarks/live_cache/` — latest benchmark results, cache, snapshot
   manifests, and case bundles.
 - Export/backup zips contain case data and an integrity manifest;
   `backup.py` restores only allowlisted paths and excludes tokens/logs.
-- `.scout.lock` — advisory exclusive `flock` held by the single write-enabled
-  `ScoutService` or maintenance process. A second service on the same data dir is
-  refused (`DataDirectoryLockedError`) instead of racing recovery/mutations;
-  CLI encrypt/decrypt/backup/restore acquire the same lock and fail cleanly while
-  a server holds it. The HTTP backup route reuses the running service's held lock.
-- Restore quiesces live work first (stop scheduler/auto-prune, cancel/join active
-  runs with a bounded timeout, close cached SQLite stores/media cache), blocks
-  mutations while files swap, then reloads stores/team/providers/MCP gateway/
-  redactor and restarts schedulers (rolling back service references on failure).
-- `ScoutService.close()` is idempotent: it signals engine stopping checks,
-  cancels/joins worker threads with a timeout, interrupts MCP child processes,
-  closes cached stores/media proxy/provider/gateway resources, and releases the
-  data-dir lock last.
+- The advisory exclusive lock lives at `.scout.lock` inside an existing data
+  directory (a path-derived `.scout-lock-<digest>` sidecar in the nearest existing
+  ancestor is used when the target directory does not yet exist, so validation
+  failures never create target directories). It is held by the single
+  write-enabled `ScoutService` or maintenance process, with in-process ownership
+  tracking so two services in one process also conflict. A second service on the
+  same data dir is refused (`DataDirectoryLockedError`); CLI
+  encrypt/decrypt/backup/restore and secondary serve/init/prune processes acquire
+  the same lock and fail cleanly while a server holds it. The HTTP backup/restore
+  routes reuse the running service's held lock through `data_lock.maintenance()`.
+- Restore runs through explicit service hooks: `begin_restore()` sets a restore
+  gate that blocks new mutations, waits for in-flight ones, stops the
+  scheduler/auto-prune, cancels active runs and joins worker threads up to
+  `SCOUT_SHUTDOWN_TIMEOUT_SECONDS`, then closes cached SQLite stores/media cache.
+  `restore_backup` separately validates the entire archive (allowlisted paths,
+  no symlinks/traversal/duplicates, size caps, canonical config JSON) before
+  staging and committing per-file atomic replacements with rollback on failure,
+  deleting stale SQLite WAL/SHM/journal sidecars for restored databases, and
+  preserving old service references. `finish_restore()` rebuilds and swaps
+  stores, watchlists, team, provider config/store, MCP config/gateway, redactor,
+  retention/provider settings and restarts schedulers; any failure restores the
+  prior refs (`abort_restore()`) and releases the gate.
+- `ScoutService.close()` is idempotent: it sets stopping flags, cancels active
+  runs, joins worker threads within `SCOUT_SHUTDOWN_TIMEOUT_SECONDS` (default
+  2s) so a blocked provider cannot hang shutdown, closes cached stores, media
+  proxy, provider and gateway/retired gateway resources, and releases the
+  data-dir lock last. Late worker completions check stopping flags and do not
+  write after close.
 
 Branches are event-log projections filtered by `branch_id`. Forking copies the
 current map state into a new branch; merging applies new/updated nodes and edges
 back to the main map with branch/event metadata.
+
+## Performance, caching, and notifications
+
+- **Store connections and map projection:** each `CaseStore` reuses one
+  RLock-guarded SQLite/SQLCipher connection and transaction helper instead of
+  reopening per call (explicit close/invalidate resets it); read-only listing
+  construction avoids creating directories or running migrations. Research-map
+  projections are cached incrementally per `(case_id, branch_id)` with node/edge
+  adjacency updated on appended events and selective invalidation when relevant
+  events arrive or a branch cache is cleared. `StoreManager.invalidate()` /
+  service restore/close closes cached stores and clears projection caches.
+- **Search caches:** search uses process-local, bounded LRU/character-budget
+  caches scoped per store manager: per-case corpus documents, evidence-prefix
+  reads keyed by blob path + stat signature, and query results keyed by case
+  revisions with a 60s TTL. Entries are validated against per-case revision
+  signatures (latest sequence + SQLite/WAL file state) so mutations are visible;
+  bounded top-k ranking uses a heap and `clear_search_cache(manager)` drops all
+  cached state.
+- **Service dossier/report caches and bounded reads:** `build_dossier` and
+  non-recording `build_report` cache results on the store keyed by
+  `(case_id, branch_id, render_revision)` where the revision includes
+  `latest_seq()` plus DB/WAL file mtime/size (max 8 entries, deep-copied on
+  return). Evidence previews/dossiers load only bounded `read_prefix` slices
+  rather than whole blobs; report generation streams events once while verifying
+  the event chain and memoizes blob-existence checks.
+- **Media cache and concurrency:** the media proxy keeps an on-disk bounded LRU
+  cache (`media_cache/objects` + `meta`) with digest deduplication, atomic writes,
+  metadata reload on external changes, and `purge_expired` for retention. Per-URL
+  flight coordination coalesces concurrent fetches, cache hits skip DNS
+  resolution/connect-time validation, and cache misses use the SSRF-safe
+  DNS-pinned client and verification.
+- **SSE notifications and compact API payloads:** appending an event advances an
+  in-process event version, notifies condition waiters, and invokes registered
+  subscribers; the SSE endpoint subscribes per stream, wakes via an `asyncio`
+  event on append (with a fallback poll interval for cross-process writes),
+  drains event batches up to the batch limit, caches terminal-run checks using
+  indexed queries, and exits on terminal event/timeout/disconnect. Blocking API
+  store/backup/import/report/export/restore operations run in the threadpool so
+  `/api/health` stays responsive; run list endpoints accept
+  `include_checkpoint=false` to omit large checkpoint payloads (default remains
+  full) while preserving pagination/ordering.
 
 ## MCP gateway and runtime boundary
 
@@ -185,10 +250,16 @@ restricted-mode policy/approvals) and the intel server
 
 - **EvidenceRecord** ties raw content (`blob_ref`/`sha256`/`size_bytes`) to
   `source_url`, `retrieved_at`, `content_type`, `tool_call_id`, `tool_inputs`,
-  `parser_version`, retention metadata, and redaction names. Failed/error tool
-  calls (`ToolGatewayError`: HTTP 404/502, MCP `isError`, validation errors)
-  persist a bounded (<=16 KB) redacted JSON error payload with tool metadata,
-  error text, and bounded arguments so those outcomes are citable evidence.
+  `parser_version`, retention metadata, and redaction names. Tokens/URLs/
+  sensitive argument keys in persisted tool-call requests, approval records,
+  evidence metadata, checkpoints, model-turn excerpts, and error payloads are
+  redacted/bounded before storage; raw pending-approval arguments stay only in a
+  bounded in-memory cache, and completed-call checkpoint keys are HMAC-SHA256
+  signatures (optional `SCOUT_TOOL_CALL_HMAC_KEY`, else random per process).
+  Failed/error tool calls (`ToolGatewayError`: HTTP 404/502, MCP `isError`,
+  validation errors) persist a bounded (<=16 KB) redacted JSON error payload
+  with tool metadata, error text, and bounded arguments so those outcomes are
+  citable evidence.
   Cross-run dedupe fingerprints stored content after stripping volatile fetch
   envelope timestamps; an identical tool/source + arguments + fingerprint reuses
   the existing EvidenceRecord/node/blob and marks `deduplicated` /
@@ -217,13 +288,24 @@ restricted-mode policy/approvals) and the intel server
   review-status counts and explain the two axes; `platform_evidence` is
   exported in entity JSON/Markdown.
 - **Redaction** runs configured presets/custom regexes before evidence/log
-  retention and supports redacted case export: blobs are omitted, textual
-  metadata across case/events/evidence/attachments/runs/approvals/map is
-  redacted (plus sensitive argument-key values), the exported event chain is
-  recomputed for the redacted copy, and `REDACTION_NOTICE.txt` documents the
-  policy. Retention pruning deletes expired evidence rows/blobs, scrubs
-  matching run-checkpoint excerpts, and clears older media-cache entries while
-  preserving immutable hash-chained event history as derived case history.
+  retention and supports redacted case export: raw evidence/attachment blobs are
+  omitted, textual metadata across case/events/evidence/attachments/runs/
+  approvals/map is redacted (plus values under sensitive argument keys replaced
+  with `[REDACTED:sensitive_argument]`), the exported event chain is recomputed
+  over redacted payloads so the archive imports/verifies as a self-consistent
+  metadata-only redacted copy, and `REDACTION_NOTICE.txt` documents rules,
+  matches, omissions, protected IDs/hashes, and residual limitations. Import
+  accepts this redacted metadata-only bundle. Retention pruning skips cases with
+  active runs, deletes expired evidence rows and unreferenced blobs (attachment-
+  referenced blobs stay), records metadata-only `evidence_pruned` tombstones,
+  scrubs run-checkpoint observation excerpts and completed-call cache entries
+  referencing pruned evidence, and clears media-cache entries older than the
+  prune cutoff when anything is pruned. Existing hash-chained events (including
+  `evidence_stored` metadata, model-turn response excerpts, and tombstones) and
+  findings/claims/notes remain as immutable derived case history until case
+  deletion, so pruning is evidence erasure rather than full case erasure.
+  Diagnostics JSONL entries are field-redacted/truncated before persistence, and
+  diagnostics/config/MCP-config/team/verify routes are admin-gated.
 
 ## Identity graph and link chart
 
@@ -273,16 +355,24 @@ Mermaid, and standalone SVG (including evidence IDs and identity fields).
 - **Watchlist notification boundary:** change notifications are opt-in and
   structurally contentless — the notifier API receives only the target name and
   sends a fixed "changed" message (no findings/report/evidence content) via
-  Telegram or SMTP; failures are swallowed without blocking change persistence.
+  Telegram or SMTP; SMTP port 465 uses implicit TLS (`SMTP_SSL`), other ports
+  require STARTTLS before login/sending, and failures are swallowed without
+  blocking change persistence or sending credentials/content.
 - **At-rest encryption boundary:** SQLCipher protects case databases when
-  `SCOUT_DB_PASSPHRASE` is set; evidence blobs remain plaintext under `0700` case
-  dirs / `0600` files, and the passphrase is not stored by Scout.
-- **Untrusted MCP code** is launched with placeholders only, optional
-  bubblewrap/Docker isolation, schema/caps; failed/error tool outputs are
-  retained only as bounded, redacted evidence (sensitive argument keys
-  redacted); attachments are statically analyzed and only executed in explicit
-  isolated Docker/bubblewrap sandboxes (network disabled, read-only root,
-  capabilities dropped) — never in static mode.
+  `SCOUT_DB_PASSPHRASE` is set using SQLCipher's standard PBKDF2-HMAC-SHA512
+  passphrase KDF; legacy raw-key databases are verified and transparently
+  migrated. Evidence blobs remain plaintext under `0700` case dirs / `0600`
+  files, and the passphrase is not stored by Scout.
+- **Untrusted MCP code** is launched with placeholders only; new configs
+  default to bubblewrap without network (Docker defaults to non-root/read-only
+  root/limits/network `none`), built-in templates explicitly set their modes,
+  and schemas/caps apply; bubblewrap `allow_network=true` shares the host network
+  namespace (logged warning). Failed/error tool outputs are retained only as
+  bounded, redacted evidence (sensitive argument keys redacted); attachments are
+  statically analyzed and only executed in explicit isolated Docker/bubblewrap
+  sandboxes (network disabled, read-only root, capabilities dropped) — never in
+  static mode. Scout's own `mcp-server` surface is read-only until explicit
+  write/unrestricted opt-ins and an approval credential are configured.
 - **Local auth/RBAC** uses a per-install token, team roles, and audit logging
   for mutations; default bind is localhost. There is no hosted account/telemetry.
 - **No anonymity/authorization promise**: third-party providers see queries and
@@ -295,9 +385,10 @@ Mermaid, and standalone SVG (including evidence IDs and identity fields).
 token injected into a meta tag and nonce CSP, and mounts `/static` for
 CSS/JS/HTML assets. There is no frontend build or bundler at runtime:
 `index.html` loads a single ES-module entry (`<script type="module"
-src="/static/js/app.js">`), and the 23 static JS modules use explicit
+src="/static/js/app.js">`), and the static JS modules under `js/` use explicit
 imports/exports with shared helpers/state in `core.js` (only documented
-`window.scoutLegacyHooks` compatibility remains). The sidebar lists sessions;
+`window.scoutLegacyHooks` compatibility remains; top-level `static/app.js` is a
+compatibility shim). The sidebar lists sessions;
 the main workspace switches chat and the artifacts pane (Dossier, Research map,
 Link chart, Evidence, Approvals, Runs & replay, Report, Benchmark, Team).
 Smoothness/mobile work includes keyed chat-node reconciliation, per-panel render

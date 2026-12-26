@@ -63,6 +63,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from .api.app import create_app
     from .api.security_middleware import allowed_hosts_from_env
     from .runtime.service import ScoutService
+    from .security.data_lock import DataDirectoryLockedError
 
     host = str(args.host)
     allow_remote = bool(getattr(args, "allow_remote_ui", False)) or _env_flag(REMOTE_UI_ENV)
@@ -84,7 +85,11 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         )
     allowed_hosts_from_env()
 
-    service = ScoutService(data_dir=args.data_dir)
+    try:
+        service = ScoutService(data_dir=args.data_dir)
+    except DataDirectoryLockedError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     app = create_app(service)
     print(f"Scout AI local server: http://{args.host}:{args.port}")
     print(f"Local data dir: {service.data_dir}")
@@ -98,8 +103,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 def _cmd_init(args: argparse.Namespace) -> int:
     from .runtime.service import ScoutService
+    from .security.data_lock import DataDirectoryLockedError
 
-    service = ScoutService(data_dir=args.data_dir, auto_prune=False)
+    try:
+        service = ScoutService(data_dir=args.data_dir, auto_prune=False)
+    except DataDirectoryLockedError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     try:
         payload: dict[str, Any] = {
             "data_dir": str(service.data_dir),
@@ -235,6 +245,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
 
     from .providers.demo import DemoProvider
     from .runtime.service import ScoutService
+    from .security.data_lock import DataDirectoryLockedError
 
     if not args.dry_run and not args.yes:
         print("Refusing to prune without --yes (or use --dry-run).", file=sys.stderr)
@@ -244,12 +255,16 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         or os.environ.get("SCOUT_DATA_DIR")
         or (Path.home() / ".local" / "share" / "scout")
     ).expanduser()
-    service = ScoutService(
-        data_dir=data_dir,
-        provider=DemoProvider(),
-        token="cli-prune-token",
-        auto_prune=False,
-    )
+    try:
+        service = ScoutService(
+            data_dir=data_dir,
+            provider=DemoProvider(),
+            token="cli-prune-token",
+            auto_prune=False,
+        )
+    except DataDirectoryLockedError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     try:
         result = service.prune_expired(
             case_id=args.case_id,
@@ -300,8 +315,18 @@ def _cmd_restore(args: argparse.Namespace) -> int:
 
 
 def _cmd_encrypt(args: argparse.Namespace) -> int:
-    from .store.case_store import encrypt_data_dir
+    from .store.case_store import encrypt_data_dir, resolve_passphrase
 
+    if resolve_passphrase() is None:
+        print(
+            "Error: encryption passphrase is not set; export SCOUT_DB_PASSPHRASE "
+            "with the passphrase to use for the case databases.",
+            file=sys.stderr,
+        )
+        return 1
+    if not args.yes:
+        print("Refusing to encrypt without --yes.", file=sys.stderr)
+        return 2
     try:
         result = encrypt_data_dir(_resolve_data_dir(args.data_dir))
     except (ValueError, RuntimeError, OSError) as exc:
@@ -799,7 +824,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Encrypt case databases at rest with SQLCipher (uses SCOUT_DB_PASSPHRASE)",
     )
     encrypt.add_argument("--data-dir", default=None)
-    encrypt.add_argument("--yes", action="store_true", help="Confirm in-place encryption")
+    encrypt.add_argument(
+        "--yes", action="store_true", help="Confirm in-place encryption (required)"
+    )
     encrypt.set_defaults(func=_cmd_encrypt)
 
     decrypt = sub.add_parser(
@@ -807,7 +834,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Decrypt case databases to plaintext SQLite (uses SCOUT_DB_PASSPHRASE)",
     )
     decrypt.add_argument("--data-dir", default=None)
-    decrypt.add_argument("--yes", action="store_true", help="Confirm in-place decryption")
+    decrypt.add_argument(
+        "--yes", action="store_true", help="Confirm in-place decryption (required)"
+    )
     decrypt.set_defaults(func=_cmd_decrypt)
 
     verify = sub.add_parser("verify", help="Verify event chains and blob integrity")

@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
+from scout import __version__
 from scout.web_mcp import server as web_server
 from scout.web_tools import (
     USER_AGENT,
@@ -798,7 +799,10 @@ def test_mcp_server_initialize_list_and_tool_dispatch(
     assert init_response is not None
     assert init_response["result"]["protocolVersion"] == "2024-11-05"
     assert init_response["result"]["capabilities"] == {"tools": {}}
-    assert init_response["result"]["serverInfo"]["name"] == "scout-web-mcp"
+    assert init_response["result"]["serverInfo"] == {
+        "name": "scout-web-mcp",
+        "version": __version__,
+    }
 
     ping = web_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})
     assert ping is not None

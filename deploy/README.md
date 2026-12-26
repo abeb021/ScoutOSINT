@@ -18,6 +18,15 @@ disables it. The built-in scheduler is preferred over external cron because it
 runs under the service's data lock and uses the same opt-in notifier
 configuration.
 
+Scout holds an exclusive advisory `flock` for a data directory while a service
+or maintenance command is active (normally `<data_dir>/.scout.lock`; a
+path-derived sidecar in the nearest existing ancestor is used before the data
+directory exists). Keep only one live service per data directory: a second
+`serve`/`init`/`prune` or standalone `backup`/`restore`/`encrypt`/`decrypt`
+refuses cleanly rather than racing writes or recovery. Stop the service before
+running standalone maintenance commands when using systemd, Task Scheduler, or
+cron.
+
 ## Environment variables
 
 Local runtime:
@@ -25,11 +34,17 @@ Local runtime:
 - `SCOUT_DATA_DIR` — local data directory (default `~/.local/share/scout`).
 - `SCOUT_MCP_CONFIG` — optional explicit MCP server config path.
 - `SCOUT_ALLOWED_HOSTS` — comma-separated Host header allowlist (local default
-  `127.0.0.1,localhost`).
+  `localhost,127.0.0.1,[::1]`; wildcard `*` is rejected/ignored, Host validation
+  stays enabled).
 - `SCOUT_WATCHLIST_INTERVAL_SECONDS` — opt-in built-in watchlist scheduler tick
   interval in seconds (also `0`/unset = disabled).
 - `SCOUT_API_TOKEN` — optional API token override; otherwise a local token file
   is created under the data directory.
+- `SCOUT_ALLOW_REMOTE_UI` / `--allow-remote-ui` — explicit opt-in required for
+  non-loopback binding; off by default because the served page embeds the local
+  owner token. Keep loopback only unless behind SSH tunneling, Tailscale ACLs,
+  or an authenticated reverse proxy (the Docker image opts in internally for
+  `0.0.0.0` while Compose publishes only `127.0.0.1:8765`).
 
 Opt-in contentless watchlist notifications (all optional; Telegram takes
 priority over SMTP when completely configured):
@@ -39,9 +54,6 @@ priority over SMTP when completely configured):
 - SMTP: `SCOUT_NOTIFY_SMTP_HOST`, `SCOUT_NOTIFY_SMTP_FROM`,
   `SCOUT_NOTIFY_SMTP_TO`, and optional `SCOUT_NOTIFY_SMTP_USER`,
   `SCOUT_NOTIFY_SMTP_PASSWORD`, `SCOUT_NOTIFY_SMTP_PORT` (default `25`).
-  Port `465` uses implicit TLS (`SMTP_SSL`); all other ports (including `25`
-  and `587`) require a successful STARTTLS handshake before credentials or
-  message content are sent. Failed STARTTLS aborts the notification safely.
   Port `465` uses implicit TLS (`SMTP_SSL`); all other ports (including `25`
   and `587`) require a successful STARTTLS handshake before credentials or
   message content are sent. Failed STARTTLS aborts the notification safely.
@@ -76,7 +88,9 @@ as shown in `deploy/windows/README.md`.
   `/api/health`. The container command binds `0.0.0.0` inside the container and
   explicitly opts in with `--allow-remote-ui` (keep host publishing restricted
   to loopback via the Compose port mapping, or place remote access behind SSH
-  tunneling/Tailscale/an authenticated reverse proxy).
+  tunneling/Tailscale/an authenticated reverse proxy). Custom container commands
+  binding beyond loopback must also pass `--allow-remote-ui` or set
+  `SCOUT_ALLOW_REMOTE_UI=1`.
 - `docker-compose.yml` binds only `127.0.0.1:8765`, runs with a read-only root
   filesystem, a `noexec,nosuid,nodev` `/tmp` tmpfs, `cap_drop: ["ALL"]`,
   `no-new-privileges:true`, PID/memory/CPU limits, and bounded `json-file` log
