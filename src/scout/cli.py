@@ -768,7 +768,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_args(export_case)
     export_case.add_argument("case_id")
     export_case.add_argument("--output", required=True)
-    export_case.add_argument("--redact", action="store_true", help="Omit raw evidence blobs")
+    export_case.add_argument(
+        "--redact",
+        action="store_true",
+        help="Omit raw blobs and redact textual metadata in the exported bundle",
+    )
     export_case.set_defaults(func=_cmd_export_case)
 
     backup = sub.add_parser("backup", help="Create a local backup archive of cases/config")
