@@ -111,7 +111,6 @@
   font-family: var(--sans);
   font-size: 10.5px;
   font-weight: 650;
-  letter-spacing: 0.07em;
   color: var(--faint);
 }
 .search-result {
@@ -212,7 +211,6 @@
   color: var(--faint);
   font-size: 9.5px;
   font-family: var(--sans);
-  letter-spacing: 0.04em;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
@@ -287,7 +285,6 @@
 .evidence-compare-row .lbl {
   font-family: var(--sans);
   font-size: 10px;
-  letter-spacing: 0.04em;
   color: var(--faint);
   overflow-wrap: anywhere;
 }
@@ -306,7 +303,6 @@
   color: var(--amber);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.02em;
   vertical-align: 1px;
 }
 .evidence-compare-col pre.raw { max-height: 260px; }
@@ -420,7 +416,6 @@
   margin: 0 0 6px;
   font-size: 11px;
   font-family: var(--sans);
-  letter-spacing: 0.06em;
   color: var(--faint);
 }
 .branch-diff-list {
@@ -515,7 +510,6 @@
 .timeline-filter-bar label {
   font-family: var(--sans);
   font-size: 10px;
-  letter-spacing: 0.05em;
   color: var(--faint);
 }
 .timeline-filter-bar input,

@@ -36,11 +36,15 @@ async function decideFinding(findingId, decision, note) {
 }
 
 async function loadReport(silent = false) {
-  if (!state.activeCaseId) return;
+  const caseId = state.activeCaseId;
+  if (!caseId) return;
   try {
-    state.report = await api(`/api/cases/${state.activeCaseId}/report?format=json`);
+    const report = await api(`/api/cases/${caseId}/report?format=json`);
+    if (state.activeCaseId !== caseId) return;
+    state.report = report;
     renderReport();
   } catch (error) {
+    if (state.activeCaseId !== caseId) return;
     const container = document.getElementById("report-body");
     if (container && !state.report) {
       container.innerHTML = `
@@ -49,19 +53,26 @@ async function loadReport(silent = false) {
           <br><button type="button" class="btn btn-ghost btn-sm" id="retry-report-btn">Retry</button>
         </div>
       `;
-      container.querySelector("#retry-report-btn")?.addEventListener("click", () => loadReport(false));
+      container.querySelector("#retry-report-btn")?.addEventListener("click", () => {
+        if (state.activeCaseId === caseId) loadReport(false);
+      });
     }
     if (!silent) toast(error.message, true);
   }
 }
 
 async function generateReport() {
+  const caseId = state.activeCaseId;
+  if (!caseId) return;
   try {
-    await api(`/api/cases/${state.activeCaseId}/report/generate`, { method: "POST" });
+    await api(`/api/cases/${caseId}/report/generate`, { method: "POST" });
+    if (state.activeCaseId !== caseId) return;
     toast("Report generation event recorded");
     await loadReport(true);
+    if (state.activeCaseId !== caseId) return;
     await refreshCaseData(true);
   } catch (error) {
+    if (state.activeCaseId !== caseId) return;
     toast(error.message, true);
   }
 }

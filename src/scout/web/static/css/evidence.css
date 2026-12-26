@@ -69,7 +69,6 @@
 }
 .evidence-detail h3 {
   font-size: 11.5px;
-  letter-spacing: 0.07em;
   color: var(--faint);
   margin: 0 0 8px;
 }
@@ -93,7 +92,6 @@
   color: var(--faint);
   font-family: var(--sans);
   font-size: 11px;
-  letter-spacing: 0.05em;
   padding-right: 12px;
 }
 pre.raw {

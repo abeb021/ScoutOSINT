@@ -1,4 +1,4 @@
-import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, safeUrl, state, themeColor, toast } from "./core.js";
+import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, resetRenderCache, safeUrl, state, themeColor, toast } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
 
@@ -2577,6 +2577,7 @@ function initDiagramControls() {
     saveDiagramPositions(state.activeCaseId, layout.positions);
     diagramUi.positions = null;
     diagramUi.autoFitPending = true;
+    resetRenderCache("diagram");
     renderDiagram();
     toast("Columns layout applied");
   });
@@ -2586,6 +2587,7 @@ function initDiagramControls() {
     saveDiagramPositions(state.activeCaseId, layout.positions);
     diagramUi.positions = null;
     diagramUi.autoFitPending = true;
+    resetRenderCache("diagram");
     renderDiagram();
     toast("Force layout applied");
   });

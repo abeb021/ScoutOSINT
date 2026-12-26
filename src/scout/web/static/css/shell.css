@@ -90,15 +90,9 @@
 .brand-copy { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
 .brand-name {
   font-weight: 650;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
   font-size: 13px;
   color: var(--sidebar-text);
-}
-.brand-sub {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: var(--sidebar-muted);
 }
 
 .sidebar-actions { display: flex; flex-direction: column; gap: 6px; }
@@ -377,29 +371,6 @@
   box-shadow: none;
 }
 .empty-card h1 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.1; margin: 10px 0 10px; max-width: 680px; }
-.empty-desc { max-width: 620px; font-size: 14px; line-height: 1.6; color: var(--muted); }
-.empty-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 22px 0 18px; }
-.empty-step {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.empty-step .step-num { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--accent); letter-spacing: 0.06em; }
-.empty-step strong { display: block; font-size: 13px; margin-bottom: 2px; color: var(--text); }
-.empty-step .muted { font-size: 12px; line-height: 1.5; display: block; }
-.empty-points { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 20px; }
-.empty-points span {
-  font-size: 11.5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--muted);
-}
 
 /* Case header / controls ------------------------------------------------ */
 .case-header { padding-bottom: 16px; margin-bottom: 14px; }

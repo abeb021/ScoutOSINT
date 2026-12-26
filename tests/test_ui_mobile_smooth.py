@@ -111,17 +111,22 @@ def test_js_render_and_touch_smoothness_markers() -> None:
     assert "previousNodes" in chat
     assert "requestAnimationFrame" in chat
     assert "visualViewport" in chat
+    assert "closeSidebarDrawer" in chat
+    assert 'workspace.hasAttribute("inert")' in chat
     resize = (STATIC_JS / "resize.js").read_text(encoding="utf-8")
     assert "initViewportHeight" in resize
     assert "--app-height" in resize
     assert 'event.pointerType !== "mouse"' in resize
     assert "visualViewport" in resize
+    assert "closeSidebarDrawer" in resize
     diagram = (STATIC_JS / "diagram.js").read_text(encoding="utf-8")
     assert "moveFrame = requestAnimationFrame" in diagram
     assert "{ passive: true }" in diagram
+    assert 'resetRenderCache("diagram")' in diagram
     map_js = (STATIC_JS / "map.js").read_text(encoding="utf-8")
     assert 'isRenderUnchanged("map"' in map_js
     assert "scheduleUpdate" in map_js
+    assert "timelineFilterCleanup" in map_js
     evidence = (STATIC_JS / "evidence.js").read_text(encoding="utf-8")
     assert 'isRenderUnchanged("evidence-list"' in evidence
     assert 'isRenderUnchanged("evidence-compare"' in evidence

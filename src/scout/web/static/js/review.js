@@ -1,5 +1,5 @@
 import { decideFinding, loadReport, resolveApproval } from "./actions.js";
-import { api, esc, fmtTime, isRenderUnchanged, signatureHash, state, toast } from "./core.js";
+import { api, esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, signatureHash, state, toast } from "./core.js";
 import { refreshCaseData, schedulePoll } from "./shell.js";
 
 function reviewRenderSignature() {
@@ -7,10 +7,14 @@ function reviewRenderSignature() {
     item?.id || "",
     item?.status || "",
     item?.tool_id || "",
+    item?.tool_name || "",
     item?.run_id || "",
     item?.created_at || "",
     item?.rationale || "",
     item?.arguments ? signatureHash(JSON.stringify(item.arguments)) : "",
+    item?.resolved_at || "",
+    item?.resolved_by || "",
+    item?.resolution_note || "",
   ]);
   const mapNodes = Array.isArray(state.map?.nodes) ? state.map.nodes : [];
   const mapEdges = Array.isArray(state.map?.edges) ? state.map.edges : [];
@@ -54,6 +58,7 @@ function reviewRenderSignature() {
           signal?.category ?? "",
           signal?.effective ?? "",
           signal?.negative ? 1 : 0,
+          signal?.explanation ?? "",
         ]).join("|")
       : "",
   ]);
@@ -64,6 +69,7 @@ function reviewRenderSignature() {
     edges,
     candidates,
     Boolean(state.bulkReviewRunning),
+    state.identityError || "",
   ]);
 }
 
@@ -121,8 +127,8 @@ function renderReview(options = {}) {
         <div class="item-card">
           <div class="row wrap">
             ${item.status === "approved"
-              ? `<span class="muted small">${esc(item.status)}</span>`
-              : `<span class="pill fail">${esc(item.status)}</span>`}
+              ? `<span class="muted small">${esc(humanizeStatusLabel(item.status))}</span>`
+              : `<span class="pill fail">${esc(humanizeStatusLabel(item.status))}</span>`}
             <span class="item-card-title">${esc(item.tool_id)}</span>
           </div>
           <div class="item-card-meta">${esc(item.id)}, resolved ${esc(fmtTime(item.resolved_at))} by ${esc(item.resolved_by || "analyst")}</div>
@@ -156,10 +162,18 @@ function renderReview(options = {}) {
 
   const suggestionsBox = document.getElementById("identity-suggestions");
   const suggestions = state.identityCandidates || [];
+  const identityErrorMarkup = state.identityError
+    ? `<div class="empty-note" role="alert">Could not load identity suggestions: ${esc(state.identityError)}<br><button type="button" class="btn btn-ghost btn-sm" id="retry-identity-btn">Retry</button></div>`
+    : "";
+  const bindIdentityRetry = () => {
+    const retry = document.getElementById("retry-identity-btn");
+    if (retry) retry.addEventListener("click", () => { void refreshCaseData(false); });
+  };
   if (!suggestions.length) {
-    suggestionsBox.innerHTML = `<div class="empty-note">No identity suggestions.</div>`;
+    suggestionsBox.innerHTML = identityErrorMarkup || `<div class="empty-note">No identity suggestions.</div>`;
+    bindIdentityRetry();
   } else {
-    suggestionsBox.innerHTML = suggestions.map((candidate) => {
+    suggestionsBox.innerHTML = `${identityErrorMarkup}${suggestions.map((candidate) => {
       const left = entityInfo(candidate.source_id);
       const right = entityInfo(candidate.target_id);
       const scorePct = Math.round(Number(candidate.score || 0) * 100);
@@ -213,7 +227,8 @@ function renderReview(options = {}) {
           </div>
         </div>
       `;
-    }).join("");
+    }).join("")}`;
+    bindIdentityRetry();
     suggestionsBox.querySelectorAll("[data-propose-identity]").forEach((button) => {
       button.addEventListener("click", () => {
         const parts = String(button.dataset.proposeIdentity || "").split("|");
@@ -229,6 +244,7 @@ function renderReview(options = {}) {
   } else {
     edgesBox.innerHTML = edges.map((edge) => {
       const edgeStatus = String(edge.same_as_status || "candidate");
+      const edgeStatusLabel = humanizeStatusLabel(edgeStatus);
       const statusClass = edgeStatus === "rejected" ? "fail" : "status-awaiting_approval";
       const left = entityInfo(edge.source_id);
       const right = entityInfo(edge.target_id);
@@ -236,8 +252,8 @@ function renderReview(options = {}) {
         <div class="item-card">
           <div class="row wrap gap-sm">
             ${edgeStatus === "confirmed"
-              ? `<span class="muted small">same_as ${esc(edgeStatus)}</span>`
-              : `<span class="pill ${statusClass}">same_as ${esc(edgeStatus)}</span>`}
+              ? `<span class="muted small">same as ${esc(edgeStatusLabel)}</span>`
+              : `<span class="pill ${statusClass}">same as ${esc(edgeStatusLabel)}</span>`}
             <span class="item-card-title">${esc(left.name)} to ${esc(right.name)}</span>
           </div>
           <div class="item-card-meta">${esc(left.name)} (${esc(edge.source_id)}) to ${esc(right.name)} (${esc(edge.target_id)}), ${esc(edge.id)}${edge.note ? `, ${esc(edge.note)}` : ""}</div>
@@ -490,8 +506,8 @@ function findingCard(node, withActions) {
     <div class="item-card">
       <div class="row wrap">
         ${node.status === "confirmed"
-          ? `<span class="muted small">${esc(node.status)}</span>`
-          : `<span class="pill ${statusClass}">${esc(node.status)}</span>`}
+          ? `<span class="muted small">${esc(humanizeStatusLabel(node.status))}</span>`
+          : `<span class="pill ${statusClass}">${esc(humanizeStatusLabel(node.status))}</span>`}
         ${node.confidence ? `<span class="muted small">${esc(node.confidence)}</span>` : ""}
         <span class="item-card-title">${esc(node.claim)}</span>
       </div>
