@@ -686,25 +686,30 @@ async function loadProviderModels(options = {}) {
   for (const profile of profiles) {
     const fingerprint = providerModelFingerprint(profile);
     const existing = state.providerModels[profile.id];
-    if (!force && existing && existing.fingerprint === fingerprint) {
-      if (existing.status === "loading" || existing.status === "ready" || existing.status === "error") {
-        continue;
-      }
+    const sameFingerprint = Boolean(existing && existing.fingerprint === fingerprint);
+    if (!force && sameFingerprint && (existing.status === "loading" || existing.status === "ready")) {
+      continue;
     }
+    // Failed lookups are retried on the next explicit selector load/refresh;
+    // in-flight "loading" entries and cached "ready" entries prevent storms.
+    const failedAttempts = sameFingerprint && existing.status === "error"
+      ? Math.max(1, Number(existing.attempts) || 1)
+      : 0;
     state.providerModels[profile.id] = {
       status: "loading",
       models: [],
       error: null,
       fingerprint,
+      attempts: failedAttempts,
     };
-    targets.push({ profile, fingerprint });
+    targets.push({ profile, fingerprint, failedAttempts });
   }
   if (!targets.length) {
     if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
     return;
   }
   if (typeof renderComposerModelSelectors === "function") renderComposerModelSelectors();
-  await Promise.all(targets.map(async ({ profile, fingerprint }) => {
+  await Promise.all(targets.map(async ({ profile, fingerprint, failedAttempts }) => {
     try {
       const payload = await api(`/api/providers/${encodeURIComponent(profile.id)}/models`);
       const models = Array.isArray(payload?.models) ? payload.models : [];
@@ -713,6 +718,7 @@ async function loadProviderModels(options = {}) {
         models,
         error: payload?.error || (models.length ? null : "No models returned"),
         fingerprint,
+        attempts: models.length ? 0 : failedAttempts + 1,
       };
     } catch (error) {
       if (error && error.status === 403) {
@@ -721,6 +727,7 @@ async function loadProviderModels(options = {}) {
           models: [],
           error: null,
           fingerprint,
+          attempts: 0,
         };
       } else {
         state.providerModels[profile.id] = {
@@ -728,6 +735,7 @@ async function loadProviderModels(options = {}) {
           models: [],
           error: error?.message || "Unable to load models",
           fingerprint,
+          attempts: failedAttempts + 1,
         };
       }
     }

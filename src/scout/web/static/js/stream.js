@@ -209,8 +209,13 @@ async function runEventStreamLoop(caseId, generation) {
     state.streamAbort = null;
     if (state.streamUnsupported) break;
     if (typeof hasActiveRun === "function" && !hasActiveRun()) break;
+    if (sawTerminal) {
+      // A terminal event already scheduled a refresh; wait for it instead of
+      // reconnecting in a tight loop while the run status catches up.
+      break;
+    }
     state.streamConnecting = true;
-    await waitStreamRetry(generation, sawTerminal ? 500 : 300);
+    await waitStreamRetry(generation, 300);
   }
   if (generation === state.streamGeneration) {
     state.streamConnecting = false;
@@ -296,6 +301,9 @@ function scheduleStreamRefresh(caseId) {
         if (state.artifactsOpen) renderDossier();
         else resetRenderCache("dossier");
       }
+    } else if (typeof hasActiveRun === "function" && hasActiveRun()
+      && !state.streamActive && !state.streamConnecting) {
+      ensureLiveStream();
     }
   }, 120);
 }

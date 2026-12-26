@@ -664,7 +664,7 @@ async function selectCase(caseId, options = {}) {
     topbarLabel.textContent = label;
     topbarLabel.title = label;
   }
-  switchTab("dossier");
+  switchTab("dossier", { reveal: false });
   if (!options.skipRouteSync) syncRoute();
   if (typeof updateComposerState === "function") updateComposerState();
   try {
@@ -696,8 +696,24 @@ async function loadDossier(silent = true) {
   state.dossierLoading = true;
   state.dossierError = "";
   try {
-    const dossier = await api(`/api/cases/${caseId}/dossier`);
+    const result = await runSliceOnce(caseId, "dossier", () => sliceRequest(`/api/cases/${caseId}/dossier`));
     if (!isCurrent()) return;
+    if (!result || !result.ok) {
+      const error = result && result.error;
+      if (isAbortError(error)) {
+        state.dossierLoading = false;
+        return;
+      }
+      state.dossierError = sliceErrorMessage(error, "Could not load dossier");
+      state.dossierLoading = false;
+      if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
+      else if (state.activeTab === "dossier") resetRenderCache("dossier");
+      updateCounts();
+      updateArtifactVisibility();
+      if (!silent) toast(`Could not load dossier: ${state.dossierError}`, true);
+      return;
+    }
+    const dossier = result.value;
     state.dossier = dossier && typeof dossier === "object" ? dossier : null;
     state.dossierError = "";
     state.dossierLoading = false;
@@ -705,19 +721,6 @@ async function loadDossier(silent = true) {
     else if (state.activeTab === "dossier") resetRenderCache("dossier");
     updateCounts();
     updateArtifactVisibility();
-  } catch (error) {
-    if (!isCurrent()) return;
-    if (isAbortError(error)) {
-      state.dossierLoading = false;
-      return;
-    }
-    state.dossierError = (error && error.message) ? String(error.message) : "Could not load dossier";
-    state.dossierLoading = false;
-    if (state.activeTab === "dossier" && state.artifactsOpen) renderDossier();
-    else if (state.activeTab === "dossier") resetRenderCache("dossier");
-    updateCounts();
-    updateArtifactVisibility();
-    if (!silent) toast(`Could not load dossier: ${state.dossierError}`, true);
   } finally {
     if (isCurrent()) state.dossierLoading = false;
   }
@@ -733,6 +736,29 @@ function isEditing() {
 }
 
 const DATA_DIRTY_KEYS = ["case", "map", "evidence", "approvals", "runs", "identity", "dossier", "diagram"];
+const HIDDEN_SLICE_TABS = {
+  dossier: "dossier",
+  diagram: "diagram",
+  identity: "review",
+};
+const sliceInflight = new Map();
+
+function runSliceOnce(caseId, slice, requestFactory) {
+  const key = `${caseId}\u0000${slice}`;
+  const existing = sliceInflight.get(key);
+  if (existing) return existing;
+  const promise = Promise.resolve().then(requestFactory).finally(() => {
+    if (sliceInflight.get(key) === promise) sliceInflight.delete(key);
+  });
+  sliceInflight.set(key, promise);
+  return promise;
+}
+
+function sliceVisibleForRefresh(slice) {
+  const requiredTab = HIDDEN_SLICE_TABS[slice];
+  if (!requiredTab) return true;
+  return Boolean(state.artifactsOpen && state.activeTab === requiredTab);
+}
 
 function resetDataDirty(caseId = state.activeCaseId) {
   const counters = {};
@@ -779,6 +805,7 @@ function hasDirtyForTab(tab) {
 
 function cancelCaseRefresh() {
   state._refreshEpoch = (Number(state._refreshEpoch) || 0) + 1;
+  sliceInflight.clear();
   if (state._refreshAbort) {
     try {
       state._refreshAbort.abort();
@@ -896,20 +923,35 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent, skipCase = 
     const snapshot = dirtyFlagSnapshot(caseId);
     const flags = {};
     DATA_DIRTY_KEYS.forEach((key) => { flags[key] = snapshot[key] > 0; });
+    const deferredDirtyKeys = new Set();
+    Object.keys(HIDDEN_SLICE_TABS).forEach((key) => {
+      if (flags[key] && !sliceVisibleForRefresh(key)) deferredDirtyKeys.add(key);
+    });
+    const signal = controller.signal;
     const requests = [];
-    if (flags.case && !skipCase) requests.push(["activeCase", api(`/api/cases/${caseId}`, { signal: controller.signal })]);
-    if (flags.map) requests.push(["map", api(`/api/cases/${caseId}/map`, { signal: controller.signal })]);
-    if (flags.evidence) requests.push(["evidence", api(`/api/cases/${caseId}/evidence`, { signal: controller.signal })]);
-    if (flags.approvals) requests.push(["approvals", api(`/api/cases/${caseId}/approvals`, { signal: controller.signal })]);
-    if (flags.runs) requests.push(["runs", api(`/api/cases/${caseId}/runs?include_checkpoint=false`, { signal: controller.signal })]);
-    if (flags.identity) {
-      requests.push(["identityResult", sliceRequest(`/api/cases/${caseId}/identity/candidates`, controller.signal)]);
+    if (flags.case && !skipCase) {
+      requests.push(["activeCase", runSliceOnce(caseId, "case", () => api(`/api/cases/${caseId}`, { signal }))]);
     }
-    if (flags.dossier) {
-      requests.push(["dossier", sliceRequest(`/api/cases/${caseId}/dossier`, controller.signal)]);
+    if (flags.map) {
+      requests.push(["map", runSliceOnce(caseId, "map", () => api(`/api/cases/${caseId}/map`, { signal }))]);
     }
-    if (flags.diagram) {
-      requests.push(["diagram", sliceRequest(`/api/cases/${caseId}/diagram`, controller.signal)]);
+    if (flags.evidence) {
+      requests.push(["evidence", runSliceOnce(caseId, "evidence", () => api(`/api/cases/${caseId}/evidence`, { signal }))]);
+    }
+    if (flags.approvals) {
+      requests.push(["approvals", runSliceOnce(caseId, "approvals", () => api(`/api/cases/${caseId}/approvals`, { signal }))]);
+    }
+    if (flags.runs) {
+      requests.push(["runs", runSliceOnce(caseId, "runs", () => api(`/api/cases/${caseId}/runs?include_checkpoint=false`, { signal }))]);
+    }
+    if (flags.identity && !deferredDirtyKeys.has("identity")) {
+      requests.push(["identityResult", runSliceOnce(caseId, "identity", () => sliceRequest(`/api/cases/${caseId}/identity/candidates`, signal))]);
+    }
+    if (flags.dossier && !deferredDirtyKeys.has("dossier")) {
+      requests.push(["dossier", runSliceOnce(caseId, "dossier", () => sliceRequest(`/api/cases/${caseId}/dossier`, signal))]);
+    }
+    if (flags.diagram && !deferredDirtyKeys.has("diagram")) {
+      requests.push(["diagram", runSliceOnce(caseId, "diagram", () => sliceRequest(`/api/cases/${caseId}/diagram`, signal))]);
     }
     const resolved = requests.length
       ? await Promise.all(requests.map(([key, promise]) => promise.then((value) => ({ key, value }))))
@@ -960,7 +1002,7 @@ const refreshCoalescer = createSingleFlight(async ({ caseId, silent, skipCase = 
     if (state._dataDirty && state._dataDirty.caseId === caseId) {
       const counters = state._dataDirty.counters;
       DATA_DIRTY_KEYS.forEach((key) => {
-        if (!flags[key]) return;
+        if (!flags[key] || deferredDirtyKeys.has(key)) return;
         const applied = Number(snapshot[key]) || 0;
         counters[key] = Math.max(0, (Number(counters[key]) || 0) - applied);
       });
@@ -1073,8 +1115,9 @@ async function pollTick() {
   }
 }
 
-function switchTab(tab) {
+function switchTab(tab, options = {}) {
   if (!artifactTabAllowed(tab)) tab = "dossier";
+  if (options.reveal !== false) state.artifactsOpen = true;
   state.activeTab = tab;
   const moreMenu = document.getElementById("artifact-more-menu");
   if (moreMenu) moreMenu.classList.add("hidden");
@@ -1087,9 +1130,10 @@ function switchTab(tab) {
     const panel = document.getElementById(`tab-${name}`);
     if (panel) panel.classList.toggle("hidden", name !== tab);
   });
+  const dirtyTab = Boolean(state.activeCaseId && state.activeCase && hasDirtyForTab(tab));
   if (tab === "dossier") {
     renderDossier();
-    if (state.activeCaseId && !state.dossier && !state.dossierLoading) loadDossier(true);
+    if (!dirtyTab && state.activeCaseId && !state.dossier && !state.dossierLoading) loadDossier(true);
   }
   if (tab === "map") renderMap();
   if (tab === "diagram" && typeof renderDiagram === "function") renderDiagram();
@@ -1110,7 +1154,7 @@ function switchTab(tab) {
   if (tab === "evidence" && state.selectedEvidenceId && !state.selectedEvidenceDetail) {
     selectEvidence(state.selectedEvidenceId, { skipRouteSync: true });
   }
-  if (state.activeCaseId && state.activeCase && !state.dossierLoading && hasDirtyForTab(tab)) {
+  if (dirtyTab && state.artifactsOpen) {
     void refreshCaseData(true, { eventDirty: true });
   }
   syncRoute();

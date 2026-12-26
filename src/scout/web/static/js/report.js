@@ -1,11 +1,90 @@
-import { esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, state, statusMarkup } from "./core.js";
+import { esc, fmtTime, humanizeStatusLabel, isRenderUnchanged, renderSignature, signatureHash, state, statusMarkup } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { switchTab } from "./shell.js";
+
+function reportObjectList(value) {
+  return Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : [];
+}
+
+function reportRenderSignature(report) {
+  if (!report || typeof report !== "object") return "empty";
+  const summary = report.summary && typeof report.summary === "object" ? report.summary : {};
+  const confirmed = reportObjectList(report.confirmed_findings).map((finding) => [
+    finding.id ?? "",
+    finding.claim ?? "",
+    finding.status ?? "",
+    finding.confidence ?? "",
+    reportObjectList(finding.evidence).map((evidence) => [
+      evidence.id ?? "",
+      evidence.source_url ?? "",
+      evidence.sha256 ?? "",
+      evidence.tool_call_id ?? "",
+      evidence.retrieved_at ?? "",
+    ]),
+  ]);
+  const review = reportObjectList(report.findings_needing_review).map((finding) => [
+    finding.id ?? "",
+    finding.claim ?? "",
+    finding.status ?? "",
+    finding.confidence ?? "",
+    reportObjectList(finding.evidence).map((evidence) => evidence.id ?? ""),
+  ]);
+  const gaps = reportObjectList(report.gaps).map((gap) => [gap.status ?? "", gap.question ?? "", gap.reason ?? ""]);
+  const hypotheses = reportObjectList(report.hypotheses).map((item) => [item.status ?? "", item.statement ?? ""]);
+  const contradictions = reportObjectList(report.contradictions).map((item) => item.description ?? "");
+  const sources = reportObjectList(report.source_appendix).map((source) => [
+    source.id ?? "",
+    source.source_url ?? "",
+    source.sha256 ?? "",
+    source.blob_ref ?? "",
+    source.tool_call_id ?? "",
+    source.parser_version ?? "",
+    source.retrieved_at ?? "",
+  ]);
+  const runs = reportObjectList(report.runs).map((run) => [
+    run.id ?? "",
+    run.status ?? "",
+    run.mode ?? "",
+    run.playbook ?? "",
+    run.created_at ?? "",
+  ]);
+  const events = reportObjectList(report.event_log).map((event) => [
+    event.seq ?? "",
+    event.type ?? "",
+    event.actor ?? "",
+    event.timestamp ?? "",
+    event.run_id ?? "",
+  ]);
+  const excluded = reportObjectList(report.excluded_findings).map((item) => [item.finding_id ?? "", item.reason ?? ""]);
+  const compact = renderSignature([
+    report.id ?? "",
+    Boolean(report.event_chain_valid),
+    report.generated_at ?? "",
+    [
+      summary.confirmed_findings ?? 0,
+      summary.findings_needing_review ?? 0,
+      summary.rejected_findings ?? 0,
+      summary.gaps ?? 0,
+      summary.evidence_items ?? 0,
+      summary.runs ?? 0,
+    ],
+    confirmed,
+    review,
+    gaps,
+    hypotheses,
+    contradictions,
+    sources,
+    runs,
+    events,
+    excluded,
+  ]);
+  return signatureHash(compact);
+}
 
 function renderReport() {
   const container = document.getElementById("report-body");
   const report = state.report;
-  if (isRenderUnchanged("report", report ? JSON.stringify(report) : "empty")) return;
+  if (isRenderUnchanged("report", reportRenderSignature(report))) return;
   if (!report) {
     container.innerHTML = `<div class="empty-note" role="status">Loading report…</div>`;
     return;
@@ -122,4 +201,4 @@ function renderReport() {
   });
 }
 
-export { renderReport };
+export { reportObjectList, reportRenderSignature, renderReport };
