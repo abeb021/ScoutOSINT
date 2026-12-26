@@ -100,6 +100,11 @@ const state = {
   _routeSeq: 0,
   /** @type {Record<string, string>} */
   _renderSignatures: {},
+  _dataDirty: null,
+  _refreshEpoch: 0,
+  _refreshAbort: null,
+  _eventsSyncCaseId: null,
+  _eventsAfterSeq: 0,
 };
 
 const NODE_KINDS = [
@@ -184,16 +189,70 @@ function externalAnchor(url, label, cls = "") {
   return `<a class="ext-link ${esc(cls)}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
 }
 
+const VOLATILE_RENDER_KEYS = ["generated_at"];
+
+/**
+ * Return a copy of a JSON-like value without volatile render fields.
+ * @param {unknown} value
+ * @param {Iterable<string>} [keys]
+ * @returns {unknown}
+ */
+function stripVolatileFields(value, keys = VOLATILE_RENDER_KEYS) {
+  const keySet = keys instanceof Set ? keys : new Set(keys || []);
+  const walk = (item) => {
+    if (Array.isArray(item)) return item.map(walk);
+    if (item && typeof item === "object") {
+      const out = {};
+      for (const [key, nested] of Object.entries(item)) {
+        if (keySet.has(key)) continue;
+        out[key] = walk(nested);
+      }
+      return out;
+    }
+    return item;
+  };
+  return walk(value);
+}
+
+/**
+ * Build a render signature while ignoring volatile server timestamps.
+ * @param {unknown} value
+ * @param {Iterable<string>} [keys]
+ * @returns {string}
+ */
+function renderSignature(value, keys = VOLATILE_RENDER_KEYS) {
+  return JSON.stringify(stripVolatileFields(value, keys));
+}
+
+/**
+ * Compact stable hash for render-signature cache keys.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function signatureHash(value) {
+  const text = String(value ?? "");
+  let h1 = 0xdeadbeef ^ text.length;
+  let h2 = 0x41c6ce57 ^ text.length;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(36)}:${(h1 >>> 0).toString(36)}:${text.length.toString(36)}`;
+}
+
 /**
  * Avoid rebuilding a renderer's DOM when its inputs have not changed.
- * Signatures are scoped by the active case id and cleared on case switch.
+ * Signatures are scoped by the active case id and stored as compact hashes.
  * @param {string} key
  * @param {string} signature
  * @returns {boolean}
  */
 function isRenderUnchanged(key, signature) {
   const cache = state._renderSignatures || (state._renderSignatures = {});
-  const full = `${state.activeCaseId || ""}\u0000${signature}`;
+  const full = `${state.activeCaseId || ""}\u0000${signatureHash(signature)}`;
   if (cache[key] === full) return true;
   cache[key] = full;
   return false;
@@ -210,6 +269,170 @@ function resetRenderCache(key = "") {
   }
   if (key) delete state._renderSignatures[key];
   else state._renderSignatures = {};
+}
+
+/**
+ * Run an async task with single-flight semantics and trailing coalescing.
+ * Calls made while a run is active merge into one queued rerun with the latest
+ * arguments (or the result of mergeArgs) and all callers share its result.
+ * @param {(args: any) => Promise<any>} task
+ * @param {{ mergeArgs?: (previous: any, next: any) => any }} [options]
+ */
+function createSingleFlight(task, options = {}) {
+  const mergeArgs = typeof options.mergeArgs === "function"
+    ? options.mergeArgs
+    : (_previous, next) => next;
+  const queue = [];
+  let running = false;
+  const pump = async () => {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length) {
+        const job = queue.shift();
+        try {
+          const result = await task(job.args);
+          job.waiters.forEach((waiter) => waiter.resolve(result));
+        } catch (error) {
+          job.waiters.forEach((waiter) => waiter.reject(error));
+        }
+      }
+    } finally {
+      running = false;
+    }
+  };
+  const run = (args) => new Promise((resolve, reject) => {
+    const waiter = { resolve, reject };
+    if (queue.length) {
+      const last = queue[queue.length - 1];
+      last.args = mergeArgs(last.args, args);
+      last.waiters.push(waiter);
+    } else {
+      queue.push({ args, waiters: [waiter] });
+    }
+    void pump();
+  });
+  return {
+    run,
+    isRunning: () => running,
+    pendingCount: () => queue.length,
+  };
+}
+
+/**
+ * Merge incremental event payloads into an existing ordered list.
+ * @param {any[]} existing
+ * @param {any[]} incoming
+ * @returns {any[]}
+ */
+function mergeEventLists(existing, incoming) {
+  if (!Array.isArray(incoming) || !incoming.length) {
+    return Array.isArray(existing) ? existing : [];
+  }
+  const byKey = new Map();
+  const add = (event) => {
+    if (!event || typeof event !== "object") return;
+    const seq = Number(event.seq);
+    const key = Number.isFinite(seq)
+      ? `seq:${seq}`
+      : `id:${event.id || `${event.type || ""}:${event.timestamp || ""}:${event.run_id || ""}`}`;
+    byKey.set(key, event);
+  };
+  (Array.isArray(existing) ? existing : []).forEach(add);
+  incoming.forEach(add);
+  return [...byKey.values()].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
+}
+
+const MAP_AFFECTING_EVENTS = new Set([
+  "node_added",
+  "node_updated",
+  "node_removed",
+  "edge_added",
+  "edge_updated",
+  "edge_removed",
+  "entity_merged",
+  "finding_proposed",
+  "finding_confirmed",
+  "finding_rejected",
+  "contradiction_recorded",
+  "gap_recorded",
+  "branch_merged",
+  "branch_merge_failed",
+  "analyst_decision",
+  "finding_decision",
+]);
+const EVIDENCE_AFFECTING_EVENTS = new Set([
+  "evidence_stored",
+  "evidence_pruned",
+  "attachment_stored",
+  "attachment_analyzed",
+]);
+const APPROVAL_AFFECTING_EVENTS = new Set([
+  "approval_requested",
+  "approval_resolved",
+  "tool_call_approved",
+  "tool_call_denied",
+]);
+const RUN_AFFECTING_EVENTS = new Set([
+  "run_started",
+  "run_paused",
+  "run_resumed",
+  "run_cancelled",
+  "run_completed",
+  "run_steered",
+  "branch_forked",
+  "branch_merged",
+  "branch_merge_failed",
+  "approval_requested",
+  "approval_resolved",
+]);
+const CASE_AFFECTING_EVENTS = new Set(["case_created", "scope_set"]);
+const CHAT_ONLY_EVENTS = new Set([
+  "user_message",
+  "plan_updated",
+  "model_turn",
+  "context_compacted",
+  "tool_call_requested",
+  "tool_call_executed",
+  "report_generated",
+  "watchlist_run",
+  "watchlist_change",
+]);
+const ALL_DATA_DIRTY_FLAGS = ["case", "map", "evidence", "approvals", "runs", "identity", "dossier", "diagram"];
+
+/**
+ * Map a persisted event type to the case data slices it can affect.
+ * Unknown event types fall back to marking everything dirty.
+ * @param {unknown} eventType
+ * @returns {string[]}
+ */
+function eventDataDirtyFlags(eventType) {
+  const type = String(eventType || "");
+  if (!type) return [];
+  const flags = new Set();
+  if (MAP_AFFECTING_EVENTS.has(type)) {
+    flags.add("map");
+    flags.add("identity");
+    flags.add("dossier");
+    flags.add("diagram");
+  }
+  if (EVIDENCE_AFFECTING_EVENTS.has(type)) {
+    flags.add("evidence");
+    flags.add("dossier");
+  }
+  if (APPROVAL_AFFECTING_EVENTS.has(type)) {
+    flags.add("approvals");
+    flags.add("runs");
+  }
+  if (RUN_AFFECTING_EVENTS.has(type)) {
+    flags.add("runs");
+    if (type === "run_completed" || type === "run_cancelled") flags.add("dossier");
+  }
+  if (CASE_AFFECTING_EVENTS.has(type)) flags.add("case");
+  if (!flags.size && !CHAT_ONLY_EVENTS.has(type) && !MAP_AFFECTING_EVENTS.has(type)) {
+    return [...ALL_DATA_DIRTY_FLAGS];
+  }
+  return [...flags];
 }
 
 /** @type {Map<string, Promise<string>>} */
@@ -440,8 +663,11 @@ async function api(path, options = {}) {
   return response.text();
 }
 
+const THEME_COLOR_CACHE = new Map();
+let themeColorCacheTheme = null;
+
 /**
- * Read a CSS custom property from the document root.
+ * Read a CSS custom property from the document root, caching by theme name.
  * @param {string} token
  * @param {string} [fallback]
  * @returns {string}
@@ -449,11 +675,30 @@ async function api(path, options = {}) {
 function themeColor(token, fallback = "") {
   try {
     const root = document.documentElement;
+    const theme = root.getAttribute("data-theme") || "";
+    if (theme !== themeColorCacheTheme) {
+      THEME_COLOR_CACHE.clear();
+      themeColorCacheTheme = theme;
+    }
+    const key = `${theme}\u0000${token}`;
+    if (THEME_COLOR_CACHE.has(key)) {
+      const cached = THEME_COLOR_CACHE.get(key);
+      return cached || fallback;
+    }
     const value = getComputedStyle(root).getPropertyValue(token).trim();
+    THEME_COLOR_CACHE.set(key, value);
     return value || fallback;
   } catch (_) {
     return fallback;
   }
+}
+
+/**
+ * Drop cached resolved theme colors so the next lookup reads fresh CSS values.
+ */
+function resetThemeColorCache() {
+  THEME_COLOR_CACHE.clear();
+  themeColorCacheTheme = null;
 }
 
 // ------------------------------------------------------------------ browser routing
@@ -612,4 +857,4 @@ function syncRoute(options = {}) {
 
 // ------------------------------------------------------------------ render core
 
-export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, isRenderUnchanged, resetRenderCache, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };
+export { TOKEN, state, NODE_KINDS, NODE_COLORS, esc, icon, safeUrl, externalAnchor, VOLATILE_RENDER_KEYS, stripVolatileFields, renderSignature, signatureHash, isRenderUnchanged, resetRenderCache, createSingleFlight, mergeEventLists, ALL_DATA_DIRTY_FLAGS, eventDataDirtyFlags, PROXIED_MEDIA_CACHE, PROXIED_MEDIA_CACHE_LIMIT, mediaProxyUrl, loadProxiedMediaUrl, dropFailedPhoto, hydrateProxiedPhotos, fmtTime, prefersReducedMotion, toast, api, themeColor, resetThemeColorCache, isEditableTarget, ARTIFACT_ROUTE_TABS, ROUTE_SEGMENT_PATTERN, routeDecodeSegment, routeEncodeSegment, parseAppRoute, routeUrlForState, syncRoute };

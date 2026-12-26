@@ -1,4 +1,4 @@
-import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, safeUrl, state, themeColor, toast } from "./core.js";
+import { api, esc, externalAnchor, fmtTime, hydrateProxiedPhotos, isRenderUnchanged, renderSignature, safeUrl, state, themeColor, toast } from "./core.js";
 import { selectEvidence } from "./evidence.js";
 import { closeModal, openModal, refreshCaseData, switchTab } from "./shell.js";
 
@@ -624,31 +624,37 @@ function resolveDiagramPositions(chart) {
   const hasSaved = Object.keys(saved || {}).some((key) => saved[key] && typeof saved[key] === "object");
   const cached = diagramUi.caseId === state.activeCaseId && diagramUi.positions ? diagramUi.positions : {};
   const hasCached = Object.keys(cached).length > 0;
-  const needsBase = nodes.some((node) => {
+  const existingPositions = {};
+  let needsBase = false;
+  for (const node of nodes) {
     const id = String(node.id);
-    return !cached[id] && !(saved[id] && typeof saved[id] === "object");
-  });
+    const candidate = cached[id] || (saved[id] && typeof saved[id] === "object" ? saved[id] : null);
+    if (candidate) {
+      const x = Number(candidate.x);
+      const y = Number(candidate.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) existingPositions[id] = { x, y };
+    }
+    if (!existingPositions[id]) needsBase = true;
+  }
   let base;
   if (needsBase) {
-    base = hasSaved && !hasCached ? diagramDefaultLayout(chart) : diagramAutoLayout(chart);
+    base = (hasSaved || hasCached) ? diagramDefaultLayout(chart) : diagramAutoLayout(chart);
   } else {
     base = diagramDefaultLayout(chart);
   }
   const positions = {};
-  const placed = [];
+  const placed = Object.values(existingPositions).map((position) => ({ ...position }));
   let width = Math.max(760, base.width || 760);
   let height = Math.max(430, base.height || 430);
   for (const node of nodes) {
     const id = String(node.id);
-    const basePos = base.positions[id] || { x: DIAGRAM_MARGIN_X, y: DIAGRAM_MARGIN_TOP };
-    const candidate = cached[id]
-      || (saved[id] && typeof saved[id] === "object" ? saved[id] : null)
-      || basePos;
-    let x = Number(candidate.x);
-    let y = Number(candidate.y);
-    if (!Number.isFinite(x)) x = basePos.x;
-    if (!Number.isFinite(y)) y = basePos.y;
-    if (!cached[id] && !(saved[id] && typeof saved[id] === "object") && placed.length) {
+    let position = existingPositions[id];
+    if (!position) {
+      const basePos = base.positions[id] || { x: DIAGRAM_MARGIN_X, y: DIAGRAM_MARGIN_TOP };
+      let x = Number(basePos.x);
+      let y = Number(basePos.y);
+      if (!Number.isFinite(x)) x = DIAGRAM_MARGIN_X;
+      if (!Number.isFinite(y)) y = DIAGRAM_MARGIN_TOP;
       let guard = 0;
       while (guard < 80) {
         const overlap = placed.some((other) =>
@@ -659,12 +665,12 @@ function resolveDiagramPositions(chart) {
         y += DIAGRAM_CARD_H + DIAGRAM_ROW_GAP;
         guard += 1;
       }
+      position = { x, y };
+      placed.push(position);
     }
-    const position = { x, y };
     positions[id] = position;
-    placed.push(position);
-    width = Math.max(width, x + DIAGRAM_CARD_W + DIAGRAM_MARGIN_X);
-    height = Math.max(height, y + DIAGRAM_CARD_H + DIAGRAM_MARGIN_BOTTOM);
+    width = Math.max(width, position.x + DIAGRAM_CARD_W + DIAGRAM_MARGIN_X);
+    height = Math.max(height, position.y + DIAGRAM_CARD_H + DIAGRAM_MARGIN_BOTTOM);
   }
   diagramUi.positions = positions;
   return { positions, saved, width, height };
@@ -1391,54 +1397,142 @@ function populateDiagramFilterControls() {
   }
 }
 
+let diagramHoverIndex = null;
+let diagramHoverState = {
+  svg: null,
+  hoveredNodes: new Set(),
+  neighborNodes: new Set(),
+  hoveredEdges: new Set(),
+  edgeFocus: new Set(),
+  dimNodes: new Set(),
+  dimEdges: new Set(),
+};
+
+function buildDiagramHoverIndex(svg) {
+  const nodes = new Map();
+  const edges = new Map();
+  const incident = new Map();
+  const addIncident = (nodeId, edgeEl) => {
+    const key = String(nodeId || "");
+    if (!key) return;
+    let list = incident.get(key);
+    if (!list) {
+      list = [];
+      incident.set(key, list);
+    }
+    if (!list.includes(edgeEl)) list.push(edgeEl);
+  };
+  svg.querySelectorAll(".lc-node").forEach((nodeEl) => {
+    nodes.set(String(nodeEl.dataset.nodeId || ""), nodeEl);
+  });
+  svg.querySelectorAll(".lc-edge").forEach((edgeEl) => {
+    edges.set(String(edgeEl.dataset.edgeId || ""), edgeEl);
+    addIncident(edgeEl.dataset.sourceId, edgeEl);
+    addIncident(edgeEl.dataset.targetId, edgeEl);
+  });
+  return { svg, nodes, edges, incident };
+}
+
+function getDiagramHoverIndex(svg) {
+  if (!diagramHoverIndex || diagramHoverIndex.svg !== svg) {
+    diagramHoverIndex = buildDiagramHoverIndex(svg);
+  }
+  return diagramHoverIndex;
+}
+
+function syncHoverClassSet(previous, next, className) {
+  previous.forEach((element) => {
+    if (!next.has(element)) element.classList.remove(className);
+  });
+  next.forEach((element) => {
+    if (!previous.has(element)) element.classList.add(className);
+  });
+}
+
+function resetDiagramHoverState(svg) {
+  diagramHoverState = {
+    svg,
+    hoveredNodes: new Set(),
+    neighborNodes: new Set(),
+    hoveredEdges: new Set(),
+    edgeFocus: new Set(),
+    dimNodes: new Set(),
+    dimEdges: new Set(),
+  };
+  if (svg) svg.classList.remove("has-hover-focus");
+}
+
 function setDiagramHover(target) {
   const svg = document.querySelector("#diagram-body .link-chart-svg");
   if (!svg) return;
-  svg.classList.remove("has-hover-focus");
-  svg.querySelectorAll(".is-hovered, .is-hover-neighbor, .is-hover-edge, .is-hover-dim").forEach((el) => {
-    el.classList.remove("is-hovered", "is-hover-neighbor", "is-hover-edge", "is-hover-dim");
-  });
-  if (!target) return;
-  const edge = target.closest(".lc-edge");
-  const node = edge ? null : target.closest(".lc-node");
-  if (!edge && !node) return;
-  const focusNodes = new Set();
-  const focusEdges = new Set();
-  if (edge) {
-    edge.classList.add("is-hovered");
-    focusEdges.add(edge.dataset.edgeId);
-    focusNodes.add(edge.dataset.sourceId);
-    focusNodes.add(edge.dataset.targetId);
-  } else if (node) {
-    const nodeId = node.dataset.nodeId;
-    node.classList.add("is-hovered");
-    focusNodes.add(nodeId);
-    svg.querySelectorAll(".lc-edge").forEach((edgeEl) => {
-      if (edgeEl.dataset.sourceId === nodeId || edgeEl.dataset.targetId === nodeId) {
-        edgeEl.classList.add("is-hover-edge");
-        focusEdges.add(edgeEl.dataset.edgeId);
-        focusNodes.add(edgeEl.dataset.sourceId);
-        focusNodes.add(edgeEl.dataset.targetId);
+  if (diagramHoverState.svg !== svg) resetDiagramHoverState(svg);
+  const index = getDiagramHoverIndex(svg);
+  const rawEdge = target ? (typeof target.closest === "function" ? target.closest(".lc-edge") : null) : null;
+  const rawNode = !rawEdge && target ? (typeof target.closest === "function" ? target.closest(".lc-node") : null) : null;
+  const edge = rawEdge ? index.edges.get(String(rawEdge.dataset.edgeId || "")) || null : null;
+  const node = rawNode ? index.nodes.get(String(rawNode.dataset.nodeId || "")) || null : null;
+  const element = edge || node;
+  const previous = diagramHoverState;
+  if (element && previous.lastElement === element) return;
+  if (!element && !previous.lastElement) return;
+  const hoveredNodes = new Set();
+  const neighborNodes = new Set();
+  const hoveredEdges = new Set();
+  const edgeFocus = new Set();
+  const dimNodes = new Set();
+  const dimEdges = new Set();
+  if (element) {
+    const focusNodes = new Set();
+    const focusEdges = new Set();
+    if (edge) {
+      hoveredEdges.add(edge);
+      const edgeId = String(edge.dataset.edgeId || "");
+      focusEdges.add(edgeId);
+      focusNodes.add(String(edge.dataset.sourceId || ""));
+      focusNodes.add(String(edge.dataset.targetId || ""));
+    } else if (node) {
+      hoveredNodes.add(node);
+      const nodeId = String(node.dataset.nodeId || "");
+      focusNodes.add(nodeId);
+      (index.incident.get(nodeId) || []).forEach((edgeEl) => {
+        const edgeId = String(edgeEl.dataset.edgeId || "");
+        focusEdges.add(edgeId);
+        focusNodes.add(String(edgeEl.dataset.sourceId || ""));
+        focusNodes.add(String(edgeEl.dataset.targetId || ""));
+      });
+    }
+    index.nodes.forEach((nodeEl, id) => {
+      if (focusNodes.has(id)) {
+        if (!hoveredNodes.has(nodeEl)) neighborNodes.add(nodeEl);
+      } else {
+        dimNodes.add(nodeEl);
+      }
+    });
+    index.edges.forEach((edgeEl, id) => {
+      if (focusEdges.has(id)) {
+        if (!hoveredEdges.has(edgeEl)) edgeFocus.add(edgeEl);
+      } else {
+        dimEdges.add(edgeEl);
       }
     });
   }
-  svg.classList.add("has-hover-focus");
-  svg.querySelectorAll(".lc-node").forEach((nodeEl) => {
-    const id = nodeEl.dataset.nodeId;
-    if (focusNodes.has(id)) {
-      if (nodeEl !== node) nodeEl.classList.add("is-hover-neighbor");
-    } else {
-      nodeEl.classList.add("is-hover-dim");
-    }
-  });
-  svg.querySelectorAll(".lc-edge").forEach((edgeEl) => {
-    const id = edgeEl.dataset.edgeId;
-    if (focusEdges.has(id)) {
-      if (edgeEl !== edge) edgeEl.classList.add("is-hover-edge");
-    } else {
-      edgeEl.classList.add("is-hover-dim");
-    }
-  });
+  syncHoverClassSet(previous.hoveredNodes, hoveredNodes, "is-hovered");
+  syncHoverClassSet(previous.neighborNodes, neighborNodes, "is-hover-neighbor");
+  syncHoverClassSet(previous.hoveredEdges, hoveredEdges, "is-hovered");
+  syncHoverClassSet(previous.edgeFocus, edgeFocus, "is-hover-edge");
+  syncHoverClassSet(previous.dimNodes, dimNodes, "is-hover-dim");
+  syncHoverClassSet(previous.dimEdges, dimEdges, "is-hover-dim");
+  svg.classList.toggle("has-hover-focus", Boolean(element));
+  diagramHoverState = {
+    svg,
+    lastElement: element,
+    hoveredNodes,
+    neighborNodes,
+    hoveredEdges,
+    edgeFocus,
+    dimNodes,
+    dimEdges,
+  };
 }
 
 function bindDiagramInteractions(container) {
@@ -1537,8 +1631,27 @@ function bindDiagramInteractions(container) {
     event.preventDefault();
     openDiagramNode(node.dataset.nodeId);
   });
-  svg.addEventListener("pointerover", (event) => setDiagramHover(event.target));
-  svg.addEventListener("pointerleave", () => setDiagramHover(null));
+  let hoverFrame = 0;
+  let pendingHoverTarget = null;
+  const queueHover = (target) => {
+    pendingHoverTarget = target;
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      const next = pendingHoverTarget;
+      pendingHoverTarget = null;
+      setDiagramHover(next);
+    });
+  };
+  svg.addEventListener("pointerover", (event) => queueHover(event.target));
+  svg.addEventListener("pointerleave", () => {
+    if (hoverFrame) {
+      cancelAnimationFrame(hoverFrame);
+      hoverFrame = 0;
+    }
+    pendingHoverTarget = null;
+    setDiagramHover(null);
+  });
   wrap.addEventListener("wheel", (event) => {
     if (event.shiftKey && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
@@ -1598,7 +1711,7 @@ function renderDiagram() {
   const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  if (isRenderUnchanged("diagram", JSON.stringify([theme, chart]))) return;
+  if (isRenderUnchanged("diagram", renderSignature([theme, chart]))) return;
   if (diagramUi.caseId !== state.activeCaseId) {
     diagramUi.caseId = state.activeCaseId;
     diagramUi.search = "";

@@ -1,15 +1,74 @@
 import { decideFinding, loadReport, resolveApproval } from "./actions.js";
-import { api, esc, fmtTime, isRenderUnchanged, state, toast } from "./core.js";
+import { api, esc, fmtTime, isRenderUnchanged, signatureHash, state, toast } from "./core.js";
 import { refreshCaseData, schedulePoll } from "./shell.js";
 
-function renderReview(options = {}) {
-  const signature = JSON.stringify([
-    state.approvals,
-    state.map?.nodes || [],
-    state.map?.edges || [],
-    state.identityCandidates || [],
-    state.bulkReviewRunning,
+function reviewRenderSignature() {
+  const approvals = (Array.isArray(state.approvals) ? state.approvals : []).map((item) => [
+    item?.id || "",
+    item?.status || "",
+    item?.tool_id || "",
+    item?.run_id || "",
+    item?.created_at || "",
+    item?.rationale || "",
+    item?.arguments ? signatureHash(JSON.stringify(item.arguments)) : "",
   ]);
+  const mapNodes = Array.isArray(state.map?.nodes) ? state.map.nodes : [];
+  const mapEdges = Array.isArray(state.map?.edges) ? state.map.edges : [];
+  const entities = mapNodes
+    .filter((node) => node && node.kind === "entity")
+    .map((node) => [
+      node.id,
+      node.name || "",
+      node.entity_type || "",
+      Array.isArray(node.identifiers) ? node.identifiers.join(",") : "",
+    ]);
+  const findings = mapNodes
+    .filter((node) => node && node.kind === "finding")
+    .map((node) => [
+      node.id,
+      node.status || "",
+      node.confidence || "",
+      node.claim || "",
+      Array.isArray(node.evidence_ids) ? node.evidence_ids.join(",") : "",
+      node.analyst_note || "",
+    ]);
+  const edges = mapEdges
+    .filter((edge) => edge && edge.kind === "same_as")
+    .map((edge) => [
+      edge.id,
+      edge.source_id,
+      edge.target_id,
+      edge.same_as_status || "",
+      edge.note || "",
+    ]);
+  const candidates = (Array.isArray(state.identityCandidates) ? state.identityCandidates : []).map((candidate) => [
+    candidate?.source_id || "",
+    candidate?.target_id || "",
+    candidate?.score ?? "",
+    candidate?.confidence || "",
+    candidate?.matcher_name || "",
+    Array.isArray(candidate?.reasons) ? candidate.reasons.join("|") : "",
+    Array.isArray(candidate?.signals)
+      ? candidate.signals.map((signal) => [
+          signal?.id ?? "",
+          signal?.category ?? "",
+          signal?.effective ?? "",
+          signal?.negative ? 1 : 0,
+        ]).join("|")
+      : "",
+  ]);
+  return JSON.stringify([
+    approvals,
+    entities,
+    findings,
+    edges,
+    candidates,
+    Boolean(state.bulkReviewRunning),
+  ]);
+}
+
+function renderReview(options = {}) {
+  const signature = reviewRenderSignature();
   if (!options.force && isRenderUnchanged("review", signature)) {
     updateBulkReviewBar();
     return;
@@ -452,4 +511,4 @@ function bindFindingButtons(container) {
   });
 }
 
-export { renderReview, toggleReviewSelection, updateBulkReviewBar, clearReviewSelection, showBulkReviewResult, bulkResolveApprovals, bulkDecideFindings, initBulkReview, entityInfo, proposeIdentityCandidate, decideEdge, findingCard, bindFindingButtons };
+export { reviewRenderSignature, renderReview, toggleReviewSelection, updateBulkReviewBar, clearReviewSelection, showBulkReviewResult, bulkResolveApprovals, bulkDecideFindings, initBulkReview, entityInfo, proposeIdentityCandidate, decideEdge, findingCard, bindFindingButtons };

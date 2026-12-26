@@ -281,10 +281,82 @@ function bindMapNodeActivation(root) {
   });
 }
 
+function mapNodeRenderKey(node) {
+  return [
+    node?.id || "",
+    node?.kind || "",
+    node?.status || "",
+    node?.confidence ?? "",
+    node?.entity_type || "",
+    node?.name || "",
+    node?.username || "",
+    node?.email || "",
+    node?.phone || "",
+    node?.organization || "",
+    node?.location || "",
+    node?.profile_url || "",
+    node?.photo_url || "",
+    node?.avatar_url || "",
+    Array.isArray(node?.platforms) ? node.platforms.join(",") : "",
+    Array.isArray(node?.identifiers) ? node.identifiers.join(",") : "",
+    Array.isArray(node?.evidence_ids) ? node.evidence_ids.join(",") : "",
+    node?.evidence_id || "",
+    node?.created_at || "",
+    node?.created_by || "",
+    node?.reason || "",
+    node?.question || "",
+    node?.statement || "",
+    node?.claim || "",
+    node?.description || "",
+    node?.title || "",
+    node?.label || "",
+    node?.summary || "",
+  ];
+}
+
+function mapEdgeRenderKey(edge) {
+  return [
+    edge?.id || "",
+    edge?.kind || "",
+    edge?.source_id || "",
+    edge?.target_id || "",
+    edge?.same_as_status || "",
+    Array.isArray(edge?.evidence_ids) ? edge.evidence_ids.length : 0,
+    edge?.created_at || "",
+    edge?.created_by || "",
+  ];
+}
+
+function mapEvidenceRenderKey(item) {
+  return [
+    item?.id || "",
+    item?.source_url || "",
+    item?.retrieved_at || "",
+    item?.sha256 || "",
+    item?.size_bytes ?? "",
+    item?.tool_call_id || "",
+    item?.parser_version || "",
+    Array.isArray(item?.redactions) ? item.redactions.join(",") : "",
+  ];
+}
+
+function mapRenderSignature(map, view = state.mapView, theme = "dark", evidence = state.evidence) {
+  const nodes = Array.isArray(map?.nodes) ? map.nodes : [];
+  const edges = Array.isArray(map?.edges) ? map.edges : [];
+  const evidenceList = Array.isArray(evidence) ? evidence : [];
+  return JSON.stringify([
+    view,
+    theme,
+    nodes.map(mapNodeRenderKey),
+    edges.map(mapEdgeRenderKey),
+    evidenceList.map(mapEvidenceRenderKey),
+  ]);
+}
+
 function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  if (isRenderUnchanged("map", JSON.stringify([state.mapView, theme, map, state.evidence]))) return;
+  if (isRenderUnchanged("map", mapRenderSignature(map, state.mapView, theme, state.evidence))) return;
   document.getElementById("map-stats").textContent = `${map.nodes.length} nodes, ${map.edges.length} edges`;
   document.querySelectorAll("[data-map-view]").forEach((btn) => {
     const active = btn.dataset.mapView === state.mapView;
@@ -298,8 +370,9 @@ function renderMap() {
     bindMapPhotoFallbacks(board);
     bindMapNodeActivation(board);
   } else if (state.mapView === "timeline") {
-    board.innerHTML = renderTimelineView(map);
-    bindTimelineFilters(board, map);
+    const entries = mapTimelineEntries(map);
+    board.innerHTML = renderTimelineView(map, entries);
+    bindTimelineFilters(board, map, entries);
   } else if (state.mapView === "questions") {
     board.innerHTML = renderQuestionsView(map);
   } else if (state.mapView === "evidence") {
@@ -574,8 +647,8 @@ ${esc(entry.label)}
   }).join("");
 }
 
-function renderTimelineView(map) {
-  const entries = mapTimelineEntries(map);
+function renderTimelineView(map, cachedEntries = null) {
+  const entries = Array.isArray(cachedEntries) ? cachedEntries : mapTimelineEntries(map);
   if (!entries.length) return `<div class="empty-note">No map events to show in the timeline.</div>`;
   const filters = state.mapTimelineFilters || { query: "", type: "all", from: "", to: "" };
   const types = [...new Set(entries.map((entry) => entry.type))].sort();
@@ -616,8 +689,8 @@ function renderTimelineView(map) {
   `;
 }
 
-function bindTimelineFilters(board, map) {
-  const entries = mapTimelineEntries(map);
+function bindTimelineFilters(board, map, cachedEntries = null) {
+  const entries = Array.isArray(cachedEntries) ? cachedEntries : mapTimelineEntries(map);
   const list = () => document.getElementById("timeline-list");
   const statusLine = () => document.getElementById("timeline-filter-status");
   const clearButton = () => document.getElementById("timeline-filter-clear-btn");
@@ -646,10 +719,15 @@ function bindTimelineFilters(board, map) {
     });
   };
   const search = document.getElementById("timeline-search");
+  let searchTimer = 0;
   if (search) {
     search.addEventListener("input", () => {
       state.mapTimelineFilters.query = search.value || "";
-      scheduleUpdate();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        searchTimer = 0;
+        scheduleUpdate();
+      }, 80);
     });
   }
   const typeFilter = document.getElementById("timeline-type-filter");
@@ -687,6 +765,27 @@ function bindTimelineFilters(board, map) {
   void board;
 }
 
+function buildEdgeAdjacency(edges) {
+  const adjacency = new Map();
+  const add = (nodeId, edge) => {
+    if (!nodeId || !edge) return;
+    const key = String(nodeId);
+    let list = adjacency.get(key);
+    if (!list) {
+      list = [];
+      adjacency.set(key, list);
+    }
+    if (list[list.length - 1] !== edge) list.push(edge);
+  };
+  (Array.isArray(edges) ? edges : []).forEach((edge) => {
+    add(edge?.source_id, edge);
+    if (String(edge?.target_id || "") !== String(edge?.source_id || "")) {
+      add(edge?.target_id, edge);
+    }
+  });
+  return adjacency;
+}
+
 function renderQuestionsView(map) {
   const open = map.nodes.filter((node) => {
     if (node.kind === "question") return node.status === "open";
@@ -696,8 +795,8 @@ function renderQuestionsView(map) {
     return false;
   });
   if (!open.length) return `<div class="empty-note">No open questions, hypotheses, or gaps.</div>`;
-  const linksFor = (nodeId) => map.edges
-    .filter((edge) => edge.source_id === nodeId || edge.target_id === nodeId)
+  const adjacency = buildEdgeAdjacency(map.edges);
+  const linksFor = (nodeId) => (adjacency.get(String(nodeId)) || [])
     .map((edge) => `<span class="muted small">${esc(mapRelationshipLabel(edge.kind))} from ${esc(edge.source_id)} to ${esc(edge.target_id)}</span>`)
     .join(" ");
   return `
@@ -903,4 +1002,4 @@ function handleNodeClick(nodeId) {
   `);
 }
 
-export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, bindMapNodeActivation, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };
+export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, bindMapNodeActivation, mapNodeRenderKey, mapEdgeRenderKey, mapEvidenceRenderKey, mapRenderSignature, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, buildEdgeAdjacency, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };
