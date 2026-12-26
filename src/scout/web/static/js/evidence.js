@@ -29,7 +29,7 @@ function renderEvidenceList() {
         <button type="button" class="evidence-item ${item.id === state.selectedEvidenceId ? "active" : ""}" data-evidence-id="${esc(item.id)}" aria-pressed="${item.id === state.selectedEvidenceId ? "true" : "false"}">
           <div class="evidence-id">${esc(item.id)}</div>
           <div class="evidence-url">${esc(item.source_url)}</div>
-          <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}… · ${item.size_bytes} bytes</div>
+          <div class="evidence-sha">${esc(item.sha256.slice(0, 24))}…, ${item.size_bytes} bytes</div>
         </button>
         <label class="evidence-compare-toggle ${selectedForCompare ? "is-selected" : ""}" title="Select for side-by-side comparison">
           <input type="checkbox" data-evidence-compare="${esc(item.id)}" ${selectedForCompare ? "checked" : ""} aria-label="Select evidence ${esc(item.id)} for comparison">
@@ -57,7 +57,7 @@ function updateEvidenceCompareBar() {
   const clearBtn = document.getElementById("evidence-compare-clear-btn");
   if (status) {
     status.textContent = count
-      ? `${count} evidence item${count === 1 ? "" : "s"} selected${count < 2 ? " · select at least 2 to compare" : ""}`
+      ? `${count} evidence item${count === 1 ? "" : "s"} selected${count < 2 ? ", select at least 2 to compare" : ""}`
       : "Select two or more evidence items to compare side by side.";
   }
   if (openBtn) openBtn.disabled = count < 2;
@@ -169,7 +169,7 @@ function evidenceCompareFieldValue(detail, key) {
   const value = detail[key];
   if (key === "retrieved_at") return fmtTime(value);
   if (key === "size_bytes") return `${value ?? 0} bytes`;
-  if (key === "blob_exists") return value ? "yes" : "NO";
+  if (key === "blob_exists") return value ? "yes" : "no";
   if (key === "redactions") return Array.isArray(value) ? (value.join(", ") || "—") : "—";
   if (value === null || value === undefined || value === "") return "—";
   return String(value);
@@ -204,9 +204,7 @@ function renderEvidenceCompare() {
   const header = `
     <div class="evidence-compare-head">
       <div>
-        <div class="eyebrow accent">EVIDENCE COMPARISON</div>
         <h3>Compare ${ids.length} evidence snapshots</h3>
-        <p class="muted small">Metadata differences are highlighted; raw snapshots scroll side by side.</p>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" id="evidence-compare-close-btn">Close comparison</button>
     </div>
@@ -238,7 +236,7 @@ function renderEvidenceCompare() {
       const differs = differing.has(key);
       return `
         <div class="evidence-compare-row${differs ? " is-different" : ""}">
-          <span class="lbl">${esc(label)}${differs ? `<span class="diff-flag" aria-hidden="true">≠</span><span class="sr-only"> differs between snapshots</span>` : ""}</span>
+          <span class="lbl">${esc(label)}${differs ? `<span class="diff-flag">differs</span>` : ""}</span>
           <span class="val${["sha256", "source_url", "run_id", "branch_id", "tool_call_id"].includes(key) ? " mono" : ""}">${esc(value)}</span>
         </div>
       `;
@@ -316,7 +314,7 @@ function renderEvidenceDetail() {
   const box = document.getElementById("evidence-detail");
   const detail = state.selectedEvidenceDetail;
   if (!detail) {
-    swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect raw snapshot and provenance.</div>`, "empty");
+    swapEvidenceDetail(box, `<div class="muted">Select an evidence item to inspect its raw snapshot and provenance.</div>`, "empty");
     return;
   }
   const renderKey = [
@@ -338,11 +336,11 @@ function renderEvidenceDetail() {
       <tr><td>SHA-256</td><td class="mono">${esc(detail.sha256)}</td></tr>
       <tr><td>Size</td><td>${detail.size_bytes} bytes</td></tr>
       <tr><td>Blob ref</td><td class="mono">${esc(detail.blob_ref)}</td></tr>
-      <tr><td>Blob present</td><td>${detail.blob_exists ? "yes" : "NO"}</td></tr>
+      <tr><td>Blob present</td><td>${detail.blob_exists ? "yes" : "no"}</td></tr>
       <tr><td>Tool call</td><td class="mono">${esc(detail.tool_call_id)}</td></tr>
       <tr><td>Tool inputs</td><td class="mono">${esc(JSON.stringify(detail.tool_inputs))}</td></tr>
       <tr><td>Parser</td><td class="mono">${esc(detail.parser_version)}</td></tr>
-      <tr><td>Run / branch</td><td class="mono">${esc(detail.run_id || "—")} / ${esc(detail.branch_id || "—")}</td></tr>
+      <tr><td>Run and branch</td><td class="mono">${esc(detail.run_id || "—")}, ${esc(detail.branch_id || "—")}</td></tr>
       <tr><td>Retention</td><td>${esc(detail.retention_policy || "—")}</td></tr>
       <tr><td>Redactions</td><td>${(detail.redactions || []).map(esc).join(", ") || "—"}</td></tr>
     </table>

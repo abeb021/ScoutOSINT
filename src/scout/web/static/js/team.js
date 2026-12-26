@@ -4,7 +4,7 @@ async function loadMe() {
   try {
     state.actor = await api("/api/me");
     const badge = document.getElementById("actor-badge");
-    badge.textContent = `actor: ${state.actor.name} · ${state.actor.role}`;
+    badge.textContent = `actor: ${state.actor.name}, ${state.actor.role}`;
     renderTeam();
   } catch (_) {
     // ignore; auth errors handled elsewhere
@@ -57,10 +57,10 @@ function renderTeam() {
     return `
       <div class="item-card team-member">
         <div>
-          <div class="item-card-title">${esc(member.name)} ${isOwner ? `<span class="pill">owner</span>` : ""} ${isSelf ? `<span class="pill">you</span>` : ""}</div>
-          <div class="item-card-meta">${esc(member.id)} · ${esc(member.role)} · created ${esc(fmtTime(member.created_at))}</div>
+          <div class="item-card-title">${esc(member.name)} ${isOwner ? `<span class="muted small">owner</span>` : ""} ${isSelf ? `<span class="muted small">you</span>` : ""}</div>
+          <div class="item-card-meta">${esc(member.id)}, ${esc(member.role)}, created ${esc(fmtTime(member.created_at))}</div>
         </div>
-        ${controls || `<span class="pill">${esc(member.role)}</span>`}
+        ${controls || `<span class="muted small">${esc(member.role)}</span>`}
       </div>
     `;
   }).join("");
@@ -85,14 +85,13 @@ function renderTeam() {
           <div class="field">
             <label for="team-new-role">Role</label>
             <select id="team-new-role">
-              <option value="viewer">viewer · read-only</option>
-              <option value="analyst" selected>analyst · create/run/decide</option>
-              <option value="admin">admin · manage team/import</option>
+              <option value="viewer">viewer, read-only</option>
+              <option value="analyst" selected>analyst, create/run/decide</option>
+              <option value="admin">admin, manage team/import</option>
             </select>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member + token</button>
+          <button type="button" class="btn btn-primary btn-sm" id="team-add-btn">Create member and token</button>
         </div>
-        <p class="hint">Tokens are generated locally and stored only as SHA-256 hashes in team.json.</p>
       </div>`
     : `<div class="empty-note">Admin role required to manage team members.</div>`;
   box.innerHTML = `
@@ -100,7 +99,7 @@ function renderTeam() {
       <table class="kv-table">
         <tr><td>Current actor</td><td>${esc(actor ? `${actor.name} (${actor.id})` : "—")}</td></tr>
         <tr><td>Role</td><td class="mono">${esc(actor ? actor.role : "—")}</td></tr>
-        <tr><td>Access model</td><td>viewer read-only · analyst create/run/approve/decide · admin manage team/import</td></tr>
+        <tr><td>Access model</td><td>viewer read-only, analyst create/run/approve/decide, admin manage team/import</td></tr>
       </table>
     </div>
     ${tokenBox}

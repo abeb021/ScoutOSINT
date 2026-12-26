@@ -71,12 +71,21 @@ function watchlistStatusLabel(status) {
   return WATCHLIST_STATUS_LABELS[status] || String(status).replace(/_/g, " ");
 }
 
+const WATCHLIST_ALERT_STATUSES = new Set(["failed", "awaiting_approval", "running", "paused", "cancelled"]);
+
+function watchlistStatusTag(status, label) {
+  const statusText = status ? String(status) : "";
+  if (WATCHLIST_ALERT_STATUSES.has(statusText)) {
+    return `<span class="pill status-${esc(statusText)}">${esc(label)}</span>`;
+  }
+  const statusClass = statusText ? ` status-${esc(statusText)}` : "";
+  return `<span class="muted small${statusClass}">${esc(label)}</span>`;
+}
+
 function watchlistStatusPill(watchlist) {
   const status = watchlist && watchlist.last_run_status ? String(watchlist.last_run_status) : "";
-  if (status) {
-    return `<span class="pill status-${esc(status)}">${esc(watchlistStatusLabel(status))}</span>`;
-  }
-  return `<span class="pill">${watchlist && watchlist.enabled ? "Ready" : "Disabled"}</span>`;
+  const label = status ? watchlistStatusLabel(status) : (watchlist && watchlist.enabled ? "Ready" : "Disabled");
+  return watchlistStatusTag(status, label);
 }
 
 function watchlistModeLabel(mode) {
@@ -224,7 +233,7 @@ function renderWatchlistList() {
     container.innerHTML = `
       <div class="empty-note">
         No watchlists yet. Create a local watchlist to track a selector and review changes between checks.
-        <br><button type="button" class="btn btn-primary btn-sm" id="empty-new-watchlist-btn">+ New watchlist</button>
+        <br><button type="button" class="btn btn-primary btn-sm" id="empty-new-watchlist-btn">New watchlist</button>
       </div>
     `;
     const createBtn = document.getElementById("empty-new-watchlist-btn");
@@ -246,7 +255,7 @@ function renderWatchlistList() {
       ? `checked ${fmtTime(watchlist.last_checked_at)}`
       : "never checked";
     const changes = Number(watchlist.change_count || 0);
-    const summary = watchlist.last_change_summary ? ` · ${watchlist.last_change_summary}` : "";
+    const summary = watchlist.last_change_summary ? `, ${watchlist.last_change_summary}` : "";
     const error = watchlist.last_error ? `<span class="watchlist-card-error">${esc(watchlist.last_error)}</span>` : "";
     return `
       <article class="watchlist-card ${active ? "active" : ""} ${enabled ? "" : "is-disabled"}" role="listitem" data-watchlist-card="${esc(id)}">
@@ -257,7 +266,7 @@ function renderWatchlistList() {
           </span>
           <span class="watchlist-card-selector mono">${esc(watchlist.selector || "—")}</span>
           <span class="watchlist-card-question">${esc(watchlist.question || "")}</span>
-          <span class="watchlist-card-meta">${esc(lastChecked)} · ${esc(String(changes))} change${changes === 1 ? "" : "s"} · ${esc(watchlist.mode || "restricted")}${esc(summary)}</span>
+          <span class="watchlist-card-meta">${esc(lastChecked)}, ${esc(String(changes))} change${changes === 1 ? "" : "s"}, ${esc(watchlist.mode || "restricted")}${esc(summary)}</span>
           ${error}
         </button>
         <div class="watchlist-card-foot">
@@ -304,13 +313,13 @@ function watchlistChangeEntryMarkup(kind, item, mode) {
     const changes = [];
     keys.forEach((key) => {
       if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
-        changes.push(`${key}: ${watchlistShortValue(before[key])} → ${watchlistShortValue(after[key])}`);
+        changes.push(`${key} changed from ${watchlistShortValue(before[key])} to ${watchlistShortValue(after[key])}`);
       }
     });
     return `
       <li class="watchlist-change-entry">
         <span class="watchlist-change-entry-id mono">${esc(id)}</span>
-        <span class="watchlist-change-entry-meta">${esc(changes.join(" · ") || "updated")}</span>
+        <span class="watchlist-change-entry-meta">${esc(changes.join(", ") || "updated")}</span>
       </li>
     `;
   }
@@ -332,7 +341,7 @@ function watchlistChangeEntryMarkup(kind, item, mode) {
   return `
     <li class="watchlist-change-entry">
       <span class="watchlist-change-entry-id mono">${esc(id)}</span>
-      <span class="watchlist-change-entry-meta">${esc(bits.join(" · "))}</span>
+      <span class="watchlist-change-entry-meta">${esc(bits.join(", "))}</span>
     </li>
   `;
 }
@@ -340,9 +349,6 @@ function watchlistChangeEntryMarkup(kind, item, mode) {
 function watchlistChangeMarkup(change, index, watchlist) {
   const data = change && typeof change === "object" ? change : {};
   const summaryText = data.summary || (data.baseline ? "Baseline snapshot recorded." : (data.changed ? "Changes detected." : "No changes detected."));
-  const pills = [];
-  if (data.baseline) pills.push(`<span class="pill">baseline</span>`);
-  if (data.changed) pills.push(`<span class="pill status-awaiting_approval">changes</span>`);
   const groups = [];
   WATCHLIST_CHANGE_GROUPS.forEach(([label, entries]) => {
     const subgroups = [];
@@ -376,7 +382,6 @@ function watchlistChangeMarkup(change, index, watchlist) {
     <details class="watchlist-change-card" ${index === 0 ? "open" : ""}>
       <summary>
         <span class="watchlist-change-summary-text">${esc(summaryText)}</span>
-        <span class="watchlist-change-pills">${pills.join("")}</span>
         <span class="watchlist-change-time mono">${esc(fmtTime(data.created_at))}</span>
       </summary>
       <div class="watchlist-change-body">
@@ -403,14 +408,11 @@ function watchlistRunMarkup(run, watchlist) {
   return `
     <article class="watchlist-run-item">
       <div class="watchlist-run-head">
-        <span class="pill status-${esc(status)}">${esc(watchlistStatusLabel(status))}</span>
-        ${data.baseline ? `<span class="pill">baseline</span>` : ""}
-        ${data.changed ? `<span class="pill status-awaiting_approval">changed</span>` : ""}
+        ${watchlistStatusTag(status, watchlistStatusLabel(status))}
         <span class="mono muted small">${esc(runId || "—")}</span>
       </div>
       <div class="watchlist-run-meta muted small">
-        started ${esc(fmtTime(data.started_at || data.created_at))}${data.finished_at ? ` · finished ${esc(fmtTime(data.finished_at))}` : ""}
-        ${caseId ? ` · case ${esc(caseId)}` : ""}
+        started ${esc(fmtTime(data.started_at || data.created_at))}${data.finished_at ? `, finished ${esc(fmtTime(data.finished_at))}` : ""}${caseId ? `, case ${esc(caseId)}` : ""}
       </div>
       <div class="watchlist-run-summary">${esc(summary)}</div>
       ${data.error ? `<div class="watchlist-run-error fail" role="alert">${esc(data.error)}</div>` : ""}
@@ -498,13 +500,12 @@ function renderWatchlistDetail() {
   container.innerHTML = `
     <div class="watchlist-detail-head">
       <div>
-        <div class="eyebrow accent">WATCHLIST</div>
         <h2>${esc(watchlist.name || "Untitled watchlist")}</h2>
         <div class="row wrap gap-sm">
           ${watchlistStatusPill(watchlist)}
-          <span class="pill">${watchlist.enabled ? "enabled" : "disabled"}</span>
-          <span class="pill">mode ${esc(watchlist.mode || "restricted")}</span>
-          <span class="pill">playbook ${esc(watchlist.playbook || "auto")}</span>
+          <span class="muted small">${watchlist.enabled ? "Enabled" : "Disabled"}</span>
+          <span class="muted small">${esc(watchlistModeLabel(watchlist.mode || "restricted"))}</span>
+          <span class="muted small">playbook ${esc(watchlist.playbook || "auto")}</span>
         </div>
       </div>
       <div class="watchlist-detail-actions row wrap gap-sm">
@@ -893,7 +894,7 @@ async function deleteWatchlist(watchlistId) {
   const watchlist = state.watchlists.find((item) => String(item.id) === String(watchlistId));
   if (!watchlist || isWatchlistBusy(watchlistId, "delete")) return;
   const label = watchlist.name || watchlist.selector || watchlistId;
-  const confirmed = window.confirm(`Delete watchlist “${label}”? Its check runs and change history will be removed from this local machine.`);
+  const confirmed = window.confirm(`Delete watchlist "${label}"? Its check runs and change history will be removed from this local machine.`);
   if (!confirmed) return;
   clearWatchlistPoll();
   setWatchlistBusy(watchlistId, "delete", true);
@@ -961,7 +962,7 @@ function openWatchlistForm(existing = null) {
   const maxStepsValue = watchlist.max_steps !== null && watchlist.max_steps !== undefined
     ? String(watchlist.max_steps)
     : "12";
-  openModal("WATCHLISTS", editing ? "Edit watchlist" : "New watchlist", `
+  openModal(editing ? "Edit watchlist" : "New watchlist", `
     <form id="watchlist-form" class="form-grid watchlist-form">
       <div class="field">
         <label for="watchlist-name">Name / title</label>
@@ -1023,7 +1024,6 @@ function openWatchlistForm(existing = null) {
         <input id="watchlist-authorization" maxlength="2000" value="${esc(watchlist.authorization || "")}" placeholder="Default local analyst authorization">
       </div>
       <div id="watchlist-form-error" class="form-error hidden" role="alert" tabindex="-1"></div>
-      <p class="hint">Watchlist checks stay in your local data directory and reuse one local case per watchlist unless the selector or question changes.</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="watchlist-cancel-btn">Cancel</button>
         <button type="submit" class="btn btn-primary" id="watchlist-save-btn">${editing ? "Save changes" : "Create watchlist"}</button>

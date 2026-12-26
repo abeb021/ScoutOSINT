@@ -4,10 +4,10 @@ import { captureModalFocusToken, isFallbackProvider, loadConfig, openModal, refr
 async function openConfigModal() {
   const config = state.config;
   if (!config) {
-    openModal("SYSTEM", "Local configuration", `<div class="muted">Loading config failed.</div>`);
+    openModal("Local configuration", `<div class="muted">Loading config failed.</div>`);
     return;
   }
-  openModal("SYSTEM", "System & diagnostics", `<div class="muted">Loading diagnostics…</div>`);
+  openModal("System & diagnostics", `<div class="muted">Loading diagnostics…</div>`);
   let diagnostics = null;
   let caseDiagnostics = null;
   try {
@@ -59,15 +59,15 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
     : "";
   const providerRow = isFallbackProvider(config.provider)
     ? "local fallback"
-    : `${esc(config.provider.name)} · ${esc(config.provider.model)} (${esc(config.provider.mode)})`;
+    : `${esc(config.provider.name)} (${esc(config.provider.model)}, ${esc(config.provider.mode)})`;
   document.getElementById("modal-content").innerHTML = `
     <div class="kv-table-wrapper">
       <table class="kv-table">
         <tr><td>Provider</td><td class="mono">${providerRow}</td></tr>
         <tr><td>Capabilities</td><td class="mono">${esc(JSON.stringify(config.provider.capabilities))}</td></tr>
         <tr><td>Data dir</td><td class="mono">${esc(config.data_dir)}</td></tr>
-        <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"} · telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>
-        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")} · presets ${esc((config.redaction_presets || []).join(", ") || "—")} · rules ${esc((config.redaction_rules || []).join(", "))}</td></tr>
+        <tr><td>Local-first</td><td>${config.local_first ? "yes" : "no"}, telemetry: ${config.telemetry ? "yes" : "no"}</td></tr>
+        <tr><td>Retention / redaction</td><td class="mono">${esc(config.retention_policy || "—")}, presets ${esc((config.redaction_presets || []).join(", ") || "—")}, rules ${esc((config.redaction_rules || []).join(", "))}</td></tr>
         <tr><td>Playbooks</td><td class="mono">${esc((config.playbooks || []).map((p) => `${p.name}@${p.version}`).join(", "))}</td></tr>
       </table>
     </div>
@@ -81,13 +81,13 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
     ${settingsBlock}
     <h3 class="mt">Recent local logs</h3>
     <div class="timeline">${recentLogs}</div>
-    <h3 class="mt">MCP tools (${(config.tools || []).length})</h3>
+    <h3 class="mt">MCP tools</h3>
     ${config.tool_error ? `<div class="fail">${esc(config.tool_error)}</div>` : ""}
     <div class="stack">
       ${(config.tools || []).map((tool) => `
         <div class="item-card">
           <div class="mono" style="color:var(--accent)">${esc(tool.id)}</div>
-          <div class="item-card-meta">${esc(tool.tool_class)} · noise ${esc(tool.noise_level)} · parser ${esc(tool.parser_version || "—")} · validator ${esc(tool.output_validator || "—")}</div>
+          <div class="item-card-meta">${esc(tool.tool_class)}, noise ${esc(tool.noise_level)}, parser ${esc(tool.parser_version || "—")}, validator ${esc(tool.output_validator || "—")}</div>
           <div class="muted small" style="margin-top:4px">${esc(tool.description)}</div>
         </div>
       `).join("") || `<div class="empty-note">No MCP tools connected.</div>`}
@@ -170,7 +170,7 @@ ${esc(JSON.stringify(entry, null, 2))}</div>
 }
 
 async function openMCPModal() {
-  openModal("MCP", "MCP servers & tools", `<div class="muted">Loading MCP configuration…</div>`);
+  openModal("MCP servers & tools", `<div class="muted">Loading MCP configuration…</div>`);
   try {
     state.mcpConfig = await api("/api/mcp/config");
     state.mcpEditingId = null;
@@ -316,15 +316,13 @@ function renderMCPModal() {
       <div class="mcp-card">
         <div class="row wrap gap-sm">
           <span class="item-card-title">${esc(server.id)}</span>
-          <span class="pill">${esc(server.sandbox || "direct")}</span>
-          <span class="pill">${server.allow_network === false ? "network: none" : "network: allowed"}</span>
+          <span class="muted small">${esc(server.sandbox || "direct")}</span>
+          <span class="muted small">${server.allow_network === false ? "network: none" : "network: allowed"}</span>
         </div>
         <div class="mcp-meta">
           ${esc(server.command)} ${esc((server.args || []).join(" "))}<br>
-          env: ${esc(Object.keys(server.env || {}).join(", ") || "—")}
-          · timeout ${esc(server.timeout_seconds || 20)}s
-          · overrides: ${esc(overrides.length ? overrides.join(", ") : "—")}
-          ${serverHealth.length ? `<br>health: ${esc(serverHealth.map((h) => `${h.tool_id.split(".").pop()} fail=${h.failures} ok=${h.successes}${h.circuit_open ? " CIRCUIT OPEN" : ""}`).join(" · "))}` : ""}
+          env: ${esc(Object.keys(server.env || {}).join(", ") || "—")}, timeout ${esc(server.timeout_seconds || 20)}s, overrides: ${esc(overrides.length ? overrides.join(", ") : "—")}
+          ${serverHealth.length ? `<br>health: ${esc(serverHealth.map((h) => `${h.tool_id.split(".").pop()} fail=${h.failures} ok=${h.successes}${h.circuit_open ? " circuit open" : ""}`).join(", "))}` : ""}
         </div>
         <div class="item-card-actions">
           <button class="btn btn-ghost btn-sm" data-mcp-test-server="${esc(server.id)}">Test server</button>
@@ -335,13 +333,13 @@ function renderMCPModal() {
     `;
   }).join("");
   const templateOptions = templates
-    .map((template) => `<option value="${esc(template.id)}">${esc(template.name)} · ${esc(template.category)}</option>`)
+    .map((template) => `<option value="${esc(template.id)}">${esc(template.name)} (${esc(template.category)})</option>`)
     .join("");
   const initial = selectedServer || mcpFormDefaults();
   document.getElementById("modal-content").innerHTML = `
     <div class="mcp-grid">
       <div>
-        <h3>Configured MCP servers (${servers.length})</h3>
+        <h3>Configured MCP servers</h3>
         <div class="mcp-meta" style="margin-bottom:8px">
           UI config: ${esc(config.config_path)}
           ${config.using_ui_file ? "" : " (not saved yet; using env/default fallback)"}
@@ -349,9 +347,8 @@ function renderMCPModal() {
         </div>
         <div class="stack">${serversHtml || `<div class="empty-note">No MCP servers configured.</div>`}</div>
         <h3 class="mt">Example templates</h3>
-        <p class="hint">Templates are starting points only — no real OSINT data is bundled. Fill in your own server command/args and use ${"${ENV_VAR}"} references for secrets.</p>
         <div class="row wrap gap-sm">
-          <select id="mcp-template-select" aria-label="Example MCP server template">${templateOptions}</select>
+          <select id="mcp-template-select" aria-label="Example MCP server template" title="Starting points only. Use ${"${ENV_VAR}"} references for secrets.">${templateOptions}</select>
           <button class="btn btn-ghost btn-sm" id="mcp-apply-template-btn">Apply template to form</button>
         </div>
         <div class="mcp-form-actions">
