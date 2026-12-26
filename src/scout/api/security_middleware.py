@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import warnings
 from typing import Any
 
 DEFAULT_BODY_LIMIT = 5_000_000
@@ -28,14 +29,29 @@ def allowed_hosts_from_env() -> set[str]:
     if raw is None or not raw.strip():
         return set(_DEFAULT_ALLOWED_HOSTS)
     parsed = {item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip()}
+    if "*" in parsed:
+        parsed.discard("*")
+        warnings.warn(
+            "SCOUT_ALLOWED_HOSTS contains '*'; wildcard Host allowlisting is disabled. "
+            "Host validation remains enabled.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     return parsed or set(_DEFAULT_ALLOWED_HOSTS)
+
+
+def _cache_control_for(path: str) -> str | None:
+    is_api = path == "/api" or path.startswith("/api/")
+    if not is_api:
+        return None
+    if path == "/api/media" or path.startswith("/api/media/"):
+        return None
+    return "no-store"
 
 
 def _host_allowed(raw_host: str | None, allowed_hosts: set[str]) -> bool:
     if not raw_host or any(ch.isspace() or ord(ch) < 32 for ch in raw_host):
         return False
-    if "*" in allowed_hosts:
-        return True
     candidate = raw_host.strip()
     if "/" in candidate or "\\" in candidate:
         return False
@@ -83,7 +99,10 @@ def body_limit_for(path: str, method: str) -> int:
 
 
 def _inject_headers(
-    raw_headers: list[tuple[bytes, bytes]], *, csp: str | None = None
+    raw_headers: list[tuple[bytes, bytes]],
+    *,
+    csp: str | None = None,
+    cache_control: str | None = None,
 ) -> list[tuple[bytes, bytes]]:
     existing = {name.lower() for name, _ in raw_headers}
     headers = list(raw_headers)
@@ -93,6 +112,9 @@ def _inject_headers(
             headers.append((encoded_name, value.encode("ascii")))
     if b"content-security-policy" not in existing:
         headers.append((b"content-security-policy", (csp or _DEFAULT_CSP).encode("ascii")))
+    if cache_control is not None:
+        headers = [(name, value) for name, value in headers if name.lower() != b"cache-control"]
+        headers.append((b"cache-control", cache_control.encode("ascii")))
     return headers
 
 
@@ -111,10 +133,10 @@ class SecurityGuardMiddleware:
         for name, value in scope_headers:
             header_map.setdefault(name.lower(), value)
         raw_host = header_map.get(b"host", b"").decode("latin-1", errors="replace")
-        if not _host_allowed(raw_host, allowed_hosts_from_env()):
-            await self._send_error(send, 400, "invalid host header")
-            return
         path = str(scope.get("path") or "")
+        if not _host_allowed(raw_host, allowed_hosts_from_env()):
+            await self._send_error(send, 400, "invalid host header", path=path)
+            return
         method = str(scope.get("method") or "GET").upper()
         limit = body_limit_for(path, method)
         raw_length = header_map.get(b"content-length")
@@ -122,13 +144,15 @@ class SecurityGuardMiddleware:
             try:
                 declared = int(raw_length.decode("ascii", errors="strict"))
             except (UnicodeDecodeError, ValueError):
-                await self._send_error(send, 400, "invalid Content-Length header")
+                await self._send_error(send, 400, "invalid Content-Length header", path=path)
                 return
             if declared < 0:
-                await self._send_error(send, 400, "invalid Content-Length header")
+                await self._send_error(send, 400, "invalid Content-Length header", path=path)
                 return
             if declared > limit:
-                await self._send_error(send, 413, f"request body exceeds {limit} byte limit")
+                await self._send_error(
+                    send, 413, f"request body exceeds {limit} byte limit", path=path
+                )
                 return
         body = b""
         if method in {"POST", "PUT", "PATCH", "DELETE"} or (
@@ -147,7 +171,10 @@ class SecurityGuardMiddleware:
                     total += len(chunk)
                     if total > limit:
                         await self._send_error(
-                            send, 413, f"request body exceeds {limit} byte limit"
+                            send,
+                            413,
+                            f"request body exceeds {limit} byte limit",
+                            path=path,
                         )
                         return
                     chunks.append(chunk)
@@ -157,7 +184,10 @@ class SecurityGuardMiddleware:
 
         async def wrapped_send(message: dict[str, Any]) -> None:
             if message.get("type") == "http.response.start":
-                headers = _inject_headers(list(message.get("headers") or []))
+                headers = _inject_headers(
+                    list(message.get("headers") or []),
+                    cache_control=_cache_control_for(path),
+                )
                 message = {**message, "headers": headers}
             await send(message)
 
@@ -178,13 +208,14 @@ class SecurityGuardMiddleware:
 
         await self.app(scope, replay_receive, wrapped_send)
 
-    async def _send_error(self, send: Any, status: int, detail: str) -> None:
+    async def _send_error(self, send: Any, status: int, detail: str, *, path: str = "") -> None:
         payload = json.dumps({"detail": detail}).encode("utf-8")
         headers = _inject_headers(
             [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(payload)).encode("ascii")),
-            ]
+            ],
+            cache_control=_cache_control_for(path),
         )
         await send(
             {
