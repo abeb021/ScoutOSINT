@@ -225,6 +225,65 @@ class MediaProxy:
         if client is not None:
             client.close()
 
+    def purge_expired(self, cutoff: datetime) -> dict[str, int]:
+        """Remove cached media last accessed at or before ``cutoff``.
+
+        Used by retention pruning to drop cached remote images that may be
+        derived from expired cases. Entries that are newer than ``cutoff`` are
+        kept; orphaned object files without metadata are also removed.
+        """
+
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        with self._lock:
+            self._ensure_index_locked()
+            entries_removed = 0
+            bytes_removed = 0
+            for key, entry in list(self._lru.items()):
+                raw_ts = entry.raw.get("last_accessed") or entry.raw.get("stored_at")
+                remove = False
+                if isinstance(raw_ts, str):
+                    try:
+                        parsed = datetime.fromisoformat(raw_ts)
+                    except ValueError:
+                        parsed = None
+                    if parsed is None:
+                        remove = True
+                    else:
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=UTC)
+                        remove = parsed <= cutoff
+                else:
+                    remove = True
+                if not remove:
+                    continue
+                dropped = self._drop_entry_locked(key, unlink_meta=True, unlink_object=True)
+                if dropped is not None:
+                    entries_removed += 1
+                    bytes_removed += dropped.size
+            objects_removed = 0
+            if self.objects_dir.exists():
+                referenced = set(self._digest_refs)
+                for object_path in self.objects_dir.iterdir():
+                    if not object_path.is_file() or object_path.name in referenced:
+                        continue
+                    try:
+                        object_path.unlink()
+                        objects_removed += 1
+                    except OSError:
+                        continue
+            if self._verified_objects:
+                self._verified_objects = {
+                    digest: stat
+                    for digest, stat in self._verified_objects.items()
+                    if digest in self._digest_refs
+                }
+            return {
+                "entries_removed": entries_removed,
+                "objects_removed": objects_removed,
+                "bytes_removed": bytes_removed,
+            }
+
     # ------------------------------------------------------------ concurrency
 
     @contextmanager
