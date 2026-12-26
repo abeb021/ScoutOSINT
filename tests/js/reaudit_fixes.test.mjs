@@ -8,7 +8,7 @@ import {
   statusExceptionClass,
   statusMarkup,
 } from "../../src/scout/web/static/js/core.js";
-import { loadReport } from "../../src/scout/web/static/js/actions.js";
+import { generateReport, loadReport } from "../../src/scout/web/static/js/actions.js";
 import {
   loadBenchmark,
   renderBenchmark,
@@ -16,7 +16,9 @@ import {
   runLiveBenchmark,
 } from "../../src/scout/web/static/js/benchmark.js";
 import { diagramUi, renderDiagram } from "../../src/scout/web/static/js/diagram.js";
+import { openConfigModal } from "../../src/scout/web/static/js/modals.js";
 import { loadProviders, testProviderRequest } from "../../src/scout/web/static/js/providers.js";
+import { closeModal } from "../../src/scout/web/static/js/shell.js";
 
 function jsonResponse(payload) {
   return {
@@ -133,6 +135,217 @@ test("stale same-case loadReport response does not overwrite newer report", asyn
     state.report = snapshot.report;
     state._reportRequestSeq = snapshot.reportRequestSeq;
     resetRenderCache();
+  }
+});
+
+test("generateReport still reports refresh failures after loading the report", async () => {
+  const previousFetch = globalThis.fetch;
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  const previousSetTimeout = globalThis.setTimeout;
+  const snapshot = {
+    activeCaseId: state.activeCaseId,
+    report: state.report,
+    reportRequestSeq: state._reportRequestSeq,
+    reportGenerateRequestSeq: state._reportGenerateRequestSeq,
+    dataDirty: state._dataDirty,
+    actor: state.actor,
+  };
+  const reportContainer = { innerHTML: "", querySelectorAll: () => [] };
+  const classes = new Set();
+  const toastNode = {
+    textContent: "",
+    offsetWidth: 0,
+    classList: {
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); },
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : Boolean(force);
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+      contains(name) { return classes.has(name); },
+    },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  try {
+    resetRenderCache();
+    globalThis.window = { matchMedia: () => ({ matches: true }) };
+    globalThis.setTimeout = () => 0;
+    globalThis.document = {
+      getElementById: (id) => {
+        if (id === "report-body") return reportContainer;
+        if (id === "toast") return toastNode;
+        return null;
+      },
+    };
+    state.actor = { id: "analyst", role: "analyst" };
+    state.activeCaseId = "case_generate";
+    state.report = null;
+    state._reportRequestSeq = 0;
+    state._reportGenerateRequestSeq = 0;
+    state._dataDirty = {
+      caseId: "case_generate",
+      counters: new Proxy({}, {
+        has: () => true,
+        get: () => 0,
+        set() { throw new Error("refresh failed"); },
+      }),
+    };
+    globalThis.fetch = async (url, options = {}) => {
+      const raw = String(url);
+      if (raw === "/api/cases/case_generate/report/generate" && options.method === "POST") {
+        return jsonResponse({ ok: true });
+      }
+      if (raw === "/api/cases/case_generate/report?format=json") {
+        return jsonResponse({
+          id: "report_generated",
+          generated_at: "t2",
+          event_chain_valid: true,
+          summary: {},
+          confirmed_findings: [],
+          findings_needing_review: [],
+          gaps: [],
+          hypotheses: [],
+          contradictions: [],
+          source_appendix: [],
+          runs: [],
+          event_log: [],
+          excluded_findings: [],
+        });
+      }
+      throw new Error(`unexpected request: ${raw}`);
+    };
+    await generateReport();
+    assert.equal(state.report.id, "report_generated");
+    assert.match(reportContainer.innerHTML, /report_generated/);
+    assert.equal(toastNode.textContent, "refresh failed");
+    assert.equal(toastNode.role, "alert");
+    assert.equal(classes.has("error"), true);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+    globalThis.setTimeout = previousSetTimeout;
+    state.activeCaseId = snapshot.activeCaseId;
+    state.report = snapshot.report;
+    state._reportRequestSeq = snapshot.reportRequestSeq;
+    state._reportGenerateRequestSeq = snapshot.reportGenerateRequestSeq;
+    state._dataDirty = snapshot.dataDirty;
+    state.actor = snapshot.actor;
+    resetRenderCache();
+  }
+});
+
+test("config retry ignores stale load response after modal close and reopen", async () => {
+  const previousFetch = globalThis.fetch;
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  const snapshot = {
+    actor: state.actor,
+    config: state.config,
+    modalMode: state.modalMode,
+    modalRequestSeq: state._modalRequestSeq,
+  };
+  const pending = deferred();
+  const elements = new Map();
+  const makeElement = (id) => {
+    const classes = new Set();
+    return {
+      id,
+      textContent: "",
+      innerHTML: "",
+      hidden: false,
+      disabled: false,
+      style: {},
+      dataset: {},
+      handlers: {},
+      classList: {
+        add(...names) { names.forEach((name) => classes.add(name)); },
+        remove(...names) { names.forEach((name) => classes.delete(name)); },
+        toggle(name, force) {
+          const next = force === undefined ? !classes.has(name) : Boolean(force);
+          if (next) classes.add(name);
+          else classes.delete(name);
+          return next;
+        },
+        contains(name) { return classes.has(name); },
+      },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() { return null; },
+      addEventListener(type, handler) {
+        this.handlers[type] = handler;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      focus() {},
+    };
+  };
+  const getElement = (id) => {
+    if (!elements.has(id)) elements.set(id, makeElement(id));
+    return elements.get(id);
+  };
+  try {
+    globalThis.window = {
+      matchMedia: () => ({ matches: true }),
+      requestAnimationFrame: () => 0,
+    };
+    globalThis.document = {
+      documentElement: { getAttribute: () => "dark" },
+      activeElement: null,
+      getElementById: getElement,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    state.actor = { id: "admin", role: "admin" };
+    state.config = null;
+    state.modalMode = null;
+    state._modalRequestSeq = 0;
+    let fetchCalls = 0;
+    globalThis.fetch = () => {
+      fetchCalls += 1;
+      return pending.promise;
+    };
+    await openConfigModal();
+    const retry = getElement("config-retry-load-btn");
+    assert.equal(typeof retry.handlers.click, "function");
+    const firstRetry = retry.handlers.click;
+    const retryDone = firstRetry();
+
+    closeModal();
+    await openConfigModal();
+    const modalContent = getElement("modal-content");
+    const modalTitle = getElement("modal-title");
+    const reopenedContent = modalContent.innerHTML;
+    const reopenedTitle = modalTitle.textContent;
+
+    pending.resolve(jsonResponse({
+      provider: { name: "demo", model: "demo", mode: "local", capabilities: {} },
+      data_dir: "/tmp/scout",
+      local_first: true,
+      telemetry: false,
+      retention_policy: "30d",
+      redaction_presets: [],
+      redaction_rules: [],
+      playbooks: [],
+      tools: [],
+    }));
+    await retryDone;
+    assert.equal(state.config, null);
+    assert.equal(state.modalMode, "config");
+    assert.equal(modalContent.innerHTML, reopenedContent);
+    assert.equal(modalTitle.textContent, reopenedTitle);
+    assert.equal(fetchCalls, 1);
+  } finally {
+    globalThis.fetch = previousFetch;
+    globalThis.document = previousDocument;
+    globalThis.window = previousWindow;
+    state.actor = snapshot.actor;
+    state.config = snapshot.config;
+    state.modalMode = snapshot.modalMode;
+    state._modalRequestSeq = snapshot.modalRequestSeq;
   }
 });
 

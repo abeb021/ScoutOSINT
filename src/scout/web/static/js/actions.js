@@ -81,16 +81,26 @@ async function generateReport() {
   }
   const requestSeq = (Number(state._reportRequestSeq) || 0) + 1;
   state._reportRequestSeq = requestSeq;
-  const isCurrent = () => state.activeCaseId === caseId && state._reportRequestSeq === requestSeq;
+  const generateSeq = (Number(state._reportGenerateRequestSeq) || 0) + 1;
+  state._reportGenerateRequestSeq = generateSeq;
+  const isSameCase = () => state.activeCaseId === caseId;
+  const isCurrentGenerate = () => isSameCase() && state._reportGenerateRequestSeq === generateSeq;
+  const isCurrentPost = () => isCurrentGenerate() && state._reportRequestSeq === requestSeq;
+  let postSettled = false;
   try {
     await api(`/api/cases/${caseId}/report/generate`, { method: "POST" });
-    if (!isCurrent()) return;
+    if (!isCurrentPost()) return;
+    postSettled = true;
     toast("Report generation event recorded");
     await loadReport(true);
-    if (state.activeCaseId !== caseId) return;
+    if (!isCurrentGenerate()) return;
     await refreshCaseData(true);
   } catch (error) {
-    if (!isCurrent()) return;
+    if (!postSettled) {
+      if (!isCurrentPost()) return;
+    } else if (!isCurrentGenerate()) {
+      return;
+    }
     toast(error.message, true);
   }
 }

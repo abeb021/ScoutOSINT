@@ -24,14 +24,16 @@ function renderConfigLoadError(message = "") {
       <button type="button" class="btn btn-primary btn-sm" id="config-retry-load-btn">Retry</button>
     </div>
   `);
+  const token = modalRequestToken();
+  const isCurrent = () => isCurrentModalRequest(token, "config");
   const retry = document.getElementById("config-retry-load-btn");
   if (retry) {
     retry.addEventListener("click", async () => {
-      if (state.modalMode !== "config") return;
+      if (!isCurrent()) return;
       retry.disabled = true;
       retry.textContent = "Loading…";
-      const result = await loadConfig();
-      if (state.modalMode !== "config") return;
+      const result = await loadConfig({ isCurrent });
+      if (!isCurrent()) return;
       if (result && result.ok && state.config) {
         openConfigModal();
         return;
