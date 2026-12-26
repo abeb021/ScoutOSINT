@@ -24,10 +24,12 @@ import importlib
 import os
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 PASSPHRASE_ENV = "SCOUT_DB_PASSPHRASE"
+_STORE_INVALIDATOR: Callable[[Path], None] | None = None
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _ENCRYPTION_NOTE = (
     "Case databases are encrypted at rest with SQLCipher using SCOUT_DB_PASSPHRASE. "
@@ -38,6 +40,22 @@ _DECRYPTION_NOTE = (
     "Case databases were decrypted to plaintext SQLite. Evidence blobs are "
     "unchanged plaintext files under private case directory permissions (0600 files)."
 )
+
+
+def register_store_invalidator(callback: Callable[[Path], None] | None) -> None:
+    """Register a callback run before in-place database migrations mutate files.
+
+    The case store uses this to close cached connections/map projections before
+    ``encrypt_data_dir``/``decrypt_data_dir`` replace database files in place.
+    """
+
+    global _STORE_INVALIDATOR
+    _STORE_INVALIDATOR = callback
+
+
+def _invalidate_stores(data_dir: Path) -> None:
+    if _STORE_INVALIDATOR is not None:
+        _STORE_INVALIDATOR(data_dir)
 
 
 def resolve_passphrase(passphrase: str | None = None) -> str | None:
@@ -90,7 +108,12 @@ def _open_error(db_path: Path, *, encrypted: bool, exc: BaseException) -> str:
     )
 
 
-def open_database(db_path: Path, passphrase: str | None) -> Any:
+def open_database(
+    db_path: Path,
+    passphrase: str | None,
+    *,
+    check_same_thread: bool = True,
+) -> Any:
     """Open a case database, encrypted when ``passphrase`` is set.
 
     The key check (``SELECT`` from ``sqlite_master``) runs immediately after
@@ -102,7 +125,11 @@ def open_database(db_path: Path, passphrase: str | None) -> Any:
     if passphrase is None:
         conn: Any = None
         try:
-            conn = sqlite3.connect(db_path, timeout=10)
+            conn = sqlite3.connect(
+                db_path,
+                timeout=10,
+                check_same_thread=check_same_thread,
+            )
             conn.row_factory = sqlite3.Row
             conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
         except sqlite3.DatabaseError as exc:
@@ -113,7 +140,11 @@ def open_database(db_path: Path, passphrase: str | None) -> Any:
         sqlcipher3 = _sqlcipher3()
         conn = None
         try:
-            conn = sqlcipher3.connect(str(db_path), timeout=10)
+            conn = sqlcipher3.connect(
+                str(db_path),
+                timeout=10,
+                check_same_thread=check_same_thread,
+            )
             conn.execute(f"PRAGMA key = {_key_literal(passphrase)}")
             conn.row_factory = sqlcipher3.Row
             conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
@@ -323,6 +354,8 @@ def encrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str,
             _check_plain_db(path)
     encrypted_count = 0
     skipped = 0
+    if any(not flag for flag in encrypted_flags):
+        _invalidate_stores(Path(data_dir))
     for path, already_encrypted in zip(db_paths, encrypted_flags, strict=True):
         if already_encrypted:
             skipped += 1
@@ -361,6 +394,8 @@ def decrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str,
             _check_plain_db(path)
     decrypted_count = 0
     skipped = 0
+    if any(encrypted_flags):
+        _invalidate_stores(Path(data_dir))
     for path, encrypted in zip(db_paths, encrypted_flags, strict=True):
         if not encrypted:
             skipped += 1
