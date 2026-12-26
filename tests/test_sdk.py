@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from scout.api.app import create_app
@@ -157,7 +158,7 @@ def test_sdk_waits_for_approval_flow(tmp_path: Path) -> None:
 
 
 def test_sdk_default_token_path_honors_scout_data_dir_and_home_fallback(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from pathlib import Path as _Path
 
