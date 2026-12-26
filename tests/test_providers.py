@@ -9,6 +9,7 @@ import pytest
 from scout.providers.base import ProviderError
 from scout.providers.openai_compatible import OpenAICompatibleProvider
 from scout.providers.scripted import ScriptedProvider
+from scout.security.pinned_http import PinnedHTTPTransport
 
 
 def test_scripted_provider_pops_actions_in_order() -> None:
@@ -172,7 +173,8 @@ def test_openai_compatible_owned_client_disables_env_and_redirects(
 
     def fake_client(*args: Any, **kwargs: Any) -> httpx.Client:
         captured_kwargs.append(dict(kwargs))
-        kwargs.setdefault("transport", httpx.MockTransport(handler))
+        assert isinstance(kwargs.get("transport"), PinnedHTTPTransport)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "Client", fake_client)

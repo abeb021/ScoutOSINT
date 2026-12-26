@@ -95,6 +95,8 @@ from .identity_signals import (
 from .identity_signals import (
     tokenize_name as tokenize_name,
 )
+from .security.pinned_http import PinnedHTTPTransport
+from .security.url_safety import provider_connection_validator, validate_provider_base_url
 
 _EMAIL_IDENTIFIER_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE_IDENTIFIER_RE = re.compile(r"^\+?[\d().\-\s]{7,32}$")
@@ -102,18 +104,10 @@ _MAX_EMBEDDING_RESPONSE_BYTES = 2_000_000
 
 
 def _validate_embedding_endpoint(url: str) -> str:
-    if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        raise ValueError("embedding endpoint URL must not contain whitespace or control characters")
     try:
-        parsed = urlsplit(url)
-        _ = parsed.port
+        return validate_provider_base_url(url, field="embedding endpoint URL")
     except ValueError as exc:
-        raise ValueError(f"embedding endpoint URL is invalid: {exc}") from exc
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("embedding endpoint URL must be an absolute http or https URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("embedding endpoint URL must not contain embedded credentials")
-    return url
+        raise ValueError(str(exc)) from exc
 
 
 def _read_bounded_embedding_body(response: httpx.Response) -> bytes:
@@ -795,12 +789,14 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         timeout: float = 30.0,
         client: httpx.Client | None = None,
         heuristic: HeuristicIdentityMatcher | None = None,
+        resolver: Callable[[str], list[str]] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
         self._client = client
+        self._resolver = resolver
         self.heuristic = heuristic or HeuristicIdentityMatcher()
         self.capabilities = {"embeddings": True}
         self._suggest_cache = _SuggestResultCache()
@@ -838,12 +834,16 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         model = os.environ.get("SCOUT_EMBEDDING_MODEL", "").strip()
         if not base_url or not model:
             return None
+        try:
+            validated_base_url = validate_provider_base_url(base_url)
+        except ValueError as exc:
+            raise ValueError(f"invalid SCOUT_EMBEDDING_BASE_URL: {exc}") from exc
         api_key = (
             os.environ.get("SCOUT_EMBEDDING_API_KEY", "").strip()
             or os.environ.get("SCOUT_LLM_API_KEY", "").strip()
         )
         return cls(
-            base_url=base_url,
+            base_url=validated_base_url,
             model=model,
             api_key=api_key,
             timeout=float(os.environ.get("SCOUT_EMBEDDING_TIMEOUT", "30")),
@@ -875,12 +875,17 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        client = self._client or httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=False,
-            trust_env=False,
-        )
-        owns = self._client is None
+        client = self._client
+        owns = client is None
+        if client is None:
+            client = httpx.Client(
+                timeout=self.timeout,
+                follow_redirects=False,
+                trust_env=False,
+                transport=PinnedHTTPTransport(
+                    provider_connection_validator(resolver=self._resolver)
+                ),
+            )
         try:
             with client.stream(
                 "POST",
