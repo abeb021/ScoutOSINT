@@ -130,12 +130,21 @@ _TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset(
 class _CaseStreamHub:
     """Per-case SSE coordinator shared by concurrent stream clients."""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, *, acquire_pin: bool = True) -> None:
         self.store = store
-        self.events = CaseEventHub(
-            event_version=store.event_version,
-            subscribe=store.subscribe_events,
-        )
+        self._closed = False
+        self._close_lock = threading.Lock()
+        if acquire_pin:
+            store.acquire_pin()
+        try:
+            self.events = CaseEventHub(
+                event_version=store.event_version,
+                subscribe=store.subscribe_events,
+            )
+        except BaseException:
+            if acquire_pin:
+                store.release_pin()
+            raise
         self.clients = 0
         self._terminal_cache: dict[
             tuple[str, int],
@@ -191,7 +200,14 @@ class _CaseStreamHub:
                 self._terminal_cache.pop(old_key, None)
 
     def close(self) -> None:
-        self.events.close()
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self.events.close()
+        finally:
+            self.store.release_pin()
 
 
 async def _spool_limited_body(request: Request, limit: int) -> tuple[Path, int, bool]:
@@ -929,18 +945,27 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
         timeout_seconds: float = DEFAULT_STREAM_TIMEOUT,
     ) -> StreamingResponse:
         service_obj = current_service(request)
-        store = await run_in_threadpool(lambda: service_obj.manager.get_store(case_id))
         validate_stream_params(after_seq=after_seq, timeout_seconds=timeout_seconds)
         if run_id is not None:
             await run_in_threadpool(service_obj.get_run, case_id, run_id)
-
-        hub_key = (case_id, id(store))
-        with stream_hubs_lock:
-            hub = stream_hubs.get(hub_key)
-            if hub is None:
-                hub = _CaseStreamHub(store)
-                stream_hubs[hub_key] = hub
-            hub.clients += 1
+        store = await run_in_threadpool(lambda: service_obj.manager.acquire_store(case_id))
+        created_hub = False
+        try:
+            hub_key = (case_id, id(store))
+            with stream_hubs_lock:
+                hub = stream_hubs.get(hub_key)
+                if hub is None:
+                    # Transfers the acquired pin ownership to the shared hub.
+                    hub = _CaseStreamHub(store, acquire_pin=False)
+                    stream_hubs[hub_key] = hub
+                    created_hub = True
+                hub.clients += 1
+        except BaseException:
+            store.release_pin()
+            raise
+        if not created_hub:
+            # The existing hub already owns its own pin.
+            store.release_pin()
 
         async def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
             if service_obj.stopping or service_obj.closed:

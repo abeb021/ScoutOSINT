@@ -409,8 +409,29 @@ class RunEngine:
         self.case = store.get_case()
         self._fingerprint_index: OrderedDict[tuple[str, str, str], str] = OrderedDict()
         self._fingerprint_scanned = False
+        store.acquire_pin()
+        self._store_pin_held = True
+
+    def close(self) -> None:
+        """Release the run-lifetime store pin (idempotent)."""
+
+        if getattr(self, "_store_pin_held", False):
+            self._store_pin_held = False
+            self.store.release_pin()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def execute(self, run_id: str) -> RunRecord:
+        try:
+            return self._execute(run_id)
+        finally:
+            self.close()
+
+    def _execute(self, run_id: str) -> RunRecord:
         run = self.store.get_run(run_id)
         if run is None:
             raise KeyError(f"run not found: {run_id}")

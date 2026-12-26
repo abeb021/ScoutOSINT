@@ -462,6 +462,8 @@ class CaseStore:
         self._schema_initialized = False
         self._conn: Any | None = None
         self._closed = False
+        self._closing = False
+        self._pin_count = 0
         self._db_files_secured = False
         self._verify_only = verify_only
         self._data_lock = data_lock
@@ -496,17 +498,72 @@ class CaseStore:
     def closed(self) -> bool:
         return self._closed
 
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    @property
+    def pin_count(self) -> int:
+        with self._lock:
+            return self._pin_count
+
     def __enter__(self) -> CaseStore:
         return self
 
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def close(self) -> None:
-        """Close the cached database connection and release cached projections."""
+    def _clear_pending_arguments(self) -> None:
+        """Drop any raw pending approval arguments retained for this store."""
+
+        try:
+            from ..runtime.engine import clear_pending_argument_cache
+        except ImportError:  # pragma: no cover - engine import boundary
+            return
+        try:
+            clear_pending_argument_cache(self)
+        except Exception:
+            pass
+
+    def acquire_pin(self) -> None:
+        """Pin this store so eviction/invalidation defers closing it."""
 
         with self._lock:
+            if self._closed or self._closing:
+                raise RuntimeError("case store is closed")
+            self._pin_count += 1
+
+    def release_pin(self) -> None:
+        """Release a pin, finalizing a deferred close when the last pin drops."""
+
+        finalize = False
+        with self._lock:
+            if self._pin_count <= 0:
+                return
+            self._pin_count -= 1
+            if self._pin_count == 0 and self._closing and not self._closed:
+                finalize = True
+        if finalize:
+            self._finalize_close()
+
+    @contextmanager
+    def pin(self) -> Iterator[CaseStore]:
+        """Context manager holding a pin for the duration of the block."""
+
+        self.acquire_pin()
+        try:
+            yield self
+        finally:
+            self.release_pin()
+
+    lease = pin
+
+    def _finalize_close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
             self._closed = True
+            self._closing = True
             conn = self._conn
             self._conn = None
             self._map_cache.clear()
@@ -524,6 +581,27 @@ class CaseStore:
                     pass
             if not self._verify_only:
                 self._secure_db_files()
+        self._clear_pending_arguments()
+
+    def close(self, *, force: bool = False) -> None:
+        """Close the cached connection, deferring while pins are held.
+
+        A close request always clears in-memory pending approval arguments
+        immediately. When pins exist, the underlying connection stays open for
+        those holders until the last pin is released (unless ``force`` is set by
+        a restore/encryption invalidation that must close files before swap).
+        """
+
+        should_finalize = False
+        with self._lock:
+            if self._closed:
+                return
+            self._closing = True
+            should_finalize = force or self._pin_count == 0
+        if should_finalize:
+            self._finalize_close()
+        else:
+            self._clear_pending_arguments()
 
     def invalidate_map_cache(self, *, branch_id: str | None = None) -> None:
         with self._lock:
@@ -1795,9 +1873,18 @@ class StoreManager:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def close(self) -> None:
-        """Close and clear every cached case store."""
+    def close(self, *, force: bool | None = None) -> None:
+        """Close and clear every cached case store.
 
+        Pinned stores defer their connection close until the last pin releases.
+        A manager bound to a currently held data-directory lock (service
+        shutdown/restore) forces connection closure so files can be swapped and
+        the lock released safely; callers can also pass ``force`` explicitly.
+        """
+
+        if force is None:
+            data_lock = self._data_lock
+            force = bool(data_lock is not None and getattr(data_lock, "held", False))
         with self._opens_cond:
             while self._closing:
                 self._opens_cond.wait()
@@ -1811,13 +1898,17 @@ class StoreManager:
                 stores = list(self._stores.values())
                 self._stores.clear()
                 for store in stores:
-                    store.close()
+                    store.close(force=force)
             finally:
                 self._closing = False
                 self._opens_cond.notify_all()
 
-    def invalidate(self, case_id: str | None = None) -> None:
-        """Close cached store(s) so the next access reopens from disk."""
+    def invalidate(self, case_id: str | None = None, *, force: bool = False) -> None:
+        """Close cached store(s) so the next access reopens from disk.
+
+        Pinned stores stay usable until their pins release; they are removed
+        from the cache immediately so new callers open a fresh store.
+        """
 
         with self._lock:
             if case_id is None:
@@ -1829,8 +1920,8 @@ class StoreManager:
                 self._case_generations[case_id] = self._case_generations.get(case_id, 0) + 1
                 store = self._stores.pop(case_id, None)
                 stores = [store] if store is not None else []
-            for store in stores:
-                store.close()
+        for store in stores:
+            store.close(force=force)
 
     def _insert_store_locked(self, case_id: str, store: CaseStore) -> list[CaseStore]:
         """Insert a store into the bounded LRU cache and return evicted stores.
@@ -1939,10 +2030,29 @@ class StoreManager:
             old.close()
         return case
 
+    def acquire_store(self, case_id: str) -> CaseStore:
+        """Return a pinned case store; caller must call ``release_pin()``."""
+
+        return self._get_store(case_id, pin=True)
+
+    @contextmanager
+    def lease_store(self, case_id: str) -> Iterator[CaseStore]:
+        """Lease a pinned case store for the duration of the context."""
+
+        store = self.acquire_store(case_id)
+        try:
+            yield store
+        finally:
+            store.release_pin()
+
     def get_store(self, case_id: str) -> CaseStore:
+        return self._get_store(case_id, pin=False)
+
+    def _get_store(self, case_id: str, *, pin: bool) -> CaseStore:
         self._validate_case_id(case_id)
         while True:
             cached: CaseStore | None = None
+            cached_pinned = False
             generation = 0
             case_generation = 0
             with self._opens_cond:
@@ -1950,11 +2060,18 @@ class StoreManager:
                     self._opens_cond.wait()
                 cached = self._stores.get(case_id)
                 if cached is not None:
-                    if cached.closed:
+                    if cached.closed or cached.closing:
                         self._stores.pop(case_id, None)
                         cached = None
                     else:
                         self._stores.move_to_end(case_id)
+                        if pin:
+                            try:
+                                cached.acquire_pin()
+                                cached_pinned = True
+                            except RuntimeError:
+                                self._stores.pop(case_id, None)
+                                cached = None
                 generation = self._generation
                 case_generation = self._case_generations.get(case_id, 0)
                 if cached is None:
@@ -1974,18 +2091,24 @@ class StoreManager:
                         with self._lock:
                             if self._stores.get(case_id) is cached:
                                 self._stores.pop(case_id, None)
+                        cached.close()
+                        if cached_pinned:
+                            cached.release_pin()
                         continue
                 with self._lock:
                     if (
                         self._stores.get(case_id) is cached
                         and not cached.closed
+                        and not cached.closing
                         and self._generation == generation
                         and self._case_generations.get(case_id, 0) == case_generation
                     ):
                         self._stores.move_to_end(case_id)
                         return cached
-                    if self._stores.get(case_id) is cached and cached.closed:
+                    if self._stores.get(case_id) is cached and (cached.closed or cached.closing):
                         self._stores.pop(case_id, None)
+                if cached_pinned:
+                    cached.release_pin()
                 continue
 
             store: CaseStore | None = None
@@ -2004,6 +2127,7 @@ class StoreManager:
                 evicted: list[CaseStore] = []
                 stale = False
                 winner: CaseStore | None = None
+                pinned = False
                 with self._opens_cond:
                     self._leave_open_locked()
                     released = True
@@ -2014,7 +2138,7 @@ class StoreManager:
                         stale = True
                     else:
                         existing = self._stores.get(case_id)
-                        if existing is not None and not existing.closed:
+                        if existing is not None and not existing.closed and not existing.closing:
                             self._stores.move_to_end(case_id)
                             winner = existing
                         else:
@@ -2022,13 +2146,30 @@ class StoreManager:
                                 self._stores.pop(case_id, None)
                                 evicted.append(existing)
                             evicted.extend(self._insert_store_locked(case_id, store))
+                    if not stale and pin:
+                        target = winner if winner is not None else store
+                        try:
+                            target.acquire_pin()
+                            pinned = True
+                        except RuntimeError:
+                            if winner is not None:
+                                if self._stores.get(case_id) is winner:
+                                    self._stores.pop(case_id, None)
+                            stale = True
                 if stale:
-                    store.close()
+                    if store is not None and store is not winner:
+                        store.close()
                     store = None
                     continue
                 if winner is not None:
                     store.close()
                     store = None
+                    if pin and pinned:
+                        return winner
+                    continue
+                assert store is not None
+                if pin and not pinned:  # pragma: no cover - defensive
+                    store.close()
                     continue
                 for old in evicted:
                     old.close()
@@ -2453,7 +2594,7 @@ def _invalidate_live_stores_under(data_dir: Path) -> None:
                 or manager_dir.is_relative_to(target)
                 or target.is_relative_to(manager_dir)
             ):
-                manager.invalidate()
+                manager.invalidate(force=True)
         except Exception:
             continue
     for store in list(_LIVE_STORES):
@@ -2462,7 +2603,7 @@ def _invalidate_live_stores_under(data_dir: Path) -> None:
                 continue
             db_path = store.db_path.resolve()
             if db_path == target or db_path.is_relative_to(target):
-                store.close()
+                store.close(force=True)
         except Exception:
             continue
 
