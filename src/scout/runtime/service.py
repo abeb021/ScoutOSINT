@@ -4288,11 +4288,9 @@ class ScoutService:
         if cutoff.tzinfo is None:
             cutoff = cutoff.replace(tzinfo=UTC)
         if case_id is not None:
-            stores = [(case_id, self.manager.get_store(case_id))]
+            case_ids = [case_id]
         else:
-            stores = []
-            for case in self.manager.list_cases():
-                stores.append((case.id, self.manager.get_store(case.id)))
+            case_ids = [case.id for case in self.manager.list_cases()]
         candidates: list[dict[str, Any]] = []
         pruned = 0
         blobs_deleted = 0
@@ -4309,94 +4307,97 @@ class ScoutService:
         fully_pruned_case_ids: set[str] = set()
         pruned_evidence_ids_all: set[str] = set()
         pruned_urls_all: set[str] = set()
-        for cid, store in stores:
-            case = store.get_case()
-            active_run_ids = [
-                run.id
-                for run in store.list_runs()
-                if run.status
-                in {
-                    RunStatus.RUNNING,
-                    RunStatus.AWAITING_APPROVAL,
-                    RunStatus.PAUSED,
-                }
-            ]
-            records = store.list_evidence()
-            if active_run_ids:
-                protected_cases.append(cid)
-                protected_evidence += len(records)
-                continue
-            ttl_days = (
-                case.retention_ttl_days
-                if case.retention_ttl_days is not None
-                else self.retention_ttl_days
-            )
-            blob_refs_in_use = Counter(record.blob_ref for record in records)
-            blob_refs_in_use.update(attachment.blob_ref for attachment in store.list_attachments())
-            expired: list[Any] = []
-            for record in records:
-                expires_at = record.expires_at
-                if expires_at is None and ttl_days is not None:
-                    expires_at = record.retrieved_at + timedelta(days=ttl_days)
-                if expires_at is not None and expires_at <= cutoff:
-                    expired.append((record, expires_at))
-            pruned_ids: set[str] = set()
-            case_pruned_urls: set[str] = set()
-            for record, expires_at in expired:
-                case_pruned_urls.update(self._evidence_media_urls(record))
-                item = {
-                    "case_id": cid,
-                    "evidence_id": record.id,
-                    "sha256": record.sha256,
-                    "blob_ref": record.blob_ref,
-                    "expires_at": expires_at.isoformat(),
-                    "size_bytes": record.size_bytes,
-                }
-                candidates.append(item)
-                if dry_run:
+        for cid in case_ids:
+            with self.manager.lease_store(cid) as store:
+                case = store.get_case()
+                active_run_ids = [
+                    run.id
+                    for run in store.list_runs()
+                    if run.status
+                    in {
+                        RunStatus.RUNNING,
+                        RunStatus.AWAITING_APPROVAL,
+                        RunStatus.PAUSED,
+                    }
+                ]
+                records = store.list_evidence()
+                if active_run_ids:
+                    protected_cases.append(cid)
+                    protected_evidence += len(records)
                     continue
-                store.append_event(
-                    EventType.EVIDENCE_PRUNED,
-                    Actor.ANALYST,
-                    {
+                ttl_days = (
+                    case.retention_ttl_days
+                    if case.retention_ttl_days is not None
+                    else self.retention_ttl_days
+                )
+                blob_refs_in_use = Counter(record.blob_ref for record in records)
+                blob_refs_in_use.update(
+                    attachment.blob_ref for attachment in store.list_attachments()
+                )
+                expired: list[Any] = []
+                for record in records:
+                    expires_at = record.expires_at
+                    if expires_at is None and ttl_days is not None:
+                        expires_at = record.retrieved_at + timedelta(days=ttl_days)
+                    if expires_at is not None and expires_at <= cutoff:
+                        expired.append((record, expires_at))
+                pruned_ids: set[str] = set()
+                case_pruned_urls: set[str] = set()
+                for record, expires_at in expired:
+                    case_pruned_urls.update(self._evidence_media_urls(record))
+                    item = {
+                        "case_id": cid,
                         "evidence_id": record.id,
                         "sha256": record.sha256,
                         "blob_ref": record.blob_ref,
                         "expires_at": expires_at.isoformat(),
-                        "reason": "retention_expired",
-                        "operator": operator or "analyst",
-                    },
-                )
-                store.delete_evidence(record.id)
-                pruned += 1
-                pruned_ids.add(record.id)
-                blob_refs_in_use[record.blob_ref] -= 1
-                if blob_refs_in_use[record.blob_ref] <= 0:
-                    if store.blobs.delete(record.blob_ref):
-                        blobs_deleted += 1
-                        bytes_freed += record.size_bytes
-            if not dry_run and pruned_ids:
-                runs_scrubbed, observations_scrubbed = self._scrub_pruned_evidence_from_checkpoints(
-                    store, pruned_ids
-                )
-                checkpoint_runs_scrubbed += runs_scrubbed
-                checkpoint_observations_scrubbed += observations_scrubbed
-                finding_ids, entity_ids = self._derived_pruned_node_ids(store, pruned_ids)
-                with self._watchlist_lock:
-                    scrub_result = self.watchlist_store.scrub_pruned_content(
-                        case_id=cid,
-                        evidence_ids=sorted(pruned_ids),
-                        evidence_urls=sorted(case_pruned_urls),
-                        finding_ids=sorted(finding_ids),
-                        entity_ids=sorted(entity_ids),
+                        "size_bytes": record.size_bytes,
+                    }
+                    candidates.append(item)
+                    if dry_run:
+                        continue
+                    store.append_event(
+                        EventType.EVIDENCE_PRUNED,
+                        Actor.ANALYST,
+                        {
+                            "evidence_id": record.id,
+                            "sha256": record.sha256,
+                            "blob_ref": record.blob_ref,
+                            "expires_at": expires_at.isoformat(),
+                            "reason": "retention_expired",
+                            "operator": operator or "analyst",
+                        },
                     )
-                watchlist_runs_scrubbed += int(scrub_result.get("runs_scrubbed", 0))
-                watchlist_changes_scrubbed += int(scrub_result.get("changes_scrubbed", 0))
-                self._invalidate_pruned_store_caches(store)
-                pruned_evidence_ids_all.update(pruned_ids)
-                pruned_urls_all.update(case_pruned_urls)
-                if records and len(pruned_ids) >= len(records):
-                    fully_pruned_case_ids.add(cid)
+                    store.delete_evidence(record.id)
+                    pruned += 1
+                    pruned_ids.add(record.id)
+                    blob_refs_in_use[record.blob_ref] -= 1
+                    if blob_refs_in_use[record.blob_ref] <= 0:
+                        if store.blobs.delete(record.blob_ref):
+                            blobs_deleted += 1
+                            bytes_freed += record.size_bytes
+                if not dry_run and pruned_ids:
+                    runs_scrubbed, observations_scrubbed = (
+                        self._scrub_pruned_evidence_from_checkpoints(store, pruned_ids)
+                    )
+                    checkpoint_runs_scrubbed += runs_scrubbed
+                    checkpoint_observations_scrubbed += observations_scrubbed
+                    finding_ids, entity_ids = self._derived_pruned_node_ids(store, pruned_ids)
+                    with self._watchlist_lock:
+                        scrub_result = self.watchlist_store.scrub_pruned_content(
+                            case_id=cid,
+                            evidence_ids=sorted(pruned_ids),
+                            evidence_urls=sorted(case_pruned_urls),
+                            finding_ids=sorted(finding_ids),
+                            entity_ids=sorted(entity_ids),
+                        )
+                    watchlist_runs_scrubbed += int(scrub_result.get("runs_scrubbed", 0))
+                    watchlist_changes_scrubbed += int(scrub_result.get("changes_scrubbed", 0))
+                    self._invalidate_pruned_store_caches(store)
+                    pruned_evidence_ids_all.update(pruned_ids)
+                    pruned_urls_all.update(case_pruned_urls)
+                    if records and len(pruned_ids) >= len(records):
+                        fully_pruned_case_ids.add(cid)
         if not dry_run and pruned > 0:
             remaining_case_ids: set[str] = set()
             remaining_urls: set[str] = set()
@@ -4405,8 +4406,8 @@ class ScoutService:
                     continue
                 remaining_case_ids.add(remaining_case.id)
                 try:
-                    remaining_store = self.manager.get_store(remaining_case.id)
-                    remaining_records = remaining_store.list_evidence()
+                    with self.manager.lease_store(remaining_case.id) as remaining_store:
+                        remaining_records = remaining_store.list_evidence()
                 except Exception:
                     remaining_records = []
                 for remaining_record in remaining_records:

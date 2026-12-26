@@ -804,25 +804,24 @@ def search_cases(
 
     query_lower = cleaned.lower()
 
-    if case_id is not None:
-        store = manager.get_store(case_id)
-        pairs: list[tuple[CaseRecord, CaseStore]] = [(store.get_case(), store)]
-    else:
-        pairs = []
-        for case in manager.list_cases():
-            try:
-                store = manager.get_store(case.id)
-            except KeyError:
-                continue
-            pairs.append((case, store))
-
     cache = _cache_for(manager)
     scope_revisions: list[tuple[str, tuple[Any, ...]]] = []
-    resolved: list[tuple[CaseRecord, CaseStore, tuple[Any, ...]]] = []
-    for case, store in pairs:
-        revision = _case_revision(store, case, cache)
+    cases: list[CaseRecord] = []
+    if case_id is not None:
+        with manager.lease_store(case_id) as store:
+            case = store.get_case()
+            revision = _case_revision(store, case, cache)
+        cases.append(case)
         scope_revisions.append((case.id, revision))
-        resolved.append((case, store, revision))
+    else:
+        for case in manager.list_cases():
+            try:
+                with manager.lease_store(case.id) as store:
+                    revision = _case_revision(store, case, cache)
+            except KeyError:
+                continue
+            cases.append(case)
+            scope_revisions.append((case.id, revision))
 
     cache_key = (
         tuple(scope_revisions),
@@ -837,27 +836,33 @@ def search_cases(
 
     top = _TopResults(keep=offset + limit)
     cacheable = True
-    for case, store, revision in resolved:
-        corpus, actual_revision = _corpus_for_case(cache, case, store, revision)
-        if actual_revision != revision:
-            cacheable = False
-        if corpus is None:
-            _search_case_streaming(
-                case,
-                store,
-                cache,
-                query=cleaned,
-                query_lower=query_lower,
-                top=top,
-            )
+    revisions_by_case = dict(scope_revisions)
+    for case in cases:
+        try:
+            with manager.lease_store(case.id) as store:
+                revision = revisions_by_case[case.id]
+                corpus, actual_revision = _corpus_for_case(cache, case, store, revision)
+                if actual_revision != revision:
+                    cacheable = False
+                if corpus is None:
+                    _search_case_streaming(
+                        case,
+                        store,
+                        cache,
+                        query=cleaned,
+                        query_lower=query_lower,
+                        top=top,
+                    )
+                    continue
+                _search_corpus(
+                    corpus,
+                    case.id,
+                    query=cleaned,
+                    query_lower=query_lower,
+                    top=top,
+                )
+        except KeyError:
             continue
-        _search_corpus(
-            corpus,
-            case.id,
-            query=cleaned,
-            query_lower=query_lower,
-            top=top,
-        )
 
     response = {
         "query": cleaned,
