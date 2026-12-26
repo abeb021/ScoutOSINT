@@ -130,6 +130,12 @@ def test_restore_rejects_unexpected_entries_and_traversal(tmp_path: Path) -> Non
             r"mcp_servers|literal secret",
         ),
         (
+            "mcp_servers.json",
+            '[{"id":"bad","command":"python3","env":'
+            '{"SEARCH_API_KEY":"${SEARCH_API_KEY:-literal-secret}"}}]',
+            r"mcp_servers|literal secret",
+        ),
+        (
             "team.json",
             '{"version":"1","members":[{"id":"m1","name":"M","role":"admin","token":"plaintext"}]}',
             "team.json",
@@ -363,3 +369,48 @@ def test_restore_accepts_valid_settings_benchmark_and_config_formats(tmp_path: P
     assert report["restored_files"] == 2
     assert report["config_files"] == ["benchmark_results.json", "settings.json"]
     assert json.loads((target / "settings.json").read_text(encoding="utf-8")) == settings_payload
+
+
+def test_backup_refuses_placeholder_secret_defaults_and_keeps_safe_defaults(
+    tmp_path: Path,
+) -> None:
+    import json
+    import zipfile
+
+    source = tmp_path / "source"
+    source.mkdir()
+    unsafe = [
+        {
+            "id": "bad",
+            "command": "python3",
+            "env": {"SEARCH_API_KEY": "${SEARCH_API_KEY:-literal-secret}"},
+        }
+    ]
+    (source / "mcp_servers.json").write_text(json.dumps(unsafe), encoding="utf-8")
+    archive = tmp_path / "unsafe-placeholder.zip"
+    with pytest.raises(ValueError, match=r"mcp_servers|literal secret"):
+        create_backup(source, archive)
+    assert not archive.exists()
+
+    safe = [
+        {
+            "id": "safe",
+            "command": "${SCOUT_MCP_PYTHON:-python3}",
+            "args": ["--host=${HOST:-127.0.0.1}", "--api-key=${OTHER_TOKEN:-}"],
+            "env": {
+                "SEARCH_API_KEY": "${SEARCH_API_KEY:-}",
+                "HOST": "${HOST:-127.0.0.1}",
+            },
+        }
+    ]
+    (source / "mcp_servers.json").write_text(json.dumps(safe), encoding="utf-8")
+    safe_archive = tmp_path / "safe-placeholder.zip"
+    create_backup(source, safe_archive)
+    with zipfile.ZipFile(safe_archive) as zf:
+        payload = json.loads(zf.read("data/mcp_servers.json"))
+    assert payload[0]["command"] == "${SCOUT_MCP_PYTHON:-python3}"
+    assert payload[0]["env"] == {
+        "SEARCH_API_KEY": "${SEARCH_API_KEY:-}",
+        "HOST": "${HOST:-127.0.0.1}",
+    }
+    assert payload[0]["args"] == ["--host=${HOST:-127.0.0.1}", "--api-key=${OTHER_TOKEN:-}"]

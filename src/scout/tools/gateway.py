@@ -6,7 +6,6 @@ import json
 import logging
 import math
 import os
-import queue
 import re
 import shutil
 import subprocess
@@ -14,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -40,6 +40,10 @@ DEFAULT_DOCKER_CPU_LIMIT = 1.0
 _PROCESS_TERMINATE_TIMEOUT = 1.0
 _PROCESS_KILL_TIMEOUT = 2.0
 _CONTAINER_CLEANUP_TIMEOUT = 5.0
+_READER_JOIN_TIMEOUT = 1.0
+# Unsolicited stdio output must not be able to grow host memory without bound.
+MCP_READER_QUEUE_MAX_LINES = 64
+MCP_READER_QUEUE_MAX_BYTES = 4_000_000
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -351,17 +355,125 @@ def load_mcp_configs(path: Path | None) -> list[MCPServerConfig]:
     return configs
 
 
+@dataclass(frozen=True)
+class _QueuedMCPLine:
+    kind: str
+    payload: str
+    size: int
+
+
+class _ReaderQueueClosed(Exception):
+    """Raised when the server has been shut down while a request is waiting."""
+
+
+class _ReaderQueueOverflow(Exception):
+    """Raised when unsolicited server output exceeded the bounded reader queue."""
+
+
+class _BoundedLineQueue:
+    """Thread-safe bounded line queue with an accurate UTF-8 byte budget.
+
+    The reader thread never blocks on a full queue: overflow is recorded, waiters
+    are woken, and the owning process terminates the server instead of growing
+    host memory.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_lines: int = MCP_READER_QUEUE_MAX_LINES,
+        max_bytes: int = MCP_READER_QUEUE_MAX_BYTES,
+    ) -> None:
+        self.max_lines = max_lines
+        self.max_bytes = max_bytes
+        self._condition = threading.Condition()
+        self._items: deque[_QueuedMCPLine] = deque()
+        self._bytes = 0
+        self._overflow_reason: str | None = None
+        self._closed = False
+
+    def qsize(self) -> int:
+        with self._condition:
+            return len(self._items)
+
+    @property
+    def maxsize(self) -> int:
+        return self.max_lines
+
+    def empty(self) -> bool:
+        with self._condition:
+            return not self._items
+
+    @property
+    def queued_bytes(self) -> int:
+        with self._condition:
+            return self._bytes
+
+    @property
+    def overflow_reason(self) -> str | None:
+        with self._condition:
+            return self._overflow_reason
+
+    def push(self, kind: str, payload: str) -> bool:
+        size = len(payload.encode("utf-8", errors="surrogatepass"))
+        with self._condition:
+            if self._closed or self._overflow_reason is not None:
+                return False
+            if len(self._items) + 1 > self.max_lines or self._bytes + size > self.max_bytes:
+                self._overflow_reason = (
+                    f"unsolicited output exceeded reader queue limit "
+                    f"({self.max_lines} lines / {self.max_bytes} bytes)"
+                )
+                self._items.clear()
+                self._bytes = 0
+                self._condition.notify_all()
+                return False
+            self._items.append(_QueuedMCPLine(kind=kind, payload=payload, size=size))
+            self._bytes += size
+            self._condition.notify_all()
+            return True
+
+    def get(self, timeout: float) -> tuple[str, str]:
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            while True:
+                if self._overflow_reason is not None:
+                    raise _ReaderQueueOverflow(self._overflow_reason)
+                if self._closed:
+                    raise _ReaderQueueClosed
+                if self._items:
+                    item = self._items.popleft()
+                    self._bytes -= item.size
+                    return item.kind, item.payload
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self._condition.wait(remaining)
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._items.clear()
+            self._bytes = 0
+            self._condition.notify_all()
+
+
 class _MCPServerProcess:
     def __init__(self, config: MCPServerConfig, timeout: float = 20.0) -> None:
         resolved = resolve_server_config(config)
         self.config = resolved
         self.timeout = resolved.timeout_seconds or timeout
         self._next_id = 1
+        # Serializes JSON-RPC request/response pairs on the stdio stream. Lifecycle
+        # cleanup deliberately does not acquire this lock.
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
+        self._shutdown_complete = False
         self._closed = False
+        self._stop = threading.Event()
         self._container_name: str | None = None
         self._container_cleaned = False
-        self._lines: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._lines = _BoundedLineQueue()
         env = build_child_env(resolved)
         if resolved.sandbox is SandboxMode.DOCKER:
             self._container_name = _docker_container_name(resolved)
@@ -389,20 +501,27 @@ class _MCPServerProcess:
     def _read_stdout(self) -> None:
         stream = self.proc.stdout
         if stream is None:
-            self._lines.put(("eof", ""))
+            self._lines.push("eof", "")
             return
         try:
-            while True:
+            while not self._stop.is_set():
                 line = stream.readline(MAX_MCP_RESPONSE_CHARS + 1)
+                if self._stop.is_set():
+                    return
                 if line == "":
-                    self._lines.put(("eof", ""))
+                    self._lines.push("eof", "")
                     return
                 if len(line) > MAX_MCP_RESPONSE_CHARS:
-                    self._lines.put(("oversized", ""))
+                    self._lines.push("oversized", "")
                     return
-                self._lines.put(("line", line))
+                if not self._lines.push("line", line):
+                    # Queue overflow (or shutdown): kill/reap the server instead
+                    # of blocking the reader or leaving a writing child behind.
+                    self._shutdown(join_reader=False)
+                    return
         except (OSError, ValueError):
-            self._lines.put(("eof", ""))
+            if not self._stop.is_set():
+                self._lines.push("eof", "")
 
     def _cleanup_container(self) -> None:
         name = self._container_name
@@ -421,9 +540,7 @@ class _MCPServerProcess:
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-    def _shutdown_locked(self) -> None:
-        self._closed = True
-        process = self.proc
+    def _terminate_and_close_streams(self, process: subprocess.Popen[str]) -> None:
         try:
             if process.poll() is None:
                 try:
@@ -442,7 +559,7 @@ class _MCPServerProcess:
                     except (subprocess.TimeoutExpired, OSError):
                         pass
             else:
-                # Reap exited children (avoid zombies) and clear any remaining state.
+                # Reap exited children (avoid zombies) and clear remaining state.
                 try:
                     process.wait(timeout=0.1)
                 except (subprocess.TimeoutExpired, OSError):
@@ -454,7 +571,23 @@ class _MCPServerProcess:
                         stream.close()
                     except (OSError, ValueError):
                         pass
-            self._cleanup_container()
+
+    def _shutdown(self, *, join_reader: bool = True) -> None:
+        """Idempotent cleanup that never waits on the request lock."""
+
+        reader = self._reader
+        with self._lifecycle_lock:
+            self._closed = True
+            self._stop.set()
+            self._lines.close()
+            if not self._shutdown_complete:
+                self._shutdown_complete = True
+                try:
+                    self._terminate_and_close_streams(self.proc)
+                finally:
+                    self._cleanup_container()
+        if join_reader and reader is not threading.current_thread() and reader.is_alive():
+            reader.join(timeout=_READER_JOIN_TIMEOUT)
 
     def request(
         self,
@@ -466,7 +599,10 @@ class _MCPServerProcess:
         # A stdio JSON-RPC pipe is a single ordered stream: serialize request/response
         # pairs so concurrent runs cannot steal each other's responses.
         with self._lock:
-            if self._closed:
+            if self._closed or self._stop.is_set():
+                reason = self._lines.overflow_reason
+                if reason is not None:
+                    raise ToolGatewayError(f"MCP server {self.config.id} output {reason}")
                 raise ToolGatewayError(f"MCP server {self.config.id} is closed")
             if self.proc.stdin is None or self.proc.stdout is None:
                 raise ToolGatewayError(f"MCP server {self.config.id} has closed pipes")
@@ -481,7 +617,7 @@ class _MCPServerProcess:
                 self.proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
                 self.proc.stdin.flush()
             except (OSError, ValueError) as exc:
-                self._shutdown_locked()
+                self._shutdown()
                 raise ToolGatewayError(
                     f"failed to write to MCP server {self.config.id}: {exc}"
                 ) from exc
@@ -489,29 +625,36 @@ class _MCPServerProcess:
                 return {}
 
             deadline = time.monotonic() + self.timeout
+            unsolicited_lines = 0
+            unsolicited_bytes = 0
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    self._shutdown_locked()
+                    self._shutdown()
                     raise ToolGatewayError(f"MCP server {self.config.id} timed out on {method}")
                 try:
                     # Reader-thread queue avoids select()/TextIOWrapper buffering
                     # false timeouts when multiple lines arrive in one read.
                     kind, payload = self._lines.get(timeout=remaining)
-                except queue.Empty:
-                    self._shutdown_locked()
+                except TimeoutError:
+                    self._shutdown()
                     raise ToolGatewayError(
                         f"MCP server {self.config.id} timed out on {method}"
                     ) from None
+                except _ReaderQueueClosed:
+                    raise ToolGatewayError(f"MCP server {self.config.id} is closed") from None
+                except _ReaderQueueOverflow as exc:
+                    self._shutdown()
+                    raise ToolGatewayError(f"MCP server {self.config.id} output {exc}") from exc
                 if kind == "oversized":
-                    self._shutdown_locked()
+                    self._shutdown()
                     raise ToolGatewayError(
                         f"MCP server {self.config.id} response exceeded "
                         f"{MAX_MCP_RESPONSE_CHARS} character limit"
                     )
                 if kind == "eof":
                     code = self.proc.poll()
-                    self._shutdown_locked()
+                    self._shutdown()
                     raise ToolGatewayError(
                         f"MCP server {self.config.id} exited during {method} (code={code})"
                     )
@@ -521,10 +664,19 @@ class _MCPServerProcess:
                 try:
                     response = json.loads(line)
                 except json.JSONDecodeError:
-                    continue
-                if not isinstance(response, dict):
-                    continue
-                if response.get("id") != request_id:
+                    response = None
+                if not isinstance(response, dict) or response.get("id") != request_id:
+                    unsolicited_lines += 1
+                    unsolicited_bytes += len(payload.encode("utf-8", errors="surrogatepass"))
+                    if (
+                        unsolicited_lines > MCP_READER_QUEUE_MAX_LINES
+                        or unsolicited_bytes > MCP_READER_QUEUE_MAX_BYTES
+                    ):
+                        self._shutdown()
+                        raise ToolGatewayError(
+                            f"MCP server {self.config.id} emitted excessive unsolicited "
+                            f"output during {method}"
+                        )
                     continue
                 if "error" in response:
                     error = response["error"]
@@ -552,14 +704,10 @@ class _MCPServerProcess:
             pass
 
     def close(self) -> None:
-        # Interrupt outside the request lock so shutdown can cancel a blocked
-        # MCP request instead of waiting for its full timeout.
-        if not self._closed:
-            self._interrupt()
-        with self._lock:
-            if self._closed:
-                return
-            self._shutdown_locked()
+        # Shutdown bypasses the request lock so close can wake and cancel a
+        # blocked request instead of waiting for its full timeout. Lifecycle
+        # cleanup is idempotent and joins the reader with a bounded timeout.
+        self._shutdown(join_reader=True)
 
 
 class MCPGateway:
@@ -590,6 +738,11 @@ class MCPGateway:
             for config in self.configs:
                 if config.id in seen_ids:
                     raise ToolGatewayError(f"duplicate MCP server id: {config.id}")
+                if "." in config.id:
+                    raise ToolGatewayError(
+                        f"ambiguous MCP server id '{config.id}': '.' is reserved as the "
+                        "manifest namespace separator"
+                    )
                 seen_ids.add(config.id)
             started: list[_MCPServerProcess] = []
             try:
@@ -611,10 +764,23 @@ class MCPGateway:
                     raw_tools = tools_result.get("tools", [])
                     if not isinstance(raw_tools, list):
                         raw_tools = []
+                    seen_tool_names: set[str] = set()
                     for raw_tool in raw_tools:
                         if not isinstance(raw_tool, dict):
                             continue
                         manifest = self._manifest_from_tool(config, raw_tool)
+                        if manifest.name in seen_tool_names:
+                            raise ToolGatewayError(
+                                f"duplicate tool name '{manifest.name}' on MCP server '{config.id}'"
+                            )
+                        seen_tool_names.add(manifest.name)
+                        existing = self._manifests.get(manifest.id)
+                        if existing is not None:
+                            raise ToolGatewayError(
+                                f"ambiguous/duplicate MCP tool id '{manifest.id}' from "
+                                f"server '{config.id}' collides with "
+                                f"'{existing.id}' from server '{existing.server_id}'"
+                            )
                         self._manifests[manifest.id] = manifest
                         self._tool_routes[manifest.id] = (config.id, manifest.name)
                         with self._health_lock:
@@ -627,6 +793,8 @@ class MCPGateway:
                 self._manifests.clear()
                 self._tool_routes.clear()
                 self._server_configs.clear()
+                with self._health_lock:
+                    self._health.clear()
                 self._connected = False
                 raise
 

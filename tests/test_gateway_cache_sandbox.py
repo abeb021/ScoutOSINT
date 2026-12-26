@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -249,3 +250,125 @@ def test_caching_gateway_reuses_cached_tool_output(tmp_path: Path) -> None:
             assert second.raw_text == first.raw_text
             assert cache.health_snapshot()
     assert len(list(cache_dir.glob("*.json"))) == 1
+
+
+def test_mcp_reader_queue_bounds_unsolicited_output() -> None:
+    script = (
+        "import sys,time\n"
+        "sys.stdin.readline()\n"
+        "chunk = 'x' * 4096 + '\\n'\n"
+        "for _ in range(1000):\n"
+        "    sys.stdout.write(chunk)\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(30)\n"
+    )
+    config = MCPServerConfig(
+        id="flood",
+        command=sys.executable,
+        args=["-u", "-c", script],
+        sandbox=SandboxMode.DIRECT,
+        timeout_seconds=5.0,
+    )
+    process = _MCPServerProcess(config)
+    try:
+        with pytest.raises(ToolGatewayError, match=r"unsolicited output|reader queue"):
+            process.request("initialize", {})
+        assert process.proc.poll() is not None
+        assert process._lines.qsize() <= process._lines.max_lines
+        assert process._lines.queued_bytes <= process._lines.max_bytes
+        assert not process._reader.is_alive()
+    finally:
+        started = time.monotonic()
+        process.close()
+        assert time.monotonic() - started < 3.0
+
+
+def test_mcp_process_close_interrupts_hung_request_and_reader_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release_reader = threading.Event()
+
+    class BlockingStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def write(self, _value: str) -> int:
+            return 0
+
+        def flush(self) -> None:
+            return None
+
+        def readline(self, _limit: int = -1) -> str:
+            release_reader.wait()
+            return ""
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdin = BlockingStream()
+            self.stdout = BlockingStream()
+            self.terminated = False
+            self.killed = False
+            self.wait_calls: list[float | None] = []
+
+        def poll(self) -> int | None:
+            return 0 if self.killed else None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.wait_calls.append(timeout)
+            if self.terminated and not self.killed:
+                raise subprocess.TimeoutExpired(["fake"], timeout or 0)
+            return 0
+
+    fake_process = FakeProcess()
+    monkeypatch.setattr(
+        "scout.tools.gateway.subprocess.Popen",
+        lambda argv, **kwargs: fake_process,
+    )
+    config = MCPServerConfig(
+        id="hung",
+        command="python3",
+        args=["-m", "hung"],
+        sandbox=SandboxMode.DIRECT,
+        timeout_seconds=10.0,
+    )
+    process = _MCPServerProcess(config)
+    errors: list[Exception] = []
+
+    def call() -> None:
+        try:
+            process.request("initialize", {})
+        except Exception as exc:
+            errors.append(exc)
+
+    request_thread = threading.Thread(target=call)
+    request_thread.start()
+    time.sleep(0.05)
+    try:
+        started = time.monotonic()
+        process.close()
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.5
+        assert fake_process.terminated is True
+        assert fake_process.killed is True
+        assert fake_process.wait_calls
+        assert fake_process.stdin.closed is True
+        assert fake_process.stdout.closed is True
+        assert process._lines.qsize() == 0
+        request_thread.join(timeout=1.0)
+        assert not request_thread.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], ToolGatewayError)
+        assert "closed" in str(errors[0])
+    finally:
+        release_reader.set()
+        process._reader.join(timeout=1.0)
+        process.close()

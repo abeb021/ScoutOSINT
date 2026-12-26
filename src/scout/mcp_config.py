@@ -27,7 +27,7 @@ from .tools.gateway import (
 )
 
 _PLACEHOLDER_FULL = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?::-.*)?\}$")
-_PLACEHOLDER_ANY = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]*))?\}")
+_PLACEHOLDER_ANY = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 _SECRET_TOKEN_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
@@ -39,14 +39,23 @@ _SECRET_TOKEN_PATTERNS = (
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{10,}"),
     re.compile(
         r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|authorization)"
-        r"\s*[=:]\s*(?!\$\{)[^\s'\"]+"
+        r"\s*[=:]\s*(?!:-)(?!\$\{)[^\s'\"]+"
     ),
+)
+_SECRET_NAME_PATTERN = re.compile(
+    r"(?i)(?:^|[_-])(?:"
+    r"api[_-]?key|apikey|token|secret|password|passwd|pwd|auth|authorization|"
+    r"credential|credentials|access[_-]?key|private[_-]?key|client[_-]?secret"
+    r")(?:$|[_-])"
 )
 _SECRET_FLAGS = {
     "--api-key",
+    "--api_key",
     "--apikey",
     "--auth-token",
+    "--auth_token",
     "--access-token",
+    "--access_token",
     "--password",
     "--passwd",
     "--secret",
@@ -637,23 +646,65 @@ def _looks_like_literal_secret(value: str) -> bool:
     return any(pattern.search(value) for pattern in _SECRET_TOKEN_PATTERNS)
 
 
+def _is_secret_name(name: str) -> bool:
+    return bool(_SECRET_NAME_PATTERN.search(name))
+
+
+def _is_secret_flag(flag: str) -> bool:
+    lowered = flag.lower()
+    return lowered in _SECRET_FLAGS or _is_secret_name(lowered.lstrip("-"))
+
+
 def _has_malformed_placeholder(value: str) -> bool:
     stripped = _PLACEHOLDER_ANY.sub("", value)
-    return "${" in stripped
+    if "${" in stripped:
+        return True
+    for match in _PLACEHOLDER_ANY.finditer(value):
+        if match.group(2) is not None and "${" in match.group(2):
+            return True
+    return False
 
 
-def _mask_value(value: str) -> str:
+def _validate_placeholder_defaults(
+    value: str, *, context: str, secret_context: bool = False
+) -> None:
+    for match in _PLACEHOLDER_ANY.finditer(value):
+        name = match.group(1)
+        default = match.group(2)
+        if default is None or default == "":
+            continue
+        if secret_context or _is_secret_name(name) or _looks_like_literal_secret(default):
+            raise ValueError(
+                f"{context} must not embed a literal secret default; "
+                f"use ${{{name}:-}} with the secret supplied via the environment"
+            )
+
+
+def _mask_placeholder_defaults(value: str, *, secret_context: bool = False) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        default = match.group(2)
+        if default is None or default == "":
+            return match.group(0)
+        if secret_context or _is_secret_name(name) or _looks_like_literal_secret(default):
+            return f"${{{name}:-***}}"
+        return match.group(0)
+
+    return _PLACEHOLDER_ANY.sub(replace, value)
+
+
+def _mask_value(value: str, *, secret_context: bool = False) -> str:
     if _looks_like_literal_secret(value):
         return "***"
-    if _PLACEHOLDER_FULL.match(value):
-        return value
-    return value
+    return _mask_placeholder_defaults(value, secret_context=secret_context)
 
 
-def _mask_env_value(value: str) -> str:
+def _mask_env_value(value: str, key: str = "") -> str:
+    if not _PLACEHOLDER_FULL.match(value):
+        return "***"
     if _looks_like_literal_secret(value):
         return "***"
-    return value if _PLACEHOLDER_FULL.match(value) else "***"
+    return _mask_placeholder_defaults(value, secret_context=_is_secret_name(key))
 
 
 def validate_unique_server_ids(configs: list[MCPServerConfig]) -> None:
@@ -661,16 +712,47 @@ def validate_unique_server_ids(configs: list[MCPServerConfig]) -> None:
     for config in configs:
         if config.id in seen:
             raise ValueError(f"duplicate MCP server id: {config.id}")
+        if "." in config.id:
+            raise ValueError(
+                f"ambiguous MCP server id '{config.id}': '.' is reserved as the manifest "
+                "namespace separator"
+            )
         seen.add(config.id)
 
 
 def mask_server_config(config: MCPServerConfig) -> dict[str, Any]:
-    """Mask literal env/argv secrets in API output; placeholders remain visible."""
+    """Mask literal env/argv secrets and placeholder defaults in API output."""
 
     data = config.model_dump(mode="json")
     env = dict(data.get("env") or {})
-    data["env"] = {key: _mask_env_value(str(value)) for key, value in env.items()}
-    data["args"] = [_mask_value(str(arg)) for arg in data.get("args") or []]
+    data["env"] = {str(key): _mask_env_value(str(value), str(key)) for key, value in env.items()}
+    raw_args = [str(arg) for arg in data.get("args") or []]
+    masked_args: list[str] = []
+    index = 0
+    while index < len(raw_args):
+        arg = raw_args[index]
+        if _looks_like_literal_secret(arg):
+            masked_args.append("***")
+            index += 1
+            continue
+        flag, sep, inline_value = arg.partition("=")
+        secret_flag = _is_secret_flag(flag)
+        if sep:
+            masked_args.append(f"{flag}={_mask_value(inline_value, secret_context=secret_flag)}")
+            index += 1
+            continue
+        masked_args.append(_mask_value(arg))
+        if (
+            secret_flag
+            and index + 1 < len(raw_args)
+            and raw_args[index + 1]
+            and not raw_args[index + 1].startswith("-")
+        ):
+            masked_args.append(_mask_value(raw_args[index + 1], secret_context=True))
+            index += 2
+            continue
+        index += 1
+    data["args"] = masked_args
     data["command"] = _mask_value(str(data.get("command") or ""))
     return data
 
@@ -678,29 +760,53 @@ def mask_server_config(config: MCPServerConfig) -> dict[str, Any]:
 def validate_config_for_api(config: MCPServerConfig) -> None:
     """Validate user-supplied configs before persistence.
 
-    Env values must be ``${ENV_VAR}`` style references (no raw literals), argv
-    must not embed literal secret-looking values, and all referenced env vars
-    must be set or have ``:-`` defaults. Prevents storing secrets or configs
-    that cannot resolve at reload time.
+    Env values must be ``${ENV_VAR}`` style references (no raw literals or
+    non-empty secret defaults), argv must not embed literal secret-looking
+    values, and all referenced env vars must be set or have ``:-`` defaults.
+    Prevents storing secrets or configs that cannot resolve at reload time.
     """
 
+    if "." in str(config.id):
+        raise ValueError(
+            f"ambiguous MCP server id '{config.id}': '.' is reserved as the manifest "
+            "namespace separator"
+        )
     for key, value in config.env.items():
-        if not _PLACEHOLDER_FULL.match(str(value)) or _looks_like_literal_secret(str(value)):
+        text = str(value)
+        if not _PLACEHOLDER_FULL.match(text):
             raise ValueError(
                 f"env value for '{key}' must be an environment reference like ${{{key}}}"
             )
-    if _has_malformed_placeholder(str(config.command)):
+        if _has_malformed_placeholder(text):
+            raise ValueError(f"env value for '{key}' contains a malformed environment reference")
+        _validate_placeholder_defaults(
+            text, context=f"env value for '{key}'", secret_context=_is_secret_name(str(key))
+        )
+        if _looks_like_literal_secret(text):
+            raise ValueError(
+                f"env value for '{key}' must not contain a literal secret; "
+                "use an environment reference"
+            )
+    command = str(config.command)
+    if _has_malformed_placeholder(command):
         raise ValueError("command contains a malformed environment reference")
-    for arg in config.args:
-        if _has_malformed_placeholder(arg):
-            raise ValueError("args contain a malformed environment reference")
-    if _looks_like_literal_secret(str(config.command)):
+    _validate_placeholder_defaults(command, context="command")
+    if _looks_like_literal_secret(command):
         raise ValueError("command must not contain a literal secret; use an environment reference")
     for index, arg in enumerate(config.args):
+        if _has_malformed_placeholder(arg):
+            raise ValueError("args contain a malformed environment reference")
+        flag, sep, inline_value = arg.partition("=")
+        secret_flag = _is_secret_flag(flag)
+        if sep and secret_flag:
+            _validate_placeholder_defaults(
+                inline_value, context=f"value for {flag}", secret_context=True
+            )
+        else:
+            _validate_placeholder_defaults(arg, context="args")
         if _looks_like_literal_secret(arg):
             raise ValueError("args must not contain a literal secret; use an environment reference")
-        flag, sep, inline_value = arg.partition("=")
-        if flag.lower() in _SECRET_FLAGS:
+        if secret_flag:
             if sep:
                 if inline_value and "${" not in inline_value:
                     raise ValueError(
@@ -708,9 +814,13 @@ def validate_config_for_api(config: MCPServerConfig) -> None:
                     )
             elif index + 1 < len(config.args):
                 next_arg = config.args[index + 1]
-                if next_arg and "${" not in next_arg and not next_arg.startswith("-"):
-                    raise ValueError(
-                        f"value for {flag} must be an environment reference like ${{ENV_VAR}}"
+                if next_arg and not next_arg.startswith("-"):
+                    if "${" not in next_arg:
+                        raise ValueError(
+                            f"value for {flag} must be an environment reference like ${{ENV_VAR}}"
+                        )
+                    _validate_placeholder_defaults(
+                        next_arg, context=f"value for {flag}", secret_context=True
                     )
     missing = unresolved_env_references(config)
     if missing:
