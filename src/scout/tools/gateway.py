@@ -535,7 +535,26 @@ class _MCPServerProcess:
                 result = response.get("result", {})
                 return result if isinstance(result, dict) else {"result": result}
 
+    def _interrupt(self) -> None:
+        """Terminate/kill the child without waiting for an in-flight call lock."""
+
+        process = self.proc
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    if process.poll() is None:
+                        process.kill()
+        except (OSError, ValueError):
+            pass
+
     def close(self) -> None:
+        # Interrupt outside the request lock so shutdown can cancel a blocked
+        # MCP request instead of waiting for its full timeout.
+        if not self._closed:
+            self._interrupt()
         with self._lock:
             if self._closed:
                 return

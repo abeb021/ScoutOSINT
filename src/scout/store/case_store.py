@@ -48,7 +48,7 @@ from .encryption import (
     register_store_invalidator,
     resolve_passphrase,
 )
-from .models import ApprovalRecord, ApprovalStatus, RunRecord
+from .models import ApprovalRecord, ApprovalStatus, RunRecord, RunStatus
 
 __all__ = [
     "CaseStore",
@@ -1191,6 +1191,113 @@ class CaseStore:
         if row is None:
             return None
         return RunRecord.model_validate_json(row["data_json"])
+
+    def update_run(
+        self,
+        run_id: str,
+        updater: Callable[[RunRecord], bool],
+    ) -> tuple[RunRecord | None, bool]:
+        """Atomically read-modify-write a run under the store lock.
+
+        ``updater`` mutates the freshly loaded record and returns whether it
+        should be persisted.  Concurrent cancel/approval transitions therefore
+        cannot be overwritten by a stale engine save.
+        """
+
+        with self._lock:
+            with self._transaction(immediate=True) as conn:
+                row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if row is None:
+                    return None, False
+                current = RunRecord.model_validate_json(row["data_json"])
+                changed = bool(updater(current))
+                if changed:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
+                        (current.id, current.model_dump_json()),
+                    )
+                return current, changed
+
+    def save_run_if_status(
+        self,
+        run: RunRecord,
+        allowed_statuses: set[RunStatus],
+    ) -> bool:
+        """Save ``run`` only when the stored run is still in an allowed status."""
+
+        with self._lock:
+            with self._transaction(immediate=True) as conn:
+                row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run.id,)).fetchone()
+                if row is None:
+                    return False
+                current = RunRecord.model_validate_json(row["data_json"])
+                if current.status not in allowed_statuses:
+                    return False
+                conn.execute(
+                    "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
+                    (run.id, run.model_dump_json()),
+                )
+                return True
+
+    def save_approval_if_status(
+        self,
+        approval: ApprovalRecord,
+        allowed_statuses: set[ApprovalStatus],
+    ) -> bool:
+        """Save an approval decision only if it is still in an allowed status."""
+
+        with self._lock:
+            with self._transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT data_json FROM approvals WHERE id = ?", (approval.id,)
+                ).fetchone()
+                if row is None:
+                    return False
+                current = ApprovalRecord.model_validate_json(row["data_json"])
+                if current.status not in allowed_statuses:
+                    return False
+                conn.execute(
+                    "INSERT OR REPLACE INTO approvals(id, data_json) VALUES (?, ?)",
+                    (approval.id, approval.model_dump_json()),
+                )
+                return True
+
+    def save_approval_and_pause_run(
+        self,
+        approval: ApprovalRecord,
+        run_id: str,
+        checkpoint: dict[str, Any],
+        *,
+        allowed_run_statuses: set[RunStatus],
+    ) -> tuple[bool, RunRecord | None]:
+        """Atomically persist a pending approval and pause the owning run.
+
+        Resolution can only observe the approval after the run is already in
+        ``AWAITING_APPROVAL``, closing the resolve-before-pause race that could
+        leave a run stuck awaiting approval.
+        """
+
+        with self._lock:
+            with self._transaction(immediate=True) as conn:
+                row = conn.execute("SELECT data_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+                if row is None:
+                    return False, None
+                current = RunRecord.model_validate_json(row["data_json"])
+                if current.status not in allowed_run_statuses:
+                    return False, current
+                conn.execute(
+                    "INSERT OR REPLACE INTO approvals(id, data_json) VALUES (?, ?)",
+                    (approval.id, approval.model_dump_json()),
+                )
+                current.checkpoint = checkpoint
+                current.status = RunStatus.AWAITING_APPROVAL
+                current.error = None
+                current.ended_at = None
+                conn.execute(
+                    "INSERT OR REPLACE INTO runs(id, data_json) VALUES (?, ?)",
+                    (current.id, current.model_dump_json()),
+                )
+                return True, current
 
     def list_runs(self) -> list[RunRecord]:
         with self._lock:

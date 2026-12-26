@@ -28,6 +28,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..security.data_lock import data_dir_lock
+
 PASSPHRASE_ENV = "SCOUT_DB_PASSPHRASE"
 _STORE_INVALIDATOR: Callable[[Path], None] | None = None
 _SQLITE_HEADER = b"SQLite format 3\x00"
@@ -437,6 +439,11 @@ def encrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str,
         raise ValueError(
             f"encryption passphrase is not set; export {PASSPHRASE_ENV} with a non-empty passphrase"
         )
+    with data_dir_lock(data_dir):
+        return _encrypt_data_dir_locked(data_dir, resolved)
+
+
+def _encrypt_data_dir_locked(data_dir: Path, resolved: str) -> dict[str, Any]:
     db_paths = _case_db_paths(data_dir)
     # Preflight all already-encrypted databases so a wrong passphrase fails
     # before any case is mutated.
@@ -479,6 +486,11 @@ def decrypt_data_dir(data_dir: Path, passphrase: str | None = None) -> dict[str,
         raise ValueError(
             f"decryption passphrase is not set; export {PASSPHRASE_ENV} with the correct passphrase"
         )
+    with data_dir_lock(data_dir):
+        return _decrypt_data_dir_locked(data_dir, resolved)
+
+
+def _decrypt_data_dir_locked(data_dir: Path, resolved: str) -> dict[str, Any]:
     db_paths = _case_db_paths(data_dir)
     encrypted_flags = [is_case_encrypted(path) for path in db_paths]
     for path, encrypted in zip(db_paths, encrypted_flags, strict=True):

@@ -233,6 +233,14 @@ def evidence_content_fingerprint(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+class _RunStopped(Exception):
+    """Internal control-flow signal when a run is cancelled or service stopping."""
+
+    def __init__(self, run: RunRecord) -> None:
+        super().__init__("run stopped")
+        self.run = run
+
+
 class RunEngine:
     def __init__(
         self,
@@ -243,6 +251,7 @@ class RunEngine:
         redactor: Redactor | None = None,
         retention_policy: str = "local-case",
         retention_ttl_days: int | None = None,
+        stopping: threading.Event | None = None,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -251,6 +260,7 @@ class RunEngine:
         self.redactor = redactor or Redactor()
         self.retention_policy = retention_policy
         self.retention_ttl_days = retention_ttl_days
+        self.stopping = stopping
         self.max_repair_attempts = self._env_int("SCOUT_PLANNER_MAX_REPAIR", 2, minimum=0)
         self.verify_claims = os.environ.get(
             "SCOUT_CLAIM_VERIFICATION", "1"
@@ -272,18 +282,36 @@ class RunEngine:
             if run.status is RunStatus.CANCELLED:
                 self._external_stop(run)
             return run
+        stopped = self._stopped_now(run)
+        if stopped is not None:
+            return stopped
         self.reporter = ReportBuilder(self.store, branch_id=run.branch_id)
         try:
             playbook = load_playbook(run.playbook)
         except (KeyError, ValueError) as exc:
             return self._fail(run, f"playbook error: {exc}")
 
-        run.status = RunStatus.RUNNING
-        run.error = None
-        run.ended_at = None
-        if run.started_at is None:
-            run.started_at = utc_now()
-        self.store.save_run(run)
+        def mark_running(current: RunRecord) -> bool:
+            if current.status not in {
+                RunStatus.RUNNING,
+                RunStatus.AWAITING_APPROVAL,
+                RunStatus.PAUSED,
+            }:
+                return False
+            current.status = RunStatus.RUNNING
+            current.error = None
+            current.ended_at = None
+            if current.started_at is None:
+                current.started_at = utc_now()
+            return True
+
+        updated_run, changed_run = self.store.update_run(run.id, mark_running)
+        if updated_run is None:
+            raise KeyError(f"run not found: {run_id}")
+        if not changed_run:
+            stopped = self._stopped_now(run, current=updated_run)
+            return stopped if stopped is not None else updated_run
+        run = updated_run
 
         checkpoint = self._load_checkpoint(run)
         started_emitted = bool(checkpoint.get("started_emitted"))
@@ -307,7 +335,10 @@ class RunEngine:
         # Resume a paused approval checkpoint first.
         pending = checkpoint.get("pending_action")
         if isinstance(pending, dict):
-            resumed = self._resume_pending_action(run, checkpoint, playbook)
+            try:
+                resumed = self._resume_pending_action(run, checkpoint, playbook)
+            except _RunStopped as exc:
+                return exc.run
             if resumed is not None:
                 return resumed
             checkpoint = dict(run.checkpoint)
@@ -323,7 +354,7 @@ class RunEngine:
                     latest_steering = current.checkpoint.get("steering")
                     if isinstance(latest_steering, list):
                         checkpoint["steering"] = latest_steering
-                stopped = self._external_stop(run, current=current)
+                stopped = self._stopped_now(run, current=current)
                 if stopped is not None:
                     return stopped
 
@@ -372,6 +403,7 @@ class RunEngine:
                     else None
                 )
                 while True:
+                    self._raise_if_stopped(run)
                     if schema is not None:
                         response = self.provider.complete(
                             request_messages,
@@ -383,6 +415,7 @@ class RunEngine:
                             request_messages,
                             metadata={"run_id": run.id, "case_id": self.case.id},
                         )
+                    self._raise_if_stopped(run)
                     turn_elapsed = (time.monotonic() - turn_started) * 1000.0
                     steps += 1
                     usage["input_tokens"] = (
@@ -464,7 +497,7 @@ class RunEngine:
                 checkpoint["steps"] = steps
                 checkpoint["usage"] = usage
                 self._save_checkpoint(run, checkpoint)
-                stopped = self._external_stop(run)
+                stopped = self._stopped_now(run)
                 if stopped is not None:
                     return stopped
 
@@ -539,6 +572,8 @@ class RunEngine:
                 checkpoint["observations"] = observations
                 checkpoint["usage"] = usage
                 self._save_checkpoint(run, checkpoint)
+        except _RunStopped as exc:
+            return exc.run
         except ProviderError as exc:
             return self._fail(run, f"provider error: {exc}")
         except ToolGatewayError as exc:
@@ -656,7 +691,7 @@ class RunEngine:
                 arguments=redacted_arguments,
                 rationale=approval_rationale,
             )
-            self.store.save_approval(approval)
+            self._raise_if_stopped(run)
             self.store.append_event(
                 EventType.APPROVAL_REQUESTED,
                 Actor.SYSTEM,
@@ -682,7 +717,23 @@ class RunEngine:
             }
             _remember_pending_arguments(pending_action, arguments)
             checkpoint["pending_action"] = pending_action
-            self._save_checkpoint(run, checkpoint, new_status=RunStatus.AWAITING_APPROVAL)
+            paused, current_run = self.store.save_approval_and_pause_run(
+                approval,
+                run.id,
+                checkpoint,
+                allowed_run_statuses={RunStatus.RUNNING},
+            )
+            if not paused:
+                _discard_pending_arguments(pending_action)
+                if current_run is None:
+                    return run
+                stopped = self._stopped_now(run, current=current_run)
+                return stopped if stopped is not None else current_run
+            if current_run is not None:
+                run.status = current_run.status
+                run.ended_at = current_run.ended_at
+                run.error = current_run.error
+                run.checkpoint = checkpoint
             return run
 
         # Allowed: reuse an already completed identical call instead of repeating it.
@@ -742,8 +793,7 @@ class RunEngine:
         if approval is None:
             return self._fail(run, f"approval not found: {approval_id}")
         if approval.status is ApprovalStatus.PENDING:
-            run.status = RunStatus.AWAITING_APPROVAL
-            self.store.save_run(run)
+            self._save_checkpoint(run, checkpoint, new_status=RunStatus.AWAITING_APPROVAL)
             return run
 
         observations = self._list(checkpoint.get("observations"))
@@ -1175,9 +1225,11 @@ class RunEngine:
         arguments: dict[str, Any],
         tool_call_id: str,
     ) -> dict[str, Any]:
+        self._raise_if_stopped(run)
         try:
             result = self.gateway.call_tool(manifest.id, arguments)
         except ToolGatewayError as exc:
+            self._raise_if_stopped(run)
             return self._execute_tool_error(
                 run,
                 manifest,
@@ -1185,7 +1237,7 @@ class RunEngine:
                 tool_call_id,
                 str(exc) or "tool execution failed",
             )
-
+        self._raise_if_stopped(run)
         classification = classify_tool_result(result.raw_text, result.parsed_json)
         redacted_arguments, argument_redactions = self._redact_tool_arguments(arguments)
         redacted_text, output_redactions = self.redactor.redact(result.raw_text)
@@ -2349,6 +2401,7 @@ class RunEngine:
         )
         summary = self._summary_from_map(run, research_map=research_map)
         try:
+            self._raise_if_stopped(run)
             schema = (
                 PLANNER_ACTION_SCHEMA
                 if (
@@ -2367,6 +2420,7 @@ class RunEngine:
                 response = self.provider.complete(
                     messages, metadata={"run_id": run.id, "case_id": self.case.id}
                 )
+            self._raise_if_stopped(run)
             action = parse_action(response.content)
             validate_action(action)
             self.store.append_event(
@@ -2387,8 +2441,11 @@ class RunEngine:
             )
             if action.get("action") == "finish" and str(action.get("summary") or "").strip():
                 summary = str(action.get("summary")).strip()
+        except _RunStopped:
+            raise
         except (ProviderError, ValueError, json.JSONDecodeError):
             summary = self._summary_from_map(run, research_map=research_map)
+        self._raise_if_stopped(run)
         return self._finish(run, checkpoint, summary=summary, stop_reason="max_steps")
 
     def _maybe_compact(
@@ -2441,7 +2498,32 @@ class RunEngine:
         summary: str,
         stop_reason: str,
     ) -> RunRecord:
+        stopped = self._stopped_now(run)
+        if stopped is not None:
+            return stopped
         report = self.reporter.build()
+
+        def complete(current: RunRecord) -> bool:
+            if current.status in {
+                RunStatus.CANCELLED,
+                RunStatus.PAUSED,
+                RunStatus.FAILED,
+                RunStatus.COMPLETED,
+            }:
+                return False
+            current.status = RunStatus.COMPLETED
+            current.error = None
+            current.ended_at = utc_now()
+            current.checkpoint = checkpoint
+            return True
+
+        updated, changed = self.store.update_run(run.id, complete)
+        if not changed or updated is None:
+            current = updated if updated is not None else self.store.get_run(run.id)
+            if current is None:
+                return run
+            stopped = self._stopped_now(run, current=current)
+            return stopped if stopped is not None else current
         self.store.append_event(
             EventType.REPORT_GENERATED,
             Actor.AGENT,
@@ -2464,25 +2546,41 @@ class RunEngine:
             },
             run_id=run.id,
         )
-        run.status = RunStatus.COMPLETED
-        run.error = None
-        run.ended_at = utc_now()
-        run.checkpoint = checkpoint
-        self.store.save_run(run)
-        return run
+        return updated
 
     def _fail(self, run: RunRecord, error: str) -> RunRecord:
-        run.status = RunStatus.FAILED
-        run.error = error
-        run.ended_at = utc_now()
-        self.store.save_run(run)
-        self.store.append_event(
-            EventType.RUN_COMPLETED,
-            Actor.SYSTEM,
-            {"run_id": run.id, "status": "failed", "error": error},
-            run_id=run.id,
-        )
-        return run
+        stopped = self._stopped_now(run)
+        if stopped is not None:
+            return stopped
+
+        def fail(current: RunRecord) -> bool:
+            if current.status in {
+                RunStatus.CANCELLED,
+                RunStatus.PAUSED,
+                RunStatus.FAILED,
+                RunStatus.COMPLETED,
+            }:
+                return False
+            current.status = RunStatus.FAILED
+            current.error = error
+            current.ended_at = utc_now()
+            return True
+
+        updated, changed = self.store.update_run(run.id, fail)
+        if not changed or updated is None:
+            current = updated if updated is not None else self.store.get_run(run.id)
+            if current is None:
+                return run
+            stopped = self._stopped_now(run, current=current)
+            return stopped if stopped is not None else current
+        if not self.store.has_run_event(run.id, EventType.RUN_COMPLETED):
+            self.store.append_event(
+                EventType.RUN_COMPLETED,
+                Actor.SYSTEM,
+                {"run_id": run.id, "status": "failed", "error": error},
+                run_id=run.id,
+            )
+        return updated
 
     def _load_checkpoint(self, run: RunRecord) -> dict[str, Any]:
         current = self.store.get_run(run.id)
@@ -2491,6 +2589,75 @@ class RunEngine:
         if changed:
             self._save_checkpoint(run, sanitized)
         return sanitized
+
+    def _stopped_now(self, run: RunRecord, current: RunRecord | None = None) -> RunRecord | None:
+        """Return a terminal/paused run if externally stopped or service stopping."""
+
+        stopping = self.stopping is not None and self.stopping.is_set()
+        try:
+            if current is None:
+                current = self.store.get_run(run.id)
+        except Exception:
+            if stopping:
+                if run.status not in {
+                    RunStatus.COMPLETED,
+                    RunStatus.FAILED,
+                    RunStatus.CANCELLED,
+                }:
+                    run.status = RunStatus.CANCELLED
+                    run.error = None
+                    run.ended_at = utc_now()
+                return run
+            raise
+        if current is None:
+            return run if stopping else None
+        if current.status is RunStatus.CANCELLED:
+            return self._external_stop(run, current=current)
+        if stopping and current.status not in {
+            RunStatus.COMPLETED,
+            RunStatus.FAILED,
+            RunStatus.PAUSED,
+        }:
+
+            def cancel(current_record: RunRecord) -> bool:
+                if current_record.status in {
+                    RunStatus.COMPLETED,
+                    RunStatus.FAILED,
+                    RunStatus.PAUSED,
+                    RunStatus.CANCELLED,
+                }:
+                    return False
+                current_record.status = RunStatus.CANCELLED
+                current_record.error = None
+                current_record.ended_at = utc_now()
+                return True
+
+            try:
+                updated, changed = self.store.update_run(run.id, cancel)
+            except Exception:
+                updated, changed = current, False
+            if updated is None:
+                updated = current
+            if changed:
+                try:
+                    if not self.store.has_run_event(run.id, EventType.RUN_CANCELLED):
+                        self.store.append_event(
+                            EventType.RUN_CANCELLED,
+                            Actor.SYSTEM,
+                            {"run_id": run.id},
+                            run_id=run.id,
+                        )
+                except Exception:
+                    pass
+            return self._external_stop(run, current=updated)
+        if current.status is RunStatus.PAUSED:
+            return self._external_stop(run, current=current)
+        return None
+
+    def _raise_if_stopped(self, run: RunRecord) -> None:
+        stopped = self._stopped_now(run)
+        if stopped is not None:
+            raise _RunStopped(stopped)
 
     def _external_stop(self, run: RunRecord, current: RunRecord | None = None) -> RunRecord | None:
         """Return and finalize a run paused/cancelled externally between steps."""
@@ -2517,21 +2684,49 @@ class RunEngine:
         *,
         new_status: RunStatus | None = None,
     ) -> None:
-        current = self.store.get_run(run.id)
-        if current is not None and current.status is not run.status:
-            # Do not resurrect a run that the analyst cancelled/paused while a
-            # provider or tool call was in flight.
+        self._raise_if_stopped(run)
+        requested_status = new_status
+
+        def update(current: RunRecord) -> bool:
+            if current.status is not run.status:
+                # External cancel/pause wins over a stale in-flight checkpoint.
+                current.checkpoint = checkpoint
+                return True
+            if requested_status is not None:
+                if current.status in {
+                    RunStatus.CANCELLED,
+                    RunStatus.PAUSED,
+                    RunStatus.COMPLETED,
+                    RunStatus.FAILED,
+                }:
+                    current.checkpoint = checkpoint
+                    return True
+                if (
+                    requested_status is RunStatus.AWAITING_APPROVAL
+                    and current.status is not RunStatus.RUNNING
+                ):
+                    current.checkpoint = checkpoint
+                    return True
+                if (
+                    requested_status is RunStatus.RUNNING
+                    and current.status is RunStatus.AWAITING_APPROVAL
+                ):
+                    # Only an explicit resume may move awaiting_approval -> running.
+                    current.checkpoint = checkpoint
+                    return True
+                current.status = requested_status
             current.checkpoint = checkpoint
-            self.store.save_run(current)
+            return True
+
+        updated, _ = self.store.update_run(run.id, update)
+        if updated is not None:
             run.checkpoint = checkpoint
-            run.status = current.status
-            run.ended_at = current.ended_at
-            run.error = current.error
-            return
-        run.checkpoint = checkpoint
-        if new_status is not None:
-            run.status = new_status
-        self.store.save_run(run)
+            if updated.status is not run.status or requested_status is None:
+                pass
+            run.status = updated.status
+            run.ended_at = updated.ended_at
+            run.error = updated.error
+        self._raise_if_stopped(run)
 
     @staticmethod
     def _int(value: Any) -> int:

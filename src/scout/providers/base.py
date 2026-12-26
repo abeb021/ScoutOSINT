@@ -73,6 +73,11 @@ class LLMProvider(ABC):
     model: str = "unknown"
     capabilities: ProviderCapabilities = ProviderCapabilities()
 
+    def close(self) -> None:
+        """Release any provider-owned temporary clients/resources (default no-op)."""
+
+        return None
+
     @abstractmethod
     def complete(
         self,
