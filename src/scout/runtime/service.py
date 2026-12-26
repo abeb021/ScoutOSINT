@@ -1983,8 +1983,8 @@ class ScoutService:
             raise KeyError(f"run not found: {run_id}")
         return run
 
-    def list_runs(self, case_id: str) -> list[RunRecord]:
-        return self.manager.get_store(case_id).list_runs()
+    def list_runs(self, case_id: str, *, include_checkpoint: bool = True) -> list[RunRecord]:
+        return self.manager.get_store(case_id).list_runs(include_checkpoint=include_checkpoint)
 
     def list_runs_page(
         self,
@@ -2000,7 +2000,7 @@ class ScoutService:
             maximum=MAX_PAGE_LIMIT,
         )
         page, next_cursor = paginate_by_key(
-            self.list_runs(case_id),
+            self.list_runs(case_id, include_checkpoint=include_checkpoint),
             limit=page_limit,
             cursor=cursor,
             key_func=lambda run: (run.created_at.isoformat(), run.id),
@@ -2017,10 +2017,9 @@ class ScoutService:
     def serialize_run(run: RunRecord, *, include_checkpoint: bool = True) -> dict[str, Any]:
         """Serialize a run, optionally omitting the large checkpoint payload."""
 
-        payload = run.model_dump(mode="json")
-        if not include_checkpoint:
-            payload.pop("checkpoint", None)
-        return payload
+        if include_checkpoint:
+            return run.model_dump(mode="json")
+        return run.model_dump(mode="json", exclude={"checkpoint"})
 
     def case_event_version(self, case_id: str) -> int:
         """Return the in-process event version for a case (SSE wake-ups)."""
