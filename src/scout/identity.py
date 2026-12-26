@@ -9,20 +9,24 @@ its human-readable ``reasons`` list and now also exposes the structured
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import re
+import threading
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from .domain.base import NonEmptyStr, ScoutModel
-from .domain.research_map import EntityNode
+from .domain.research_map import EntityNode, EntityType
 from .identity_images import (
     AVATAR_DHASH_KEYS,
     extract_entity_dhash,
@@ -191,6 +195,23 @@ def _profile_host(value: str) -> str:
     return host
 
 
+def _profile_conflict_strength_parts(
+    left_parts: tuple[str, tuple[str, ...]],
+    right_parts: tuple[str, tuple[str, ...]],
+) -> float:
+    left_host, left_segments = left_parts
+    right_host, right_segments = right_parts
+    if not left_host or left_host != right_host:
+        return 0.5
+    if (
+        len(left_segments) >= 2
+        and len(right_segments) >= 2
+        and left_segments[0].lower() != right_segments[0].lower()
+    ):
+        return 0.0
+    return 1.0
+
+
 def _profile_conflict_strength(left_url: str, right_url: str) -> float:
     """Return conflict strength for two different explicit profile URLs.
 
@@ -202,15 +223,10 @@ def _profile_conflict_strength(left_url: str, right_url: str) -> float:
 
     left_host, left_segments = _profile_parts(left_url)
     right_host, right_segments = _profile_parts(right_url)
-    if not left_host or left_host != right_host:
-        return 0.5
-    if (
-        len(left_segments) >= 2
-        and len(right_segments) >= 2
-        and left_segments[0].lower() != right_segments[0].lower()
-    ):
-        return 0.0
-    return 1.0
+    return _profile_conflict_strength_parts(
+        (left_host, tuple(left_segments)),
+        (right_host, tuple(right_segments)),
+    )
 
 
 def _canonical_username(value: str) -> str:
@@ -252,9 +268,118 @@ def _entity_profile_urls(entity: EntityNode) -> list[str]:
     return [canonical] if canonical else []
 
 
+def _normalized_secondary(value: str | None) -> tuple[str, str]:
+    if not isinstance(value, str):
+        return "", ""
+    display = value.strip()
+    if not display:
+        return "", ""
+    return display, " ".join(value.casefold().split())
+
+
+_AVATAR_DHASH_KEY_SET = frozenset(key.lower() for key in AVATAR_DHASH_KEYS)
+
+_CANDIDATE_CACHE_MAXSIZE = 32
+
+
+@dataclass(frozen=True)
+class _EntityFeatures:
+    """Normalized per-entity fields reused across every pair in a batch."""
+
+    id: str
+    name: str
+    entity_type: EntityType
+    emails: tuple[str, ...]
+    phones: tuple[str, ...]
+    profile_urls: tuple[str, ...]
+    profile_parts: tuple[tuple[str, tuple[str, ...]], ...]
+    username: str
+    profile_raw_normalized: str
+    identity_values: frozenset[str]
+    platforms: frozenset[str]
+    comparable_attributes: dict[str, JsonValue]
+    dhash: str | None
+    organization_display: str
+    organization_key: str
+    location_display: str
+    location_key: str
+
+
+class _SuggestResultCache:
+    """Small thread-safe LRU cache for deterministic suggestion batches."""
+
+    def __init__(self, maxsize: int = _CANDIDATE_CACHE_MAXSIZE) -> None:
+        self._maxsize = max(1, maxsize)
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[object, ...], tuple[IdentityCandidate, ...]] = (
+            OrderedDict()
+        )
+
+    def get(self, key: tuple[object, ...]) -> tuple[IdentityCandidate, ...] | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is None:
+                return None
+            self._entries.move_to_end(key)
+            return value
+
+    def put(
+        self,
+        key: tuple[object, ...],
+        value: tuple[IdentityCandidate, ...],
+    ) -> None:
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._maxsize:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+def _clone_candidates(
+    candidates: Sequence[IdentityCandidate],
+) -> list[IdentityCandidate]:
+    return [candidate.model_copy(deep=True) for candidate in candidates]
+
+
+def _entity_cache_payload(entity: EntityNode) -> dict[str, object]:
+    return {
+        "id": entity.id,
+        "name": entity.name,
+        "entity_type": entity.entity_type.value,
+        "identifiers": list(entity.identifiers),
+        "username": entity.username,
+        "email": entity.email,
+        "phone": entity.phone,
+        "profile_url": entity.profile_url,
+        "platforms": list(entity.platforms),
+        "attributes": entity.attributes,
+        "organization": entity.organization,
+        "location": entity.location,
+    }
+
+
+def _entities_digest(ordered: Sequence[EntityNode]) -> str:
+    payload = [_entity_cache_payload(entity) for entity in ordered]
+    serialized = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 class HeuristicIdentityMatcher(IdentityMatcher):
     name = "heuristic"
     avatar_hamming_threshold = 10
+
+    def __init__(self) -> None:
+        self._suggest_cache = _SuggestResultCache()
 
     @staticmethod
     def _identity_values(entity: EntityNode) -> set[str]:
@@ -269,11 +394,74 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                 values.append(field)
         return {_normalize(item) for item in values if item.strip()}
 
+    def _prepare_entity(self, entity: EntityNode) -> _EntityFeatures:
+        profile_urls = tuple(_entity_profile_urls(entity))
+        profile_parts = tuple(
+            (host, tuple(segments))
+            for host, segments in (_profile_parts(url) for url in profile_urls)
+        )
+        comparable_attributes: dict[str, JsonValue] = {
+            key: value
+            for key, value in entity.attributes.items()
+            if key.lower() not in _AVATAR_DHASH_KEY_SET and value not in (None, "")
+        }
+        organization_display, organization_key = _normalized_secondary(entity.organization)
+        location_display, location_key = _normalized_secondary(entity.location)
+        return _EntityFeatures(
+            id=entity.id,
+            name=entity.name,
+            entity_type=entity.entity_type,
+            emails=tuple(_entity_emails(entity)),
+            phones=tuple(_entity_phones(entity)),
+            profile_urls=profile_urls,
+            profile_parts=profile_parts,
+            username=_canonical_username(entity.username) if entity.username else "",
+            profile_raw_normalized=_normalize(entity.profile_url or ""),
+            identity_values=frozenset(self._identity_values(entity)),
+            platforms=frozenset(_normalize(item) for item in entity.platforms if item.strip()),
+            comparable_attributes=comparable_attributes,
+            dhash=extract_entity_dhash(entity),
+            organization_display=organization_display,
+            organization_key=organization_key,
+            location_display=location_display,
+            location_key=location_key,
+        )
+
+    def _cache_config(self) -> tuple[object, ...]:
+        return (self.avatar_hamming_threshold,)
+
+    def _cache_key(
+        self,
+        ordered: Sequence[EntityNode],
+        threshold: float,
+    ) -> tuple[object, ...]:
+        return (
+            _entities_digest(ordered),
+            self.name,
+            float(threshold),
+            self._cache_config(),
+        )
+
+    def clear_cache(self) -> None:
+        """Drop cached suggestions for this matcher instance."""
+
+        self._suggest_cache.clear()
+
     def evaluate_pair(self, left: EntityNode, right: EntityNode) -> PairEvaluation:
+        return self._evaluate_prepared(
+            self._prepare_entity(left),
+            self._prepare_entity(right),
+        )
+
+    def _evaluate_prepared(
+        self,
+        left: _EntityFeatures,
+        right: _EntityFeatures,
+    ) -> PairEvaluation:
         hits: list[SignalHit] = []
 
-        left_emails = _entity_emails(left)
-        right_emails = _entity_emails(right)
+        left_emails = left.emails
+        right_emails = right.emails
         matched_emails = sorted(set(left_emails) & set(right_emails))
         for email in matched_emails:
             hits.append(
@@ -293,8 +481,8 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                 )
             )
 
-        left_phones = _entity_phones(left)
-        right_phones = _entity_phones(right)
+        left_phones = left.phones
+        right_phones = right.phones
         matched_phones = sorted(set(left_phones) & set(right_phones))
         for digits in matched_phones:
             hits.append(
@@ -314,8 +502,8 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                 )
             )
 
-        left_profiles = _entity_profile_urls(left)
-        right_profiles = _entity_profile_urls(right)
+        left_profiles = left.profile_urls
+        right_profiles = right.profile_urls
         matched_profiles = sorted(set(left_profiles) & set(right_profiles))
         for profile in matched_profiles:
             hits.append(
@@ -327,9 +515,9 @@ class HeuristicIdentityMatcher(IdentityMatcher):
             )
         if left_profiles and right_profiles and not matched_profiles:
             conflict_strength = max(
-                _profile_conflict_strength(left_profile, right_profile)
-                for left_profile in left_profiles
-                for right_profile in right_profiles
+                _profile_conflict_strength_parts(left_parts, right_parts)
+                for left_parts in left.profile_parts
+                for right_parts in right.profile_parts
             )
             if conflict_strength > 0.0:
                 hits.append(
@@ -342,8 +530,8 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                 )
 
         matched_usernames: set[str] = set()
-        left_username = _canonical_username(left.username) if left.username else ""
-        right_username = _canonical_username(right.username) if right.username else ""
+        left_username = left.username
+        right_username = right.username
         if left_username and right_username:
             if left_username == right_username:
                 matched_usernames.add(left_username)
@@ -360,8 +548,8 @@ class HeuristicIdentityMatcher(IdentityMatcher):
         matched_profile_raw = {
             normalized
             for normalized in (
-                _normalize(left.profile_url or ""),
-                _normalize(right.profile_url or ""),
+                left.profile_raw_normalized,
+                right.profile_raw_normalized,
             )
             if normalized and matched_profiles
         }
@@ -378,14 +566,14 @@ class HeuristicIdentityMatcher(IdentityMatcher):
 
         shared_identifiers = sorted(
             value
-            for value in self._identity_values(left) & self._identity_values(right)
+            for value in left.identity_values & right.identity_values
             if not _covered_by_typed(value)
         )
         for shared in shared_identifiers:
             hits.append(SignalHit("same_identifier", 1.0, f"shared identifier: {shared}"))
 
-        left_platforms = {_normalize(item) for item in left.platforms if item.strip()}
-        right_platforms = {_normalize(item) for item in right.platforms if item.strip()}
+        left_platforms = left.platforms
+        right_platforms = right.platforms
         shared_platforms = sorted(left_platforms & right_platforms)
         if shared_platforms:
             hits.append(
@@ -416,13 +604,10 @@ class HeuristicIdentityMatcher(IdentityMatcher):
         if left.entity_type is right.entity_type:
             hits.append(SignalHit("same_entity_type", 1.0, "same entity type"))
 
-        excluded_attr_keys = set(AVATAR_DHASH_KEYS)
         shared_attrs = sorted(
             key
-            for key in set(left.attributes) & set(right.attributes)
-            if key.lower() not in excluded_attr_keys
-            and left.attributes.get(key) == right.attributes.get(key)
-            and left.attributes.get(key) not in (None, "")
+            for key in left.comparable_attributes.keys() & right.comparable_attributes.keys()
+            if left.comparable_attributes[key] == right.comparable_attributes[key]
         )
         if shared_attrs:
             hits.append(
@@ -433,8 +618,8 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                 )
             )
 
-        left_hash = extract_entity_dhash(left)
-        right_hash = extract_entity_dhash(right)
+        left_hash = left.dhash
+        right_hash = right.dhash
         if left_hash is not None and right_hash is not None:
             distance = hamming_distance(left_hash, right_hash)
             if distance <= self.avatar_hamming_threshold:
@@ -451,22 +636,34 @@ class HeuristicIdentityMatcher(IdentityMatcher):
 
         # Secondary fields are penalty-only: a mismatch lowers the score, while
         # a match never raises it.
-        for field_name in ("organization", "location"):
-            left_value = getattr(left, field_name)
-            right_value = getattr(right, field_name)
-            if (
-                isinstance(left_value, str)
-                and isinstance(right_value, str)
-                and left_value.strip()
-                and right_value.strip()
-                and " ".join(left_value.casefold().split())
-                != " ".join(right_value.casefold().split())
-            ):
+        for (
+            field_name,
+            left_display,
+            left_key,
+            right_display,
+            right_key,
+        ) in (
+            (
+                "organization",
+                left.organization_display,
+                left.organization_key,
+                right.organization_display,
+                right.organization_key,
+            ),
+            (
+                "location",
+                left.location_display,
+                left.location_key,
+                right.location_display,
+                right.location_key,
+            ),
+        ):
+            if left_key and right_key and left_key != right_key:
                 hits.append(
                     SignalHit(
                         "conflicting_secondary_field",
                         1.0,
-                        f"conflicting {field_name}: {left_value.strip()} vs {right_value.strip()}",
+                        f"conflicting {field_name}: {left_display} vs {right_display}",
                     )
                 )
 
@@ -492,13 +689,28 @@ class HeuristicIdentityMatcher(IdentityMatcher):
         *,
         threshold: float = 0.35,
     ) -> list[IdentityCandidate]:
-        candidates: list[IdentityCandidate] = []
         ordered = sorted(entities, key=lambda item: item.id)
+        if len(ordered) < 2:
+            return []
+        cache_key = self._cache_key(ordered, threshold)
+        cached = self._suggest_cache.get(cache_key)
+        if cached is not None:
+            return _clone_candidates(cached)
+
+        uses_base_evaluation = type(self).evaluate_pair is HeuristicIdentityMatcher.evaluate_pair
+        prepared = (
+            [self._prepare_entity(entity) for entity in ordered] if uses_base_evaluation else []
+        )
+        candidates: list[IdentityCandidate] = []
         for index, left in enumerate(ordered):
-            for right in ordered[index + 1 :]:
+            for offset in range(index + 1, len(ordered)):
+                right = ordered[offset]
                 if left.id == right.id:
                     continue
-                evaluation = self.evaluate_pair(left, right)
+                if uses_base_evaluation:
+                    evaluation = self._evaluate_prepared(prepared[index], prepared[offset])
+                else:
+                    evaluation = self.evaluate_pair(left, right)
                 if (
                     evaluation.score < threshold
                     or not evaluation.reasons
@@ -518,7 +730,15 @@ class HeuristicIdentityMatcher(IdentityMatcher):
                         signals=evaluation.signals,
                     )
                 )
-        return sorted(candidates, key=lambda item: (-item.score, item.source_id, item.target_id))
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda item: (-item.score, item.source_id, item.target_id),
+        )
+        self._suggest_cache.put(
+            cache_key,
+            tuple(candidate.model_copy(deep=True) for candidate in ordered_candidates),
+        )
+        return ordered_candidates
 
 
 class SignalIdentityMatcher(HeuristicIdentityMatcher):
@@ -549,6 +769,34 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         self._client = client
         self.heuristic = heuristic or HeuristicIdentityMatcher()
         self.capabilities = {"embeddings": True}
+        self._suggest_cache = _SuggestResultCache()
+
+    def clear_cache(self) -> None:
+        """Drop cached suggestions for this matcher instance."""
+
+        self._suggest_cache.clear()
+
+    def _cache_config(self) -> tuple[object, ...]:
+        return (
+            self.base_url,
+            self.model,
+            hashlib.sha256(self.api_key.encode("utf-8")).hexdigest(),
+            type(self.heuristic).__qualname__,
+            self.heuristic.name,
+            self.heuristic._cache_config(),
+        )
+
+    def _cache_key(
+        self,
+        ordered: Sequence[EntityNode],
+        threshold: float,
+    ) -> tuple[object, ...]:
+        return (
+            _entities_digest(ordered),
+            self.name,
+            float(threshold),
+            self._cache_config(),
+        )
 
     @classmethod
     def from_env(cls) -> EmbeddingIdentityMatcher | None:
@@ -642,12 +890,31 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
         ordered = sorted(entities, key=lambda item: item.id)
         if len(ordered) < 2:
             return []
+        cache_key = self._cache_key(ordered, threshold)
+        cached = self._suggest_cache.get(cache_key)
+        if cached is not None:
+            return _clone_candidates(cached)
+
         vectors = self._embed([self._embedding_text(entity) for entity in ordered])
+        uses_base_heuristic = (
+            type(self.heuristic).evaluate_pair is HeuristicIdentityMatcher.evaluate_pair
+        )
+        prepared = (
+            [self.heuristic._prepare_entity(entity) for entity in ordered]
+            if uses_base_heuristic
+            else []
+        )
         candidates: list[IdentityCandidate] = []
         for index, left in enumerate(ordered):
             for offset, right in enumerate(ordered[index + 1 :], start=index + 1):
                 cosine = self._cosine(vectors[index], vectors[offset])
-                evaluation = self.heuristic.evaluate_pair(left, right)
+                if uses_base_heuristic:
+                    evaluation = self.heuristic._evaluate_prepared(
+                        prepared[index],
+                        prepared[offset],
+                    )
+                else:
+                    evaluation = self.heuristic.evaluate_pair(left, right)
                 score = round(
                     min(1.0, max(cosine, (cosine + evaluation.score) / 2)),
                     4,
@@ -668,7 +935,15 @@ class EmbeddingIdentityMatcher(IdentityMatcher):
                         signals=evaluation.signals,
                     )
                 )
-        return sorted(candidates, key=lambda item: (-item.score, item.source_id, item.target_id))
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda item: (-item.score, item.source_id, item.target_id),
+        )
+        self._suggest_cache.put(
+            cache_key,
+            tuple(candidate.model_copy(deep=True) for candidate in ordered_candidates),
+        )
+        return ordered_candidates
 
 
 MatcherFactory = Callable[[], IdentityMatcher]
@@ -684,17 +959,29 @@ def register_identity_matcher(name: str, factory: MatcherFactory) -> None:
     _MATCHER_FACTORIES[name.strip().lower()] = factory
 
 
+_ENV_BUILTIN_MATCHERS: dict[str, IdentityMatcher] = {}
+_ENV_MATCHER_LOCK = threading.Lock()
+
+
 def get_identity_matcher_from_env() -> IdentityMatcher:
     name = os.environ.get("SCOUT_IDENTITY_MATCHER", "heuristic").strip().lower()
     if name == "embedding":
-        matcher = EmbeddingIdentityMatcher.from_env()
-        if matcher is None:
+        embedding_matcher = EmbeddingIdentityMatcher.from_env()
+        if embedding_matcher is None:
             raise ValueError(
                 "SCOUT_IDENTITY_MATCHER=embedding requires "
                 "SCOUT_EMBEDDING_BASE_URL and SCOUT_EMBEDDING_MODEL"
             )
-        return matcher
+        return embedding_matcher
     factory = _MATCHER_FACTORIES.get(name)
     if factory is None:
         raise ValueError(f"unknown identity matcher: {name}")
+    if factory in (HeuristicIdentityMatcher, SignalIdentityMatcher):
+        with _ENV_MATCHER_LOCK:
+            cached_matcher = _ENV_BUILTIN_MATCHERS.get(name)
+            if cached_matcher is not None and type(cached_matcher) is factory:
+                return cached_matcher
+            matcher = factory()
+            _ENV_BUILTIN_MATCHERS[name] = matcher
+            return matcher
     return factory()
