@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import httpx
@@ -14,6 +17,9 @@ from fastapi.testclient import TestClient
 
 import scout.media as media_mod
 from scout.api.app import create_app
+from scout.domain.base import Actor
+from scout.domain.events import EventType
+from scout.domain.evidence import EvidenceRecord
 from scout.media import MediaProxy, MediaProxyError, MediaResult
 from scout.providers.scripted import ScriptedProvider
 from scout.runtime.service import ScoutService
@@ -69,6 +75,30 @@ def make_client(
         client.close()
         http_client.close()
         service.close()
+
+
+def _seed_evidence(service: ScoutService, case_id: str, label: str) -> EvidenceRecord:
+    store = service.manager.get_store(case_id)
+    digest, size, ref = store.blobs.put(f"raw evidence {label}".encode())
+    record = EvidenceRecord(
+        id=f"evi_{label}_{uuid4().hex}",
+        case_id=case_id,
+        source_url=f"https://source.example.test/{label}",
+        retrieved_at=datetime.now(UTC),
+        content_type="text/plain",
+        sha256=digest,
+        size_bytes=size,
+        blob_ref=ref,
+        tool_call_id=f"call_{label}",
+        tool_inputs={"query": label},
+        parser_version="test@0.1.0",
+    )
+    store.append_event(
+        EventType.EVIDENCE_STORED,
+        Actor.SYSTEM,
+        {"record": record.model_dump(mode="json")},
+    )
+    return record
 
 
 def test_media_proxy_requires_auth_and_serves_cached_image(tmp_path: Path) -> None:
@@ -686,3 +716,92 @@ def test_media_proxy_flushes_dirty_last_accessed_periodically(
     finally:
         proxy.close()
         http_client.close()
+
+
+def test_media_proxy_validates_and_records_optional_case_ownership(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "image/png"}, content=PNG)
+
+    with make_client(tmp_path, handler) as (client, service, requests):
+        case = service.create_case(
+            title="Owned media case",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        other_case = service.create_case(
+            title="Other media case",
+            question="Which profiles belong to @demo?",
+            selector="@demo",
+            scope="Synthetic fixture only",
+            authorization="Synthetic fixture data",
+        )
+        evidence = _seed_evidence(service, case.id, "owned")
+        other_evidence = _seed_evidence(service, other_case.id, "other")
+
+        def meta_for(url: str) -> dict[str, object]:
+            key = service.media_proxy._meta_key(url)
+            return cast(
+                dict[str, object],
+                json.loads(
+                    (service.data_dir / "media_cache" / "meta" / f"{key}.json").read_text(
+                        encoding="utf-8"
+                    )
+                ),
+            )
+
+        owned_url = "https://cdn.example.org/owned.png?marker=both"
+        response = client.get(
+            "/api/media",
+            params={"url": owned_url, "case_id": case.id, "evidence_id": evidence.id},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200, response.text
+        metadata = meta_for(owned_url)
+        assert metadata["case_ids"] == [case.id]
+        assert metadata["evidence_ids"] == [evidence.id]
+
+        case_only_url = "https://cdn.example.org/owned.png?marker=case"
+        response = client.get(
+            "/api/media",
+            params={"url": case_only_url, "case_id": case.id},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200, response.text
+        metadata = meta_for(case_only_url)
+        assert metadata["case_ids"] == [case.id]
+        assert "evidence_ids" not in metadata
+
+        evidence_only_url = "https://cdn.example.org/owned.png?marker=evidence"
+        response = client.get(
+            "/api/media",
+            params={"url": evidence_only_url, "evidence_id": evidence.id},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200, response.text
+        metadata = meta_for(evidence_only_url)
+        assert metadata["case_ids"] == [case.id]
+        assert metadata["evidence_ids"] == [evidence.id]
+
+        calls_before = len(requests)
+        invalid_requests = [
+            ({"url": owned_url, "case_id": "case_missing"}, 404),
+            ({"url": owned_url, "case_id": "../invalid"}, 400),
+            ({"url": owned_url, "case_id": ""}, 400),
+            ({"url": owned_url, "case_id": case.id, "evidence_id": ""}, 400),
+            ({"url": owned_url, "case_id": case.id, "evidence_id": "evi_missing"}, 404),
+            (
+                {
+                    "url": owned_url,
+                    "case_id": case.id,
+                    "evidence_id": other_evidence.id,
+                },
+                404,
+            ),
+            ({"url": owned_url, "evidence_id": "evi_missing"}, 404),
+        ]
+        for params, expected_status in invalid_requests:
+            invalid = client.get("/api/media", params=params, headers=HEADERS)
+            assert invalid.status_code == expected_status, (params, invalid.text)
+        assert len(requests) == calls_before

@@ -1068,6 +1068,46 @@ class ScoutService:
 
     # -------------------------------------------------------------------- media
 
+    def _resolve_media_ownership(
+        self,
+        *,
+        case_id: str | None,
+        evidence_id: str | None,
+    ) -> tuple[str | None, str | None]:
+        """Validate optional media ownership against existing cases/evidence."""
+        normalized_case: str | None = None
+        normalized_evidence: str | None = None
+        if case_id is not None:
+            normalized_case = case_id.strip()
+            if not normalized_case:
+                raise ValueError("case_id must not be empty")
+        if evidence_id is not None:
+            normalized_evidence = evidence_id.strip()
+            if not normalized_evidence:
+                raise ValueError("evidence_id must not be empty")
+        if normalized_case is not None:
+            store = self.manager.get_store(normalized_case)
+            case = store.get_case()
+            normalized_case = case.id
+            if normalized_evidence is not None:
+                record = store.get_evidence(normalized_evidence)
+                if record is None:
+                    raise KeyError(f"evidence not found: {normalized_evidence}")
+                if record.case_id != normalized_case:
+                    raise ValueError("evidence does not belong to case")
+        elif normalized_evidence is not None:
+            resolved_case_id: str | None = None
+            for case in self.manager.list_cases():
+                with self.manager.lease_store(case.id) as store:
+                    record = store.get_evidence(normalized_evidence)
+                if record is not None:
+                    resolved_case_id = record.case_id
+                    break
+            if resolved_case_id is None:
+                raise KeyError(f"evidence not found: {normalized_evidence}")
+            normalized_case = resolved_case_id
+        return normalized_case, normalized_evidence
+
     @_service_mutation
     def fetch_media(
         self,
@@ -1076,7 +1116,15 @@ class ScoutService:
         case_id: str | None = None,
         evidence_id: str | None = None,
     ) -> MediaResult:
-        return self.media_proxy.fetch(url, case_id=case_id, evidence_id=evidence_id)
+        resolved_case_id, resolved_evidence_id = self._resolve_media_ownership(
+            case_id=case_id,
+            evidence_id=evidence_id,
+        )
+        return self.media_proxy.fetch(
+            url,
+            case_id=resolved_case_id,
+            evidence_id=resolved_evidence_id,
+        )
 
     @_service_mutation
     def compute_entity_avatar_hash(
@@ -1140,6 +1188,7 @@ class ScoutService:
         else:
             raise ValueError("avatar fetcher must be bytes, a callable, or None")
 
+        self.media_proxy.associate(photo_url, case_id=case_id)
         digest = dhash_from_bytes(content)
         attributes = dict(node.attributes)
         attributes["avatar_dhash"] = digest
@@ -4208,27 +4257,62 @@ class ScoutService:
         return runs_scrubbed, observations_scrubbed
 
     @staticmethod
-    def _evidence_media_urls(record: Any) -> set[str]:
+    def _extract_media_urls(value: Any) -> set[str]:
         urls: set[str] = set()
 
-        def visit(value: Any) -> None:
-            if isinstance(value, str):
-                cleaned = value.strip()
+        def visit(item: Any) -> None:
+            if isinstance(item, str):
+                cleaned = item.strip()
                 if cleaned.startswith(("http://", "https://")):
                     urls.add(cleaned)
-                for match in re.findall(r"https?://[^\s\"'<>]+", value):
+                for match in re.findall(r"https?://[^\s\"'<>]+", item):
                     candidate = match.rstrip(".,;:)]}")
                     if candidate:
                         urls.add(candidate)
-            elif isinstance(value, dict):
-                for nested in value.values():
+            elif isinstance(item, dict):
+                for nested in item.values():
                     visit(nested)
-            elif isinstance(value, (list, tuple)):
-                for nested in value:
+            elif isinstance(item, (list, tuple)):
+                for nested in item:
                     visit(nested)
 
-        visit(getattr(record, "source_url", None))
-        visit(getattr(record, "tool_inputs", None))
+        visit(value)
+        return urls
+
+    @classmethod
+    def _evidence_media_urls(cls, record: Any) -> set[str]:
+        urls = cls._extract_media_urls(getattr(record, "source_url", None))
+        urls.update(cls._extract_media_urls(getattr(record, "tool_inputs", None)))
+        return urls
+
+    @classmethod
+    def _case_media_urls(cls, store: Any, case_id: str) -> set[str]:
+        """Collect media/profile URLs that a remaining case can still reference."""
+        urls: set[str] = set()
+        try:
+            records = store.list_evidence()
+        except Exception:
+            records = []
+        for record in records:
+            urls.update(cls._evidence_media_urls(record))
+        try:
+            attachments = store.list_attachments()
+        except Exception:
+            attachments = []
+        for attachment in attachments:
+            urls.update(cls._extract_media_urls(getattr(attachment, "source", None)))
+        try:
+            research_map = store.get_map(case_id)
+        except Exception:
+            research_map = None
+        if research_map is not None:
+            for node in research_map.nodes:
+                if not isinstance(node, EntityNode):
+                    continue
+                urls.update(cls._extract_media_urls(node.photo_url))
+                urls.update(cls._extract_media_urls(node.profile_url))
+                urls.update(cls._extract_media_urls(node.identifiers))
+                urls.update(cls._extract_media_urls(node.attributes))
         return urls
 
     @staticmethod
@@ -4407,15 +4491,17 @@ class ScoutService:
                 remaining_case_ids.add(remaining_case.id)
                 try:
                     with self.manager.lease_store(remaining_case.id) as remaining_store:
-                        remaining_records = remaining_store.list_evidence()
+                        remaining_urls.update(
+                            self._case_media_urls(remaining_store, remaining_case.id)
+                        )
                 except Exception:
-                    remaining_records = []
-                for remaining_record in remaining_records:
-                    remaining_urls.update(self._evidence_media_urls(remaining_record))
+                    continue
             associated_result = self.media_proxy.purge_associated(
                 case_ids=fully_pruned_case_ids,
                 evidence_ids=pruned_evidence_ids_all,
                 urls=pruned_urls_all,
+                exclude_case_ids=remaining_case_ids,
+                exclude_urls=remaining_urls,
             )
             media_cache_entries_cleared += int(associated_result.get("entries_removed", 0))
             media_cache_bytes_cleared += int(associated_result.get("bytes_removed", 0))

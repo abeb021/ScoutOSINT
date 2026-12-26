@@ -340,6 +340,8 @@ class MediaProxy:
         case_ids: Iterable[str] = (),
         evidence_ids: Iterable[str] = (),
         urls: Iterable[str] = (),
+        exclude_case_ids: Iterable[str] = (),
+        exclude_urls: Iterable[str] = (),
     ) -> dict[str, int]:
         """Remove cached media associated with pruned cases, evidence, or URLs.
 
@@ -347,24 +349,37 @@ class MediaProxy:
         callers that know the originating case/evidence, and evidence
         ``source_url`` values can be matched directly. Entries without an
         association to the requested owners are left untouched, so purging an
-        expired case never deletes another active case's cached media.
+        expired case never deletes another active case's cached media. URLs
+        and case-owned entries still referenced by remaining cases can also be
+        protected explicitly via ``exclude_urls`` / ``exclude_case_ids``.
         """
 
         wanted_cases = {str(item) for item in case_ids if item}
         wanted_evidence = {str(item) for item in evidence_ids if item}
         wanted_urls = {str(item).strip() for item in urls if isinstance(item, str) and item.strip()}
+        excluded_cases = {str(item) for item in exclude_case_ids if item}
+        excluded_urls = {
+            str(item).strip() for item in exclude_urls if isinstance(item, str) and item.strip()
+        }
         if not wanted_cases and not wanted_evidence and not wanted_urls:
             return {"entries_removed": 0, "objects_removed": 0, "bytes_removed": 0}
 
         def match(_key: str, entry: _CacheEntry) -> bool:
             raw_url = entry.raw.get("url")
-            if isinstance(raw_url, str) and raw_url.strip() in wanted_urls:
+            url_value = raw_url.strip() if isinstance(raw_url, str) else ""
+            case_owners = self._entry_strings(entry.raw, "case_ids")
+            evidence_owners = self._entry_strings(entry.raw, "evidence_ids")
+            if wanted_evidence and evidence_owners & wanted_evidence:
                 return True
-            if wanted_cases and self._entry_strings(entry.raw, "case_ids") & wanted_cases:
+            if wanted_cases and case_owners & wanted_cases:
+                if excluded_cases and case_owners & excluded_cases:
+                    return False
                 return True
-            if wanted_evidence and (
-                self._entry_strings(entry.raw, "evidence_ids") & wanted_evidence
-            ):
+            if wanted_urls and url_value in wanted_urls:
+                if excluded_cases and case_owners & excluded_cases:
+                    return False
+                if excluded_urls and url_value in excluded_urls:
+                    return False
                 return True
             return False
 

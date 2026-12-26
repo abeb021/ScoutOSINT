@@ -596,33 +596,44 @@ function eventDataDirtyFlags(eventType) {
 const PROXIED_MEDIA_CACHE = new Map();
 const PROXIED_MEDIA_CACHE_LIMIT = 80;
 
-function mediaProxyUrl(value) {
+function mediaCaseContext(caseId = state.activeCaseId) {
+  return String(caseId ?? "").trim();
+}
+
+function mediaProxyUrl(value, caseId = state.activeCaseId) {
   const href = safeUrl(value);
   if (!href) return "";
-  return `/api/media?url=${encodeURIComponent(href)}`;
+  const base = `/api/media?url=${encodeURIComponent(href)}`;
+  const contextCaseId = mediaCaseContext(caseId);
+  if (!contextCaseId) return base;
+  return `${base}&case_id=${encodeURIComponent(contextCaseId)}`;
 }
 
 /**
  * Fetch an image through the local media proxy and cache its object URL.
+ * Cache keys include the active case so switching cases records ownership again.
  * @param {unknown} value
+ * @param {unknown} [caseId]
  * @returns {Promise<string>}
  */
-async function loadProxiedMediaUrl(value) {
+async function loadProxiedMediaUrl(value, caseId = state.activeCaseId) {
   const href = safeUrl(value);
   if (!href) return "";
-  const existing = PROXIED_MEDIA_CACHE.get(href);
+  const contextCaseId = mediaCaseContext(caseId);
+  const cacheKey = `${contextCaseId}\u0000${href}`;
+  const existing = PROXIED_MEDIA_CACHE.get(cacheKey);
   if (existing) {
-    PROXIED_MEDIA_CACHE.delete(href);
-    PROXIED_MEDIA_CACHE.set(href, existing);
+    PROXIED_MEDIA_CACHE.delete(cacheKey);
+    PROXIED_MEDIA_CACHE.set(cacheKey, existing);
     try {
       return await existing;
     } catch (_) {
-      PROXIED_MEDIA_CACHE.delete(href);
+      PROXIED_MEDIA_CACHE.delete(cacheKey);
       return "";
     }
   }
   const pending = (async () => {
-    const response = await fetch(mediaProxyUrl(href), {
+    const response = await fetch(mediaProxyUrl(href, contextCaseId), {
       headers: { "X-Scout-Token": TOKEN },
       cache: "no-store",
     });
@@ -633,7 +644,7 @@ async function loadProxiedMediaUrl(value) {
     }
     return URL.createObjectURL(blob);
   })();
-  PROXIED_MEDIA_CACHE.set(href, pending);
+  PROXIED_MEDIA_CACHE.set(cacheKey, pending);
   try {
     const objectUrl = await pending;
     while (PROXIED_MEDIA_CACHE.size > PROXIED_MEDIA_CACHE_LIMIT) {
@@ -648,7 +659,7 @@ async function loadProxiedMediaUrl(value) {
     }
     return objectUrl;
   } catch (error) {
-    PROXIED_MEDIA_CACHE.delete(href);
+    PROXIED_MEDIA_CACHE.delete(cacheKey);
     throw error;
   }
 }
