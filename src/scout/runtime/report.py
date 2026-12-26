@@ -45,6 +45,15 @@ class ReportBuilder:
         case = self.store.get_case()
         research_map = self.store.get_map(case.id, branch_id=self.branch_id)
         evidence = {item.id: item for item in self.store.list_evidence()}
+        blob_exists_cache: dict[str, bool] = {}
+
+        def _blob_exists(blob_ref: str) -> bool:
+            cached = blob_exists_cache.get(blob_ref)
+            if cached is None:
+                cached = self.store.blobs.exists(blob_ref)
+                blob_exists_cache[blob_ref] = cached
+            return cached
+
         confirmed: list[dict[str, Any]] = []
         needs_review: list[dict[str, Any]] = []
         rejected: list[dict[str, Any]] = []
@@ -61,7 +70,7 @@ class ReportBuilder:
             valid = True
             for evidence_id in node.evidence_ids:
                 record = evidence.get(evidence_id)
-                if record is None or not self.store.blobs.exists(record.blob_ref):
+                if record is None or not _blob_exists(record.blob_ref):
                     valid = False
                     break
                 evidence_items.append(self._evidence_summary(record))
@@ -175,7 +184,7 @@ class ReportBuilder:
         retained_records = [
             record
             for record in sorted(evidence.values(), key=lambda item: item.retrieved_at)
-            if self.store.blobs.exists(record.blob_ref)
+            if _blob_exists(record.blob_ref)
         ]
         source_appendix: list[dict[str, Any]] = []
         appendix_by_sha: dict[str, dict[str, Any]] = {}
@@ -193,28 +202,105 @@ class ReportBuilder:
             source_appendix.append(summary)
             appendix_by_sha[record.sha256] = summary
         runs = [run.model_dump(mode="json") for run in self.store.list_runs()]
-        events = self.store.list_events()
-        event_log = [
-            {
-                "seq": event.seq,
-                "type": event.type.value,
-                "actor": event.actor.value,
-                "timestamp": event.timestamp.isoformat(),
-                "run_id": event.run_id,
-            }
-            for event in events
-        ]
-        methodology = self._build_methodology(
-            runs=runs,
-            events=events,
-            evidence_count=len(retained_records),
-            source_appendix_count=len(source_appendix),
-        )
-        limitations = self._build_limitations(
-            research_map=research_map,
-            events=events,
-        )
-        event_chain_valid = self.store.verify_event_chain()
+        event_log: list[dict[str, Any]] = []
+        tools_used: set[str] = set()
+        executed = 0
+        succeeded = 0
+        failed = 0
+        denied = 0
+        failed_tool_calls: list[dict[str, str]] = []
+        partial_tool_calls: list[dict[str, str]] = []
+        event_chain_valid = True
+        expected_prev: str | None = None
+        expected_seq = 1
+        for event in self.store.iter_events():
+            event_log.append(
+                {
+                    "seq": event.seq,
+                    "type": event.type.value,
+                    "actor": event.actor.value,
+                    "timestamp": event.timestamp.isoformat(),
+                    "run_id": event.run_id,
+                }
+            )
+            if event_chain_valid:
+                if (
+                    event.seq != expected_seq
+                    or event.prev_hash != expected_prev
+                    or event.event_hash != CaseStore._event_hash(event)
+                ):
+                    event_chain_valid = False
+                else:
+                    expected_prev = event.event_hash
+                    expected_seq += 1
+            if event.type is EventType.TOOL_CALL_EXECUTED:
+                executed += 1
+                payload = event.payload
+                status = str(payload.get("status") or "").strip().lower()
+                tool_name = str(payload.get("tool_name") or payload.get("tool_id") or "").strip()
+                if status in {"ok", "partial"}:
+                    succeeded += 1
+                    if tool_name:
+                        tools_used.add(tool_name)
+                elif status == "error":
+                    failed += 1
+                if status in {"error", "partial"}:
+                    tool_id = str(payload.get("tool_id") or "").strip()
+                    entry = {
+                        "tool_call_id": str(payload.get("tool_call_id") or "").strip(),
+                        "tool_id": tool_id,
+                        "tool_name": str(payload.get("tool_name") or tool_id).strip(),
+                        "error": str(payload.get("error") or "").strip(),
+                    }
+                    if status == "partial":
+                        partial_tool_calls.append(entry)
+                    else:
+                        failed_tool_calls.append(entry)
+            elif event.type is EventType.TOOL_CALL_DENIED:
+                denied += 1
+        playbooks = sorted({str(run.get("playbook")) for run in runs if run.get("playbook")})
+        autonomy_modes = sorted({str(run.get("mode")) for run in runs if run.get("mode")})
+        methodology = {
+            "runs": len(runs),
+            "playbooks": playbooks,
+            "autonomy_modes": autonomy_modes,
+            "tools_used": sorted(tools_used),
+            "tool_calls": {
+                "executed": executed,
+                "succeeded": succeeded,
+                "failed": failed,
+                "denied": denied,
+            },
+            "evidence_items": len(retained_records),
+            "source_appendix_items": len(source_appendix),
+            "finding_status_note": CONFIDENCE_VS_STATUS_NOTE,
+        }
+        limitations = {
+            "open_gaps": [
+                {"id": node.id, "question": node.question, "reason": node.reason}
+                for node in research_map.nodes
+                if isinstance(node, GapNode) and node.status is GapStatus.OPEN
+            ],
+            "open_hypotheses": [
+                {"id": node.id, "statement": node.statement}
+                for node in research_map.nodes
+                if isinstance(node, HypothesisNode) and node.status is HypothesisStatus.OPEN
+            ],
+            "failed_tool_calls": failed_tool_calls,
+            "partial_tool_calls": partial_tool_calls,
+            "pending_identity_candidates": [
+                {
+                    "id": edge.id,
+                    "source_id": edge.source_id,
+                    "target_id": edge.target_id,
+                    "status": edge.same_as_status.value if edge.same_as_status else None,
+                    "note": edge.note,
+                }
+                for edge in research_map.edges
+                if edge.kind is EdgeKind.SAME_AS
+                and edge.same_as_status in {None, SameAsStatus.CANDIDATE}
+            ],
+        }
         return {
             "id": report_id or new_id("report"),
             "case": case.model_dump(mode="json"),
