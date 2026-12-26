@@ -494,10 +494,19 @@ def test_spa_deep_links_theme_routing_and_feature_markers(tmp_path: Path) -> Non
         identity_css = client.get("/static/css/identity.css").text
         assert ".lc-pulse-ring" not in identity_css
         modals_js = client.get("/static/js/modals.js").text
-        for marker in ("renderConfigLoadError", "config-retry-load-btn", "Could not load local configuration"):
+        for marker in (
+            "renderConfigLoadError",
+            "config-retry-load-btn",
+            "Could not load local configuration",
+        ):
             assert marker in modals_js, marker
         benchmark_js = client.get("/static/js/benchmark.js").text
-        for marker in ("Could not load benchmark", "Could not run benchmark", "Could not run live benchmark", "Stale result"):
+        for marker in (
+            "Could not load benchmark",
+            "Could not run benchmark",
+            "Could not run live benchmark",
+            "Stale result",
+        ):
             assert marker in benchmark_js, marker
         actions_js = client.get("/static/js/actions.js").text
         assert "_reportRequestSeq" in actions_js
