@@ -904,7 +904,7 @@ def test_index_template_cached_and_per_request_token_nonce(
         second = client.get("/")
         assert first.status_code == second.status_code == 200
         assert reads == 1
-        assert "Scout — Local OSINT Harness" in first.text
+        assert "<title>Scout</title>" in first.text
         assert 'name="scout-token" content="test-token"' in first.text
         assert "__SCOUT_TOKEN__" not in first.text
         assert "__SCOUT_NONCE__" not in first.text
