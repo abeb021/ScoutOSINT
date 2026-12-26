@@ -58,6 +58,7 @@ def test_dockerfile_reproducible_and_hardened() -> None:
     assert re.search(r"^HEALTHCHECK\b", dockerfile, flags=re.MULTILINE)
     assert "urllib.request" in dockerfile
     assert "/data" in dockerfile
+    assert '"--allow-remote-ui"' in dockerfile or "SCOUT_ALLOW_REMOTE_UI=1" in dockerfile
 
 
 def test_compose_runs_hardened() -> None:

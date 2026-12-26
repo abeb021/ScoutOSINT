@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,25 @@ from .domain.policy import AutonomyMode
 
 def _print_json(value: Any) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, default=str))
+
+
+REMOTE_UI_ENV = "SCOUT_ALLOW_REMOTE_UI"
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_loopback_host(host: str) -> bool:
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if candidate.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
 
 
 def _add_client_args(parser: argparse.ArgumentParser) -> None:
@@ -40,7 +61,28 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from .api.app import create_app
+    from .api.security_middleware import allowed_hosts_from_env
     from .runtime.service import ScoutService
+
+    host = str(args.host)
+    allow_remote = bool(getattr(args, "allow_remote_ui", False)) or _env_flag(REMOTE_UI_ENV)
+    if not _is_loopback_host(host):
+        if not allow_remote:
+            print(
+                f"Refusing to bind the Scout web UI/API to non-loopback host {host!r}. "
+                "Use --allow-remote-ui or SCOUT_ALLOW_REMOTE_UI=1 only behind SSH "
+                "tunneling, Tailscale ACLs, or an authenticated reverse proxy; the "
+                "local API token is injected into the served page.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"WARNING: binding Scout to non-loopback host {host!r}. The web UI injects "
+            "the local owner API token into the served page; restrict network access "
+            "and configure SCOUT_ALLOWED_HOSTS for remote hostnames/IPs.",
+            file=sys.stderr,
+        )
+    allowed_hosts_from_env()
 
     service = ScoutService(data_dir=args.data_dir)
     app = create_app(service)
@@ -629,7 +671,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     serve = sub.add_parser("serve", help="Run the local API + web UI")
-    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host (loopback only unless --allow-remote-ui / SCOUT_ALLOW_REMOTE_UI=1)",
+    )
+    serve.add_argument(
+        "--allow-remote-ui",
+        action="store_true",
+        help=(
+            "Explicitly allow binding beyond loopback; the UI injects the local "
+            "owner API token into served pages, so restrict network access"
+        ),
+    )
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--data-dir", default=None)
     serve.add_argument("--log-level", default="info")
