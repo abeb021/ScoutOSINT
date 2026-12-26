@@ -47,7 +47,7 @@ function dossierStatusClass(status) {
 }
 
 function dossierFormatArgs(args) {
-  if (args === null || args === undefined || args === "") return "—";
+  if (args === null || args === undefined || args === "") return "-";
   let text;
   if (typeof args === "string") {
     text = args;
@@ -58,7 +58,7 @@ function dossierFormatArgs(args) {
       text = String(args);
     }
   }
-  if (!text) return "—";
+  if (!text) return "-";
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
 
@@ -109,7 +109,7 @@ function dossierIdentityFields(item) {
   add("Organization", item?.organization);
   add("Location", item?.location);
   const platforms = Array.isArray(item?.platforms) ? item.platforms.filter(Boolean) : [];
-  if (platforms.length) add("Platforms", platforms.join(" · "));
+  if (platforms.length) add("Platforms", platforms.join(", "));
   const profileUrl = safeUrl(item?.profile_url);
   if (profileUrl) add("Profile URL", profileUrl, true);
   return pairs;
@@ -122,9 +122,9 @@ function dossierIdentityStatusPills(item) {
     bits.push(`<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>`);
   }
   if (item?.confidence !== null && item?.confidence !== undefined) {
-    bits.push(`<span class="pill">confidence ${esc(item.confidence)}</span>`);
+    bits.push(`<span class="muted small">confidence ${esc(item.confidence)}</span>`);
   }
-  return bits.join("");
+  return bits.join(" ");
 }
 
 function dossierIdentityEvidenceChips(item) {
@@ -134,7 +134,6 @@ function dossierIdentityEvidenceChips(item) {
   if (!evidenceIds.length) return "";
   return `
     <div class="row wrap gap-sm entity-evidence-row">
-      <span class="eyebrow">EVIDENCE</span>
       ${evidenceIds.map((evidenceId) => `<button type="button" class="chip-link" data-open-evidence="${esc(evidenceId)}">${esc(evidenceId)}</button>`).join("")}
     </div>
   `;
@@ -159,23 +158,17 @@ function dossierEmptyMarkup() {
   return `
     <div class="dossier-empty">
       <div class="dossier-empty-mark" aria-hidden="true">${icon("compass")}</div>
-      <div class="eyebrow accent">DOSSIER EMPTY</div>
       <h3>No dossier data yet</h3>
-      <p>Run an investigation to populate the dossier — Scout searches public sources and links every claim to retained evidence.</p>
+      <p>Run an investigation to populate the dossier.</p>
       <div class="dossier-empty-actions">
         <button class="btn btn-primary" data-dossier-run>Run investigation</button>
         <button class="btn btn-ghost" data-dossier-open-tab="evidence">View retained evidence</button>
-      </div>
-      <div class="dossier-empty-steps">
-        <div><span class="step-num">01</span><strong>Run</strong><span class="muted">Scout plans queries and retains every source snapshot.</span></div>
-        <div><span class="step-num">02</span><strong>Link</strong><span class="muted">Profiles, entities, findings and timeline assemble here.</span></div>
-        <div><span class="step-num">03</span><strong>Review</strong><span class="muted">Confirm or reject claims, then export a source-linked report.</span></div>
       </div>
     </div>
   `;
 }
 
-function dossierSection(id, eyebrow, title, count, body, emptyMarkup, action = "") {
+function dossierSection(id, title, count, body, emptyMarkup, action = "") {
   const countHtml = count === null || count === undefined
     ? ""
     : ` <span class="count">${esc(count)}</span>`;
@@ -183,7 +176,6 @@ function dossierSection(id, eyebrow, title, count, body, emptyMarkup, action = "
     <section class="dossier-section" id="dossier-section-${esc(id)}">
       <div class="dossier-section-head">
         <div>
-          <div class="eyebrow">${esc(eyebrow)}</div>
           <h3 class="dossier-section-title">${esc(title)}${countHtml}</h3>
         </div>
         ${action}
@@ -217,13 +209,12 @@ function dossierFindingCard(finding) {
     <article class="dossier-finding">
       <div class="row wrap gap-sm">
         <span class="pill ${statusClass}">${esc(status)}</span>
-        ${finding?.confidence ? `<span class="pill">${esc(finding.confidence)}</span>` : ""}
+        ${finding?.confidence ? `<span class="muted small">${esc(finding.confidence)}</span>` : ""}
         ${finding?.id ? `<span class="mono muted small">${esc(finding.id)}</span>` : ""}
       </div>
       <div class="finding-claim">${esc(finding?.claim || "Untitled finding")}</div>
       ${finding?.analyst_note ? `
         <div class="analyst-note">
-          <span class="eyebrow">ANALYST NOTE</span>
           <p>${esc(finding.analyst_note)}</p>
         </div>
       ` : ""}
@@ -312,23 +303,23 @@ function renderDossier() {
         <div class="dossier-hero-main">
           ${dossierHeroAvatarMarkup(targetName, target)}
           <div class="dossier-identity">
-            <div class="eyebrow accent">${esc(caseId)}</div>
+            <div class="mono muted small">${esc(caseId)}</div>
             <h3 class="dossier-target-name">${esc(targetName)}</h3>
             <div class="row wrap gap-sm dossier-target-meta">
-              <span class="pill">${esc(targetType)}</span>
+              <span class="muted small">${esc(targetType)}</span>
               ${heroTargetPills}
-              ${identifiers.map((item) => `<span class="pill dossier-identifier">${esc(item)}</span>`).join("")}
+              ${identifiers.map((item) => `<span class="mono small">${esc(item)}</span>`).join(" ")}
             </div>
             ${heroTargetRows}
             ${heroTargetEvidence}
-            ${aliases.length ? `<div class="dossier-alias-line"><span class="eyebrow">ALIASES</span> ${aliases.map((item) => `<span class="pill">${esc(item)}</span>`).join(" ")}</div>` : ""}
+            ${aliases.length ? `<div class="dossier-alias-line"><span class="muted small">Aliases</span> ${aliases.map((item) => `<span class="muted small">${esc(item)}</span>`).join(" ")}</div>` : ""}
             ${notes ? `<p class="dossier-notes">${esc(notes)}</p>` : ""}
           </div>
         </div>
         <div class="dossier-case-facts">
-          <div class="dossier-fact"><span class="lbl">Case</span><span>${esc(caseInfo.title || state.activeCase?.title || "—")}</span></div>
-          <div class="dossier-fact"><span class="lbl">Question</span><span>${esc(caseInfo.question || state.activeCase?.question || "—")}</span></div>
-          <div class="dossier-fact"><span class="lbl">Selector</span><span class="mono">${esc(caseInfo.selector || state.activeCase?.selector || "—")}</span></div>
+          <div class="dossier-fact"><span class="lbl">Case</span><span>${esc(caseInfo.title || state.activeCase?.title || "-")}</span></div>
+          <div class="dossier-fact"><span class="lbl">Question</span><span>${esc(caseInfo.question || state.activeCase?.question || "-")}</span></div>
+          <div class="dossier-fact"><span class="lbl">Selector</span><span class="mono">${esc(caseInfo.selector || state.activeCase?.selector || "-")}</span></div>
         </div>
       </div>
       <div class="dossier-stats">
@@ -356,10 +347,10 @@ function renderDossier() {
           <article class="profile-card">
             <div class="profile-card-head">
               <div class="row wrap gap-sm">
-                <span class="pill">${esc(profile?.domain || "web")}</span>
+                <span class="muted small">${esc(profile?.domain || "web")}</span>
                 <span class="pill ${fetched ? "pass" : "status-awaiting_approval"}">${esc(status)}</span>
               </div>
-              <span class="muted small">${esc(profile?.provider || "—")}</span>
+              <span class="muted small">${esc(profile?.provider || "-")}</span>
             </div>
             <div class="profile-title">
               ${externalAnchor(url, profile?.title || url || profile?.domain || "Untitled profile", "profile-link")}
@@ -367,11 +358,10 @@ function renderDossier() {
             ${url ? `<div class="profile-url mono small">${href ? externalAnchor(url, url, "profile-url") : esc(url)}</div>` : ""}
             <p class="profile-snippet">${esc(profile?.snippet || "No snippet retained.")}</p>
             <div class="profile-foot">
-              <span class="eyebrow">EVIDENCE</span>
               <div class="row wrap gap-sm">
                 ${evidenceIds.length
                   ? evidenceIds.map((evId) => `<button class="chip-link" data-open-evidence="${esc(evId)}">${esc(evId)}</button>`).join("")
-                  : `<span class="muted small">—</span>`}
+                  : `<span class="muted small">-</span>`}
               </div>
             </div>
           </article>
@@ -391,7 +381,7 @@ function renderDossier() {
         <div class="stack">
           ${confirmed.length
             ? confirmed.map(dossierFindingCard).join("")
-            : `<div class="empty-note">No confirmed findings yet. Confirm a reviewed finding to add it here.</div>`}
+            : `<div class="empty-note">No confirmed findings yet.</div>`}
         </div>
       </div>
       <div class="dossier-subsection">
@@ -428,15 +418,15 @@ function renderDossier() {
               ${dossierIdentityAvatarMarkup(entity?.name, entity, "identity-avatar-md")}
               <div class="entity-card-title-wrap">
                 <div class="row wrap gap-sm">
-                  <span class="pill">${esc(entity?.entity_type || "entity")}</span>
+                  <span class="muted small">${esc(entity?.entity_type || "entity")}</span>
                   ${statusPills}
                   ${entity?.id ? `<span class="mono muted small">${esc(entity.id)}</span>` : ""}
                 </div>
-                <div class="entity-name">${esc(entity?.name || "Unnamed entity")}</div>
+                <div class="entity-name">${esc(entity?.name || "Unnamed identity")}</div>
               </div>
             </div>
             ${identityRows}
-            ${entIdentifiers.length ? `<div class="row wrap gap-sm">${entIdentifiers.map((item) => `<span class="pill">${esc(item)}</span>`).join("")}</div>` : ""}
+            ${entIdentifiers.length ? `<div class="row wrap gap-sm">${entIdentifiers.map((item) => `<span class="mono small">${esc(item)}</span>`).join(" ")}</div>` : ""}
             ${evidenceChips}
             ${attrEntries.length ? `
               <div class="entity-attrs">
@@ -454,7 +444,7 @@ function renderDossier() {
               </div>
             ` : ""}
             <div class="entity-meta mono muted small">
-              ${entity?.created_by ? `by ${esc(entity.created_by)} · ` : ""}${esc(fmtTime(entity?.created_at))}
+              ${entity?.created_by ? `by ${esc(entity.created_by)}, ` : ""}${esc(fmtTime(entity?.created_at))}
             </div>
           </article>
         `;
@@ -470,15 +460,14 @@ function renderDossier() {
         return `
           <article class="identity-dossier-rel">
             <div class="row wrap gap-sm identity-rel-head">
-              <span class="identity-rel-endpoints">${esc(edge?.source_name || edge?.source_id || "?")} <span class="accent">→</span> ${esc(edge?.target_name || edge?.target_id || "?")}</span>
-              <span class="pill">${esc(edge?.label || String(edge?.kind || "related").replace(/_/g, " "))}</span>
+              <span class="identity-rel-endpoints">${esc(edge?.source_name || edge?.source_id || "?")} <span class="muted">to</span> ${esc(edge?.target_name || edge?.target_id || "?")}</span>
+              <span class="muted small">${esc(edge?.label || String(edge?.kind || "related").replace(/_/g, " "))}</span>
               ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
-              ${edge?.confidence !== null && edge?.confidence !== undefined ? `<span class="pill">confidence ${esc(edge.confidence)}</span>` : ""}
+              ${edge?.confidence !== null && edge?.confidence !== undefined ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>` : ""}
             </div>
             ${edge?.note ? `<p class="muted small">${esc(edge.note)}</p>` : ""}
             ${evidenceIds.length ? `
               <div class="row wrap gap-sm entity-evidence-row">
-                <span class="eyebrow">EVIDENCE</span>
                 ${evidenceIds.map((evidenceId) => `<button type="button" class="chip-link" data-open-evidence="${esc(evidenceId)}">${esc(evidenceId)}</button>`).join("")}
               </div>
             ` : ""}
@@ -501,9 +490,9 @@ function renderDossier() {
             const provider = item?.provider || "";
             return `
               <tr>
-                <td><span class="query-text">${esc(item?.query || "—")}</span></td>
+                <td><span class="query-text">${esc(item?.query || "-")}</span></td>
                 <td>
-                  ${provider ? `<span class="pill">${esc(provider)}</span>` : ""}
+                  ${provider ? `<span class="muted small">${esc(provider)}</span>` : ""}
                   ${toolLabel ? `<div class="mono muted small">${esc(toolLabel)}</div>` : ""}
                 </td>
                 <td class="mono small">${esc(fmtTime(item?.at))}</td>
@@ -527,7 +516,7 @@ function renderDossier() {
           <article class="source-card">
             <div class="source-card-head">
               <div class="row wrap gap-sm">
-                <span class="pill">${esc(source?.domain || "web")}</span>
+                <span class="muted small">${esc(source?.domain || "web")}</span>
                 ${source?.id ? `<span class="mono muted small">${esc(source.id)}</span>` : ""}
               </div>
               <span class="mono muted small">${esc(fmtTime(source?.retrieved_at))}</span>
@@ -538,10 +527,10 @@ function renderDossier() {
             ${url ? `<div class="source-url mono small">${openHref ? externalAnchor(url, url, "source-url-link") : esc(url)}</div>` : ""}
             <p class="source-preview">${esc(source?.preview || "No preview stored.")}</p>
             <div class="source-meta mono small muted">
-              tool ${esc(source?.tool_name || "—")}
-              ${sha ? ` · sha ${esc(sha.slice(0, 12))}…` : ""}
-              ${source?.size_bytes !== undefined && source?.size_bytes !== null ? ` · ${esc(source.size_bytes)} B` : ""}
-              ${source?.parser_version ? ` · parser ${esc(source.parser_version)}` : ""}
+              <span>tool ${esc(source?.tool_name || "-")}</span>
+              ${sha ? `<span>sha ${esc(sha.slice(0, 12))}…</span>` : ""}
+              ${source?.size_bytes !== undefined && source?.size_bytes !== null ? `<span>${esc(source.size_bytes)} B</span>` : ""}
+              ${source?.parser_version ? `<span>parser ${esc(source.parser_version)}</span>` : ""}
             </div>
             ${redactions.length ? `<div class="row wrap gap-sm">${redactions.map((rule) => `<span class="pill">redacted: ${esc(dossierValueText(rule))}</span>`).join("")}</div>` : ""}
             <div class="source-actions">
@@ -565,8 +554,8 @@ function renderDossier() {
             <div class="dossier-timeline-dot" aria-hidden="true"></div>
             <div class="dossier-timeline-body">
               <div class="row wrap gap-sm">
-                <span class="pill">${esc(item?.kind || "event")}</span>
-                <span class="dossier-timeline-title">${esc(item?.title || "—")}</span>
+                <span class="muted small">${esc(item?.kind || "event")}</span>
+                <span class="dossier-timeline-title">${esc(item?.title || "-")}</span>
               </div>
               ${item?.detail ? `<p class="muted small">${esc(item.detail)}</p>` : ""}
               ${(item?.evidence_id || safeUrl(linkUrl)) ? `
@@ -628,7 +617,7 @@ function renderDossier() {
       </div>
       <div class="mini-item-title">
         ${esc(identity?.source_name || identity?.source_id || "?")}
-        <span class="muted">↔</span>
+        <span class="muted">to</span>
         ${esc(identity?.target_name || identity?.target_id || "?")}
       </div>
       ${identity?.note ? `<div class="muted small">${esc(identity.note)}</div>` : ""}
@@ -657,14 +646,14 @@ function renderDossier() {
   container.innerHTML = `
     <div class="dossier-stack">
       ${hero}
-      ${dossierSection("profiles", "ACCOUNTS & PROFILES", "Accounts & profiles / web hits", profiles.length, profilesBody, "No public profiles or web hits recorded yet. Run an investigation to discover accounts linked to this subject.")}
-      ${dossierSection("findings", "EVIDENCE-BACKED CLAIMS", "Findings", findingsCount, findingsBody, "No findings yet. Scout links each claim to retained evidence and queues uncertain findings for review.")}
-      ${dossierSection("entities", "LINKED IDENTITIES", "Linked identities", entities.length, entitiesBody, "No linked identities yet. Add identities in the Link chart as tools resolve people, handles, emails, domains and organizations.")}
-      ${dossierSection("relationships", "IDENTITY RELATIONSHIPS", "Relationships", relationships.length, relationshipsBody, "No identity relationships recorded yet. Connect identities with typed, evidence-linked relationships in the Link chart.")}
-      ${dossierSection("queries", "SEARCH TRAIL", "Search trail / queries", queries.length, queriesBody, "No queries recorded yet. Each planner search and tool call will appear here with its arguments.")}
-      ${dossierSection("sources", "RETAINED SOURCES", "Sources", sources.length, sourcesBody, "No retained sources yet. Fetched pages are content-addressed and stored locally as evidence.")}
-      ${dossierSection("timeline", "CHRONOLOGICAL ACTIVITY", "Timeline", timeline.length, timelineBody, "No timeline events yet. Queries, sources, findings and decisions will populate this timeline.")}
-      ${dossierSection("navigation", "OPEN WORK", "Open questions, gaps & identity candidates", openQuestions.length + hypotheses.length + gaps.length + identities.length + contradictions.length, navBody, "No open questions, hypotheses, gaps, identity candidates or contradictions recorded yet.")}
+      ${dossierSection("profiles", "Accounts and profiles", profiles.length, profilesBody, "No public profiles or web hits yet.")}
+      ${dossierSection("findings", "Findings", findingsCount, findingsBody, "No findings yet.")}
+      ${dossierSection("entities", "Linked identities", entities.length, entitiesBody, "No linked identities yet.")}
+      ${dossierSection("relationships", "Relationships", relationships.length, relationshipsBody, "No identity relationships yet.")}
+      ${dossierSection("queries", "Search trail / queries", queries.length, queriesBody, "No queries recorded yet.")}
+      ${dossierSection("sources", "Sources", sources.length, sourcesBody, "No retained sources yet.")}
+      ${dossierSection("timeline", "Timeline", timeline.length, timelineBody, "No timeline events yet.")}
+      ${dossierSection("navigation", "Open questions, gaps, and identity candidates", openQuestions.length + hypotheses.length + gaps.length + identities.length + contradictions.length, navBody, "No open questions, gaps, or identity candidates yet.")}
     </div>
   `;
   bindDossierEvents(container);

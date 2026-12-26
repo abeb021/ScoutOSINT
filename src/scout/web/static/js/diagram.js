@@ -130,7 +130,6 @@ const diagramUi = {
   baseWidth: 760,
   baseHeight: 420,
   positions: null,
-  seenNodeIds: new Set(),
   autoFitPending: false,
 };
 
@@ -325,7 +324,7 @@ function diagramIdentityPairs(node) {
   add("Organization", node?.organization);
   add("Location", node?.location);
   const platforms = Array.isArray(node?.platforms) ? node.platforms.filter(Boolean) : [];
-  if (platforms.length) add("Platforms", platforms.join(" · "));
+  if (platforms.length) add("Platforms", platforms.join(", "));
   if (safeUrl(node?.profile_url)) add("Profile URL", safeUrl(node.profile_url));
   if (safeUrl(node?.photo_url)) add("Photo URL", safeUrl(node.photo_url));
   return pairs;
@@ -362,7 +361,7 @@ function diagramCardFieldLines(node) {
     if (value) items.push(value);
   });
   const platforms = Array.isArray(node?.platforms) ? node.platforms.filter(Boolean) : [];
-  if (platforms.length) items.push(platforms.join(" · "));
+  if (platforms.length) items.push(platforms.join(", "));
   if (safeUrl(node?.profile_url)) {
     const host = diagramUrlHost(node.profile_url);
     if (host) items.push(host);
@@ -685,11 +684,11 @@ function diagramEdgeLabel(edge) {
   if (edge.status) parts.push(String(edge.status));
   if (edge.note) parts.push(lcTruncate(String(edge.note), 22));
   const evidenceCount = Array.isArray(edge.evidence_ids) ? edge.evidence_ids.length : 0;
-  if (evidenceCount) parts.push(`${evidenceCount} ev`);
-  return lcTruncate(parts.join(" · "), 46);
+  if (evidenceCount) parts.push(`${evidenceCount} evidence`);
+  return lcTruncate(parts.join(", "), 46);
 }
 
-function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set()) {
+function diagramSvgMarkup(chart, positions, width, height) {
   const nodes = Array.isArray(chart?.nodes) ? chart.nodes : [];
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
   const clipDefs = nodes.map((node, index) => {
@@ -711,7 +710,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
         ? ' stroke-dasharray="2 4"'
         : "";
     const titleBits = [
-      `${edge.source_name || edge.source_id} → ${edge.target_name || edge.target_id}`,
+      `${edge.source_name || edge.source_id} to ${edge.target_name || edge.target_id}`,
       relationshipKindLabel(edge.kind),
     ];
     if (edge.status) titleBits.push(String(edge.status));
@@ -723,8 +722,8 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
       titleBits.push(`evidence ${edge.evidence_ids.join(", ")}`);
     }
     return `
-      <g class="lc-edge" data-edge-id="${esc(edge.id)}" data-source-id="${esc(edge.source_id)}" data-target-id="${esc(edge.target_id)}" data-bend="${index}" role="button" tabindex="0" aria-label="${esc(titleBits.join(" · "))}">
-        <title>${esc(titleBits.join(" · "))}</title>
+      <g class="lc-edge" data-edge-id="${esc(edge.id)}" data-source-id="${esc(edge.source_id)}" data-target-id="${esc(edge.target_id)}" data-bend="${index}" role="button" tabindex="0" aria-label="${esc(titleBits.join(", "))}">
+        <title>${esc(titleBits.join(", "))}</title>
         <path class="lc-edge-path" d="M ${geometry.sx.toFixed(1)} ${geometry.sy.toFixed(1)} Q ${geometry.cx.toFixed(1)} ${geometry.cy.toFixed(1)} ${geometry.tx.toFixed(1)} ${geometry.ty.toFixed(1)}" fill="none" stroke="${esc(themeColor("--diagram-edge", "#737986"))}" stroke-width="1.7"${dashed} marker-end="url(#lc-arrow)"></path>
         <rect class="lc-edge-label-bg" x="${(geometry.mx - labelWidth / 2).toFixed(1)}" y="${(geometry.my - 18).toFixed(1)}" width="${labelWidth.toFixed(1)}" height="17" rx="5" fill="${esc(themeColor("--diagram-edge-label-bg", "#0f1011"))}" fill-opacity="0.92"></rect>
         <text class="lc-edge-label" x="${geometry.mx.toFixed(1)}" y="${(geometry.my - 6).toFixed(1)}" text-anchor="middle" fill="${esc(themeColor("--diagram-edge-label", "#b6bbc4"))}" font-family="monospace" font-size="9">${esc(label)}</text>
@@ -753,7 +752,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     if (node.confidence !== null && node.confidence !== undefined) {
       footerLeftBits.push(String(node.confidence));
     }
-    const footerRight = evidenceIds.length ? `${evidenceIds.length} ev` : "no ev";
+    const footerRight = `${evidenceIds.length} evidence`;
     const titleBits = [`${name} (${family.label} / ${label})`];
     if (node.username) {
       const handle = String(node.username).trim();
@@ -782,9 +781,6 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     const statusRing = excluded
       ? ""
       : `<path class="lc-status-ring" d="${ringPath}" fill="none" stroke="${statusColor}"${lcStatusRingAttrs(status)}></path>`;
-    const pulseMarkup = newNodeIds.has(id)
-      ? `<rect class="lc-pulse-ring" x="-5" y="-5" width="${DIAGRAM_CARD_W + 10}" height="${DIAGRAM_CARD_H + 10}" rx="16" fill="none" stroke="${statusColor}"></rect>`
-      : "";
     const nameAttrs = status === "candidate"
       ? ' font-style="italic"'
       : excluded
@@ -796,23 +792,22 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
     const initialsFont = Math.min(11, Math.max(8, avatar.r * 0.55)).toFixed(1);
     return `
       <g class="lc-node lc-status-${esc(status)}" data-node-id="${esc(id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}" data-status="${esc(status)}" data-degree="${avatar.degree}" transform="translate(${position.x} ${position.y})" tabindex="0" role="button" aria-label="${esc(name)} (${esc(label)})">
-        <title>${esc(titleBits.join(" · "))}</title>
+        <title>${esc(titleBits.join(", "))}</title>
         <rect class="lc-card" width="${DIAGRAM_CARD_W}" height="${DIAGRAM_CARD_H}" rx="11" fill="${esc(themeColor("--diagram-card", "#16171a"))}" stroke="${color}" stroke-opacity="0.55" stroke-width="1.4"></rect>
         ${hatchMarkup}
         <rect class="lc-accent" width="5" height="${DIAGRAM_CARD_H}" rx="2" fill="${color}"></rect>
         ${diagramCardShapeMarkup(shape, color, 19, 15, 4.6)}
-        <text class="lc-type" x="30" y="19" fill="${color}" font-family="monospace" font-size="9" letter-spacing="0.06em">${esc(type.toUpperCase())}</text>
+        <text class="lc-type" x="30" y="19" fill="${color}" font-family="monospace" font-size="9">${esc(label)}</text>
         <text class="lc-name" x="14" y="40" fill="${esc(themeColor("--text", "#eef0f2"))}" font-family="sans-serif" font-size="13" font-weight="600"${nameAttrs}>${esc(lcTruncate(name, 25))}</text>
         ${fieldMarkup}
         <line x1="14" y1="80" x2="${DIAGRAM_CARD_W - 14}" y2="80" stroke="${esc(themeColor("--diagram-divider", "#2b2e34"))}" stroke-width="1"></line>
-        <text class="lc-footer" x="14" y="95" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(" · "), 24))}</text>
+        <text class="lc-footer" x="14" y="95" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(lcTruncate(footerLeftBits.join(", "), 24))}</text>
         <text class="lc-footer" x="${DIAGRAM_CARD_W - 14}" y="95" text-anchor="end" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="monospace" font-size="8.5">${esc(footerRight)}</text>
         <circle class="lc-avatar-bg" cx="${avatar.cx}" cy="${avatar.cy}" r="${avatar.r}" fill="${esc(themeColor("--diagram-avatar-bg", "#101114"))}" stroke="${color}" stroke-opacity="0.35" stroke-width="1"></circle>
         <text class="lc-avatar-initials" x="${avatar.cx}" y="${(avatar.cy + avatar.r * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-family="monospace" font-size="${initialsFont}" font-weight="700">${esc(initials)}</text>
         ${photoMarkup}
         ${statusRing}
         ${excludedSlash}
-        ${pulseMarkup}
       </g>
     `;
   }).join("");
@@ -832,7 +827,7 @@ function diagramSvgMarkup(chart, positions, width, height, newNodeIds = new Set(
       </defs>
       <rect width="${width}" height="${height}" rx="14" fill="${esc(themeColor("--diagram-bg", "#121315"))}"></rect>
       <text x="20" y="32" fill="${esc(themeColor("--text", "#eef0f2"))}" font-family="sans-serif" font-size="16" font-weight="650">${esc(lcTruncate(title, 72))}</text>
-      <text x="20" y="52" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="sans-serif" font-size="11">${esc(String(summary.entities || 0))} identities · ${esc(String(summary.relationships || 0))} relationships · ${esc(String((Number(summary.evidence_links) || 0) + (Number(summary.entity_evidence_links) || 0)))} evidence links</text>
+      <text x="20" y="52" fill="${esc(themeColor("--faint", "#8f939c"))}" font-family="sans-serif" font-size="11">${esc(String(summary.entities || 0))} identities, ${esc(String(summary.relationships || 0))} relationships, ${esc(String((Number(summary.evidence_links) || 0) + (Number(summary.entity_evidence_links) || 0)))} evidence links</text>
       ${edgeParts}
       ${nodeParts}
     </svg>
@@ -955,7 +950,7 @@ function diagramLegendMarkup(chart) {
 function diagramRelationshipCards(chart) {
   const edges = Array.isArray(chart?.edges) ? chart.edges : [];
   if (!edges.length) {
-    return `<div class="empty-note">No relationships yet. Use <strong>+ Relationship</strong> to connect identities.</div>`;
+    return `<div class="empty-note">No relationships yet.</div>`;
   }
   return `
     <div class="diagram-relationship-list">
@@ -965,13 +960,13 @@ function diagramRelationshipCards(chart) {
           ? `<span class="pill">${esc(edge.status)}</span>`
           : "";
         const confidence = edge.confidence !== null && edge.confidence !== undefined
-          ? `<span class="pill">confidence ${esc(edge.confidence)}</span>`
+          ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>`
           : "";
         return `
           <div class="diagram-relationship-card" data-diagram-rel="${esc(edge.id)}" tabindex="0" role="button" aria-label="Inspect relationship ${esc(lcTruncate(String(edge.note || relationshipKindLabel(edge.kind)), 60))} between ${esc(edge.source_name || edge.source_id)} and ${esc(edge.target_name || edge.target_id)}">
             <div class="diagram-rel-head">
-              <span class="diagram-rel-nodes">${esc(edge.source_name || edge.source_id)} <span class="accent">→</span> ${esc(edge.target_name || edge.target_id)}</span>
-              <span class="pill">${esc(relationshipKindLabel(edge.kind))}</span>
+              <span class="diagram-rel-nodes">${esc(edge.source_name || edge.source_id)} <span class="muted">to</span> ${esc(edge.target_name || edge.target_id)}</span>
+              <span class="muted small">${esc(relationshipKindLabel(edge.kind))}</span>
               ${status}${confidence}
             </div>
             ${edge.note ? `<div class="muted small diagram-rel-note">${esc(edge.note)}</div>` : ""}
@@ -1016,7 +1011,7 @@ function diagramEvidenceItemMarkup(item, evidenceId) {
         <button type="button" class="chip-link" data-inspector-evidence="${esc(evidenceId)}">Open evidence</button>
       </div>
       ${sourceUrl ? `<div class="muted small identity-evidence-source">${href ? externalAnchor(href, lcTruncate(sourceUrl, 54), "identity-evidence-link") : esc(lcTruncate(sourceUrl, 60))}</div>` : ""}
-      ${metaBits.length ? `<div class="mono muted small identity-evidence-meta">${esc(metaBits.join(" · "))}</div>` : ""}
+      ${metaBits.length ? `<div class="mono muted small identity-evidence-meta">${esc(metaBits.join(", "))}</div>` : ""}
     </div>
   `;
 }
@@ -1053,12 +1048,12 @@ function renderDiagramInspector() {
       <div class="identity-inspector-head">
         ${diagramIdentityAvatarMarkup(node, "identity-avatar-lg")}
         <div class="identity-inspector-title">
-          <div class="eyebrow accent identity-inspector-eyebrow">${shapeSvg}<span>${esc(family.label.toUpperCase())} · ${esc(diagramEntityLabel(type))}</span></div>
+          <div class="identity-inspector-family">${shapeSvg}<span>${esc(family.label)}, ${esc(diagramEntityLabel(type))}</span></div>
           <h3>${esc(node.name || node.label || node.id)}</h3>
           <div class="row wrap gap-sm">
             <span class="pill identity-status-pill status-${esc(status)}">${esc(diagramStatusLabel(node))}</span>
-            ${node.confidence !== null && node.confidence !== undefined ? `<span class="pill">confidence ${esc(node.confidence)}</span>` : ""}
-            ${node.degree ? `<span class="pill">${esc(node.degree)} link${Number(node.degree) === 1 ? "" : "s"}</span>` : ""}
+            ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
+            ${node.degree ? `<span class="muted small">${esc(node.degree)} link${Number(node.degree) === 1 ? "" : "s"}</span>` : ""}
           </div>
         </div>
       </div>
@@ -1081,11 +1076,11 @@ function renderDiagramInspector() {
             return `<div class="identity-fact"><span class="lbl">${esc(pair.label)}</span><span class="val">${valueHtml}</span></div>`;
           }).join("")}
         </div>
-      ` : `<div class="empty-note">No typed identity fields yet. Add a username, email, phone, organization, location or profile URL.</div>`}
+      ` : `<div class="empty-note">No identity fields yet.</div>`}
       ${identifiers.length ? `
         <div class="identity-inspector-section">
           <div class="identity-section-title">Identifiers</div>
-          <div class="row wrap gap-sm">${identifiers.map((item) => `<span class="pill">${esc(item)}</span>`).join("")}</div>
+          <div class="row wrap gap-sm">${identifiers.map((item) => `<span class="mono small">${esc(item)}</span>`).join("")}</div>
         </div>
       ` : ""}
       ${node.notes ? `
@@ -1111,8 +1106,8 @@ function renderDiagramInspector() {
           <div class="stack">
             ${relationships.map((edge) => `
               <button type="button" class="identity-rel-item" data-inspector-edge="${esc(edge.id)}">
-                <span class="identity-rel-endpoints">${esc(edge.source_name || edge.source_id)} <span class="accent">→</span> ${esc(edge.target_name || edge.target_id)}</span>
-                <span class="identity-rel-meta">${esc(relationshipKindLabel(edge.kind))}${edge.status ? ` · ${esc(edge.status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? ` · ${esc(edge.confidence)}` : ""}</span>
+                <span class="identity-rel-endpoints">${esc(edge.source_name || edge.source_id)} <span class="muted">to</span> ${esc(edge.target_name || edge.target_id)}</span>
+                <span class="identity-rel-meta">${esc(relationshipKindLabel(edge.kind))}${edge.status ? `, ${esc(edge.status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, ${esc(edge.confidence)}` : ""}</span>
               </button>
             `).join("")}
           </div>
@@ -1129,11 +1124,10 @@ function renderDiagramInspector() {
     html = `
       <div class="identity-inspector-head identity-inspector-head-edge">
         <div class="identity-inspector-title">
-          <div class="eyebrow accent">RELATIONSHIP</div>
           <h3>${esc(relationshipKindLabel(edge.kind))}</h3>
           <div class="row wrap gap-sm">
             ${edge.status ? `<span class="pill">${esc(edge.status)}</span>` : ""}
-            ${edge.confidence !== null && edge.confidence !== undefined ? `<span class="pill">confidence ${esc(edge.confidence)}</span>` : ""}
+            ${edge.confidence !== null && edge.confidence !== undefined ? `<span class="muted small">confidence ${esc(edge.confidence)}</span>` : ""}
           </div>
         </div>
       </div>
@@ -1146,7 +1140,7 @@ function renderDiagramInspector() {
           ${diagramIdentityAvatarMarkup(source, "identity-avatar-sm")}
           <span><span class="lbl">Source</span><span class="val">${esc(edge.source_name || edge.source_id)}</span></span>
         </button>
-        <div class="identity-edge-arrow accent">→</div>
+        <div class="identity-edge-arrow muted">to</div>
         <button type="button" class="identity-endpoint-btn" data-inspector-node="${esc(edge.target_id)}">
           ${diagramIdentityAvatarMarkup(target, "identity-avatar-sm")}
           <span><span class="lbl">Target</span><span class="val">${esc(edge.target_name || edge.target_id)}</span></span>
@@ -1177,14 +1171,13 @@ function renderDiagramInspector() {
         ${diagramIdentityAvatarMarkup(node, "identity-avatar-sm")}
         <span class="identity-mini-text">
           <span class="identity-mini-name">${esc(node.name || node.label || node.id)}</span>
-          <span class="muted small">${esc(diagramEntityLabel(diagramEntityType(node)))}${node.status ? ` · ${esc(node.status)}` : ""}</span>
+          <span class="muted small">${esc(diagramEntityLabel(diagramEntityType(node)))}${node.status ? `, ${esc(node.status)}` : ""}</span>
         </span>
       </button>
     `).join("");
     html = `
       <div class="identity-inspector-head">
         <div class="identity-inspector-title">
-          <div class="eyebrow accent">IDENTITY INSPECTOR</div>
           <h3>${esc(chart?.title || "Link chart")}</h3>
         </div>
       </div>
@@ -1197,7 +1190,7 @@ function renderDiagramInspector() {
         <div><span class="identity-overview-value">${esc(edges.length)}</span><span class="lbl">relationships</span></div>
         <div><span class="identity-overview-value">${esc(nodes.reduce((sum, node) => sum + (Array.isArray(node.evidence_ids) ? node.evidence_ids.length : 0), 0) + edges.reduce((sum, edge) => sum + (Array.isArray(edge.evidence_ids) ? edge.evidence_ids.length : 0), 0))}</span><span class="lbl">evidence links</span></div>
       </div>
-      <div class="empty-note">Select an identity card or relationship line to inspect its typed fields, evidence and provenance links.</div>
+      <div class="empty-note">Select an identity or relationship to inspect it.</div>
       ${identityList ? `
         <div class="identity-inspector-section">
           <div class="identity-section-title">Identities <span class="count">${esc(nodes.length)}</span></div>
@@ -1310,8 +1303,8 @@ function applyDiagramFilters() {
     const nodes = Array.isArray(chart.nodes) ? chart.nodes : [];
     const edges = Array.isArray(chart.edges) ? chart.edges : [];
     stats.textContent = active
-      ? `${visibleIds.size} of ${nodes.length} identities shown · ${edges.length} relationships`
-      : `${nodes.length} identities · ${edges.length} relationships`;
+      ? `${visibleIds.size} of ${nodes.length} identities shown, ${edges.length} relationships`
+      : `${nodes.length} identities, ${edges.length} relationships`;
   }
 }
 
@@ -1600,7 +1593,6 @@ function renderDiagram() {
     diagramUi.selectedNodeId = null;
     diagramUi.selectedEdgeId = null;
     diagramUi.positions = null;
-    diagramUi.seenNodeIds = new Set();
     diagramUi.autoFitPending = true;
   }
   if (diagramUi.selectedNodeId && !nodes.some((node) => String(node.id) === String(diagramUi.selectedNodeId))) {
@@ -1611,31 +1603,21 @@ function renderDiagram() {
   }
   populateDiagramFilterControls();
   syncDiagramControls();
-  if (stats) stats.textContent = `${nodes.length} identities · ${edges.length} relationships`;
+  if (stats) stats.textContent = `${nodes.length} identities, ${edges.length} relationships`;
   if (legend) legend.innerHTML = diagramLegendMarkup(chart);
   if (!chart || !nodes.length) {
-    diagramUi.seenNodeIds = new Set();
     container.innerHTML = `
       <div class="empty-note diagram-empty identity-empty">
         <div class="identity-empty-title">No identities in this link chart yet</div>
-        <p class="muted small">Add a person, username, email, phone, profile, domain, organization, photo or location, attach retained evidence, then map typed relationships between identities.</p>
+        <p class="muted small">Add an identity to start the chart.</p>
       </div>
     `;
-    if (stats) stats.textContent = "0 identities · 0 relationships";
+    if (stats) stats.textContent = "0 identities, 0 relationships";
     return;
   }
-  const currentIds = nodes.map((node) => String(node.id));
-  const newNodeIds = new Set();
-  if (diagramUi.seenNodeIds.size > 0) {
-    currentIds.forEach((id) => {
-      if (!diagramUi.seenNodeIds.has(id)) newNodeIds.add(id);
-    });
-  }
-  diagramUi.seenNodeIds = new Set(currentIds);
   const { positions, width, height } = resolveDiagramPositions(chart);
-  const svgMarkup = diagramSvgMarkup(chart, positions, width, height, newNodeIds);
+  const svgMarkup = diagramSvgMarkup(chart, positions, width, height);
   container.innerHTML = `
-    <div class="diagram-hint muted small">Drag cards to rearrange · drag canvas to pan · scroll to zoom · click an identity or relationship to inspect its evidence and provenance.</div>
     <div class="identity-graph-container">
       <div class="identity-graph-layout">
         <div class="identity-graph-main">
@@ -1699,7 +1681,7 @@ function openAddEntityModal() {
       <span class="muted small">${esc(lcTruncate(item.source_url || "evidence", 54))}</span>
     </label>
   `).join("");
-  openModal("IDENTITY GRAPH", "Add identity", `
+  openModal("Add identity", `
     <form id="diagram-entity-form" class="form-grid identity-form">
       <div class="field-row">
         <div class="field">
@@ -1762,13 +1744,13 @@ function openAddEntityModal() {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-entity-confidence">Confidence (0–1, optional)</label>
+          <label for="diagram-entity-confidence">Confidence (0-1, optional)</label>
           <input id="diagram-entity-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8">
         </div>
       </div>
       <div class="field">
         <label for="diagram-entity-identifiers">Identifiers (comma separated)</label>
-        <input id="diagram-entity-identifiers" placeholder="@handle, email, domain, url…">
+        <input id="diagram-entity-identifiers" placeholder="@handle, email, domain, url...">
       </div>
       <div class="field">
         <label>Link retained evidence (optional)</label>
@@ -1921,7 +1903,7 @@ function openEditEntityModal(nodeId) {
   const confidenceValue = node.confidence !== null && node.confidence !== undefined
     ? String(node.confidence)
     : "";
-  openModal("IDENTITY GRAPH", "Edit identity", `
+  openModal("Edit identity", `
     <form id="diagram-edit-entity-form" class="form-grid identity-form">
       <div class="field-row">
         <div class="field">
@@ -1984,7 +1966,7 @@ function openEditEntityModal(nodeId) {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-edit-entity-confidence">Confidence (0–1, optional)</label>
+          <label for="diagram-edit-entity-confidence">Confidence (0-1, optional)</label>
           <input id="diagram-edit-entity-confidence" type="number" min="0" max="1" step="0.05" value="${esc(confidenceValue)}">
         </div>
       </div>
@@ -2112,12 +2094,12 @@ function openDeleteEntityModal(nodeId) {
     return;
   }
   const relationships = diagramEntityRelationships(node.id);
-  openModal("IDENTITY GRAPH", "Delete identity", `
+  openModal("Delete identity", `
     <div class="entity-confirm">
       <p>Delete identity <strong>${esc(node.name || node.id)}</strong>?</p>
       <p class="muted small">${relationships.length
-        ? `This also removes ${relationships.length} incident relationship${relationships.length === 1 ? "" : "s"}. The deletion and removed relationships are recorded in the case audit log.`
-        : "This removes the identity and records the deletion in the case audit log."}</p>
+        ? `This also removes ${relationships.length} relationship${relationships.length === 1 ? "" : "s"}. The deletion is recorded in the audit log.`
+        : "The deletion is recorded in the audit log."}</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-delete-entity-btn">Cancel</button>
         <button type="button" class="btn btn-danger" id="diagram-confirm-delete-entity-btn">Delete identity</button>
@@ -2174,10 +2156,10 @@ function openMergeEntityModal(targetId = null) {
     <label class="diagram-evidence-option">
       <input type="checkbox" name="diagram-merge-source-id" value="${esc(node.id)}">
       <span class="mono small">${esc(node.id)}</span>
-      <span class="muted small">${esc(node.name || node.label || node.id)} · ${esc(diagramEntityLabel(diagramEntityType(node)))}</span>
+      <span class="muted small">${esc(node.name || node.label || node.id)}, ${esc(diagramEntityLabel(diagramEntityType(node)))}</span>
     </label>
   `).join("");
-  openModal("IDENTITY GRAPH", "Merge duplicate identities", `
+  openModal("Merge duplicate identities", `
     <form id="diagram-merge-form" class="form-grid identity-form">
       <div class="field">
         <label for="diagram-merge-target">Target identity (kept)</label>
@@ -2187,7 +2169,7 @@ function openMergeEntityModal(targetId = null) {
         <label>Duplicate source identities (removed after merge)</label>
         <div class="diagram-evidence-options">${sourceOptions}</div>
       </div>
-      <div class="empty-note">Fields, identifiers, platforms, attributes and evidence are combined into the target. Source relationships are rewired to the target, redundant or self relationships are removed, and source identities are recorded as removed in the audit log.</div>
+      <div class="empty-note">Fields and evidence move to the target. The merge is recorded in the audit log.</div>
       <div class="form-error hidden" role="alert" tabindex="-1"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="diagram-cancel-merge-btn">Cancel</button>
@@ -2264,7 +2246,7 @@ function openAddRelationshipModal() {
       <span class="muted small">${esc(lcTruncate(item.source_url || "evidence", 58))}</span>
     </label>
   `).join("");
-  openModal("IDENTITY GRAPH", "Add relationship", `
+  openModal("Add relationship", `
     <form id="diagram-relationship-form" class="form-grid">
       <div class="field-row">
         <div class="field">
@@ -2284,7 +2266,7 @@ function openAddRelationshipModal() {
           </select>
         </div>
         <div class="field">
-          <label for="diagram-rel-confidence">Confidence (0–1, optional)</label>
+          <label for="diagram-rel-confidence">Confidence (0-1, optional)</label>
           <input id="diagram-rel-confidence" type="number" min="0" max="1" step="0.05" placeholder="e.g. 0.8">
         </div>
       </div>

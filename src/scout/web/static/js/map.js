@@ -12,7 +12,7 @@ function nodeTitle(node) {
     case "evidence": return node.summary || node.evidence_id;
     case "finding": return node.claim;
     case "contradiction": return node.description;
-    case "gap": return `${node.question} — ${node.reason}`;
+    case "gap": return `${node.question}, ${node.reason}`;
     case "report": return node.title;
     default: return node.id;
   }
@@ -204,7 +204,7 @@ function mapEntityPairs(node) {
   add("Organization", node?.organization);
   add("Location", node?.location);
   const platforms = Array.isArray(node?.platforms) ? node.platforms.filter(Boolean) : [];
-  if (platforms.length) add("Platforms", platforms.join(" · "));
+  if (platforms.length) add("Platforms", platforms.join(", "));
   if (safeUrl(node?.profile_url)) add("Profile URL", safeUrl(node.profile_url));
   if (safeUrl(node?.photo_url)) add("Photo URL", safeUrl(node.photo_url));
   return pairs;
@@ -239,16 +239,8 @@ function nodeMeta(node) {
     if (node.identifiers && node.identifiers.length) bits.push(node.identifiers.slice(0, 2).join(", "));
     if (node.evidence_ids && node.evidence_ids.length) bits.push(`${node.evidence_ids.length} evidence`);
   }
-  return bits.join(" · ");
+  return bits.join(", ");
 }
-
-const MAP_VIEW_HINTS = {
-  board: "Board · scan questions, hypotheses, leads, identities, evidence, findings and gaps in lanes.",
-  graph: "Identity graph · photos, typed identity fields and evidence-linked relationships; click any node to inspect it.",
-  timeline: "Timeline · map nodes and edges ordered by creation time.",
-  questions: "Open questions · unresolved questions, hypotheses, gaps and contradictions with links.",
-  evidence: "Evidence table · click an evidence ID to open the raw snapshot and provenance.",
-};
 
 function bindMapNodeActivation(root) {
   if (!root) return;
@@ -268,9 +260,7 @@ function renderMap() {
   const map = state.map || { nodes: [], edges: [] };
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   if (isRenderUnchanged("map", JSON.stringify([state.mapView, theme, map, state.evidence]))) return;
-  document.getElementById("map-stats").textContent = `${map.nodes.length} nodes · ${map.edges.length} edges`;
-  const hint = document.getElementById("map-hint");
-  if (hint) hint.textContent = MAP_VIEW_HINTS[state.mapView] || MAP_VIEW_HINTS.board;
+  document.getElementById("map-stats").textContent = `${map.nodes.length} nodes, ${map.edges.length} edges`;
   document.querySelectorAll("[data-map-view]").forEach((btn) => {
     const active = btn.dataset.mapView === state.mapView;
     btn.classList.toggle("active", active);
@@ -315,8 +305,8 @@ function renderMap() {
       return `
         <div class="edge-item">
           <span class="edge-kind">${esc(edge.kind)}${edge.same_as_status ? ` (${esc(edge.same_as_status)})` : ""}</span>
-          <br>${esc(source)} → ${esc(target)}
-          ${evidenceCount ? ` <span class="pill">${esc(evidenceCount)} evidence</span>` : ""}
+          <br>${esc(source)} to ${esc(target)}
+          ${evidenceCount ? ` <span class="muted small">${esc(evidenceCount)} evidence</span>` : ""}
         </div>
       `;
     }).join("");
@@ -349,8 +339,8 @@ function renderBoardView(map) {
             ` : ""}
             <div class="row wrap gap-sm entity-node-badges">
               ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
-              ${node.confidence !== null && node.confidence !== undefined ? `<span class="pill">confidence ${esc(node.confidence)}</span>` : ""}
-              ${evidenceCount ? `<span class="pill">${esc(evidenceCount)} evidence</span>` : ""}
+              ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
+              ${evidenceCount ? `<span class="muted small">${esc(evidenceCount)} evidence</span>` : ""}
             </div>
             <div class="node-id">${esc(node.id)}</div>
           </div>
@@ -371,7 +361,7 @@ function renderBoardView(map) {
           <span class="lane-title">${esc(kind)}</span>
           <span class="lane-count">${nodes.length}</span>
         </div>
-        ${cards || `<div class="muted small">—</div>`}
+        ${cards || `<div class="muted small">-</div>`}
       </div>
     `;
   }).join("");
@@ -438,8 +428,8 @@ function renderGraphView(map) {
         const initials = mapInitials(name);
         const statusAttr = status ? ` data-status="${esc(status)}"` : "";
         return `
-          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${nodeTitle(node)} · ${family.label}${status ? ` · ${status}` : ""}`)}">
-            <title>${esc(nodeTitle(node))} · ${esc(family.label)}${status ? ` · ${esc(status)}` : ""}</title>
+          <g class="g-node g-node-entity g-status-${esc(status || "unrated")}" data-node-id="${esc(node.id)}" data-entity-type="${esc(type)}" data-mark-shape="${esc(shape)}" data-mark-family="${esc(family.key)}"${statusAttr} transform="translate(${position.x} ${position.y})" role="button" tabindex="0" aria-label="${esc(`${nodeTitle(node)}, ${family.label}${status ? `, ${status}` : ""}`)}">
+            <title>${esc(nodeTitle(node))}, ${esc(family.label)}${status ? `, ${esc(status)}` : ""}</title>
             ${bodyMarkup}
             <text class="g-entity-initials" y="4" text-anchor="middle" fill="${color}">${esc(initials)}</text>
             ${photo ? `<image class="g-entity-photo" data-map-avatar="1" data-photo-url="${esc(photo)}" x="-24" y="-24" width="48" height="48" opacity="0" preserveAspectRatio="xMidYMid slice" clip-path="url(#map-avatar-clip-${index})"></image>` : ""}
@@ -503,7 +493,7 @@ function mapTimelineEntries(map) {
       at: edge.created_at || "",
       type: `edge:${edge.kind}`,
       id: edge.id,
-      label: `${edge.source_id} → ${edge.target_id}`,
+      label: `${edge.source_id} to ${edge.target_id}`,
       actor: edge.created_by || "",
       kind: "edge",
     });
@@ -537,11 +527,11 @@ function renderTimelineEntries(entries) {
   }
   return entries.map((entry) => `
     <div class="timeline-item">
-      <div class="timeline-seq">${entry.kind === "edge" ? "↔" : "●"}</div>
+      <div class="timeline-seq">${entry.kind === "edge" ? "edge" : "node"}</div>
       <div class="timeline-type">${esc(entry.type)}<br><span class="muted">${esc(entry.actor)}</span></div>
       <div class="timeline-body"><span class="timeline-node-time">${esc(fmtTime(entry.at))}</span>
 ${esc(entry.label)}
-<span class="muted"> · ${esc(entry.id)}</span></div>
+<span class="muted">, ${esc(entry.id)}</span></div>
     </div>
   `).join("");
 }
@@ -664,21 +654,21 @@ function renderQuestionsView(map) {
     if (node.kind === "contradiction") return true;
     return false;
   });
-  if (!open.length) return `<div class="empty-note">No open questions, hypotheses, or gaps. The map has no unresolved items.</div>`;
+  if (!open.length) return `<div class="empty-note">No open questions, hypotheses, or gaps.</div>`;
   const linksFor = (nodeId) => map.edges
     .filter((edge) => edge.source_id === nodeId || edge.target_id === nodeId)
-    .map((edge) => `<span class="pill">${esc(edge.kind)} · ${esc(edge.source_id)} → ${esc(edge.target_id)}</span>`)
+    .map((edge) => `<span class="muted small">${esc(edge.kind)} from ${esc(edge.source_id)} to ${esc(edge.target_id)}</span>`)
     .join(" ");
   return `
     <div class="question-grid">
       ${open.map((node) => `
         <div class="question-card">
           <div class="row wrap gap-sm" style="margin-bottom:6px">
-            <span class="pill" style="border-color:${mapNodeColor(node.kind)};color:${mapNodeColor(node.kind)}">${esc(node.kind)}</span>
+            <span class="muted small" style="color:${mapNodeColor(node.kind)}">${esc(node.kind)}</span>
             ${node.status ? `<span class="pill">${esc(node.status)}</span>` : ""}
           </div>
           <h4>${esc(nodeTitle(node))}</h4>
-          <div class="item-card-meta">${esc(node.id)}${node.reason ? ` · ${esc(node.reason)}` : ""}</div>
+          <div class="item-card-meta">${esc(node.id)}${node.reason ? `, ${esc(node.reason)}` : ""}</div>
           <div class="row wrap gap-sm" style="margin-top:9px">${linksFor(node.id) || `<span class="muted small">Unlinked</span>`}</div>
         </div>
       `).join("")}
@@ -702,7 +692,7 @@ function renderEvidenceTableView() {
               <td>${esc(item.size_bytes)} B</td>
               <td class="mono">${esc(item.tool_call_id)}</td>
               <td class="mono">${esc(item.parser_version)}</td>
-              <td class="mono">${esc((item.redactions || []).join(", ") || "—")}</td>
+              <td class="mono">${esc((item.redactions || []).join(", ") || "-")}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -738,25 +728,25 @@ function openMapEntityModal(node) {
   const shapeSvg = mapShapeSvg(mapMarkShape(mapEntityType(node)), mapEntityColor(node), 12);
   const modalPhoto = mapEntityPhoto(node);
   const modalPortrait = ["person", "profile", "photo"].includes(mapEntityType(node));
-  openModal("RESEARCH MAP", node.name || "Identity", `
+  openModal(node.name || "Identity", `
     <div class="identity-modal-head">
       ${mapAvatarMarkup(node, "identity-avatar-lg")}
       <div class="identity-inspector-title">
-        <div class="eyebrow accent identity-inspector-eyebrow">${shapeSvg}<span>${esc(family.label.toUpperCase())} · ${esc(mapEntityLabel(node))}</span></div>
+        <div class="identity-inspector-family">${shapeSvg}<span>${esc(family.label)}, ${esc(mapEntityLabel(node))}</span></div>
         <h3>${esc(node.name || node.id)}</h3>
         <div class="row wrap gap-sm">
           ${status ? `<span class="pill identity-status-pill status-${esc(status)}">${esc(status)}</span>` : ""}
-          ${node.confidence !== null && node.confidence !== undefined ? `<span class="pill">confidence ${esc(node.confidence)}</span>` : ""}
+          ${node.confidence !== null && node.confidence !== undefined ? `<span class="muted small">confidence ${esc(node.confidence)}</span>` : ""}
           <span class="mono muted small">${esc(node.id)}</span>
         </div>
       </div>
     </div>
     ${modalPhoto ? `<div class="identity-inspector-hero ${modalPortrait ? "is-portrait" : ""}"><img data-map-photo data-photo-url="${esc(modalPhoto)}" alt="" loading="lazy" hidden></div>` : ""}
-    ${fieldRows.length ? `<div class="identity-facts">${fieldRows.join("")}</div>` : `<div class="empty-note">No typed identity fields yet.</div>`}
+    ${fieldRows.length ? `<div class="identity-facts">${fieldRows.join("")}</div>` : `<div class="empty-note">No identity fields yet.</div>`}
     ${identifiers.length ? `
       <div class="identity-inspector-section">
         <div class="identity-section-title">Identifiers</div>
-        <div class="row wrap gap-sm">${identifiers.map((item) => `<span class="pill">${esc(item)}</span>`).join("")}</div>
+        <div class="row wrap gap-sm">${identifiers.map((item) => `<span class="mono small">${esc(item)}</span>`).join("")}</div>
       </div>
     ` : ""}
     ${node.notes ? `<div class="identity-inspector-section"><div class="identity-section-title">Notes</div><p class="muted small identity-notes">${esc(node.notes)}</p></div>` : ""}
@@ -780,13 +770,13 @@ function openMapEntityModal(node) {
         <div class="stack">
           ${relationships.map((edge) => `
             <div class="identity-evidence-item">
-              <div class="identity-rel-endpoints">${esc(nameById.get(edge.source_id) || edge.source_id)} <span class="accent">→</span> ${esc(nameById.get(edge.target_id) || edge.target_id)}</div>
-              <div class="identity-rel-meta">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? ` · ${esc(edge.same_as_status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? ` · confidence ${esc(edge.confidence)}` : ""}</div>
+              <div class="identity-rel-endpoints">${esc(nameById.get(edge.source_id) || edge.source_id)} <span class="muted">to</span> ${esc(nameById.get(edge.target_id) || edge.target_id)}</div>
+              <div class="identity-rel-meta">${esc(mapRelationshipLabel(edge.kind))}${edge.same_as_status ? `, ${esc(edge.same_as_status)}` : ""}${edge.confidence !== null && edge.confidence !== undefined ? `, confidence ${esc(edge.confidence)}` : ""}</div>
               ${edge.note ? `<div class="muted small">${esc(edge.note)}</div>` : ""}
             </div>
           `).join("")}
         </div>
-      ` : `<div class="empty-note">No relationships recorded for this identity.</div>`}
+      ` : `<div class="empty-note">No relationships yet.</div>`}
     </div>
     <div class="identity-inspector-actions">
       <button type="button" class="btn btn-ghost btn-sm" data-map-edit-entity="${esc(node.id)}">Edit</button>
@@ -863,9 +853,9 @@ function handleNodeClick(nodeId) {
     switchTab("review");
     return;
   }
-  openModal("NODE DETAIL", "Research map node", `
+  openModal("Research map node", `
     <pre class="raw">${esc(JSON.stringify(node, null, 2))}</pre>
   `);
 }
 
-export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, MAP_VIEW_HINTS, bindMapNodeActivation, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };
+export { nodeTitle, MAP_ENTITY_COLORS, MAP_ENTITY_LABELS, MAP_STATUS_COLORS, MAP_STATUS_DASH, mapEntityType, mapEntityColor, mapStatusColor, mapNodeColor, mapEntityLabel, MAP_MARK_FAMILIES, MAP_MARK_SHAPE_BY_TYPE, MAP_MARK_FAMILY_BY_TYPE, mapMarkShape, mapMarkFamily, mapShapeSvg, mapShapeGeometryMarkup, mapEntityBodyMarkup, mapEntityRingMarkup, mapEntityStatus, mapEntityPhoto, mapInitials, mapEntityPairs, mapRelationshipLabel, mapAvatarMarkup, bindMapPhotoFallbacks, nodeMeta, bindMapNodeActivation, renderMap, renderBoardView, renderGraphView, mapTimelineEntries, filterTimelineEntries, renderTimelineEntries, renderTimelineView, bindTimelineFilters, renderQuestionsView, renderEvidenceTableView, openMapEntityModal, handleNodeClick };
