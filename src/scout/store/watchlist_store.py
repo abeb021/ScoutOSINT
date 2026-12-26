@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,22 @@ class WatchlistStore:
         self._watchlists: list[WatchlistRecord] = []
         self._runs: list[WatchlistRunRecord] = []
         self._changes: list[WatchlistChangeRecord] = []
+        self._watchlist_index: dict[str, int] = {}
+        self._run_index: dict[str, int] = {}
+        self._change_index: dict[str, int] = {}
         self._load()
+
+    @staticmethod
+    def _index_records(records: Sequence[Any]) -> dict[str, int]:
+        index: dict[str, int] = {}
+        for position, record in enumerate(records):
+            index.setdefault(str(record.id), position)
+        return index
+
+    def _rebuild_indexes_locked(self) -> None:
+        self._watchlist_index = self._index_records(self._watchlists)
+        self._run_index = self._index_records(self._runs)
+        self._change_index = self._index_records(self._changes)
 
     def _load(self) -> None:
         with self._lock:
@@ -93,6 +109,7 @@ class WatchlistStore:
             self._prune_history_locked()
             if (len(self._runs), len(self._changes)) != before:
                 self._persist_locked()
+            self._rebuild_indexes_locked()
 
     @staticmethod
     def _prune_records(records: list[Any], limit: int, id_attribute: str) -> list[Any]:
@@ -109,10 +126,16 @@ class WatchlistStore:
         return kept_reversed
 
     def _prune_history_locked(self) -> None:
-        self._runs = self._prune_records(self._runs, self.max_runs_per_watchlist, "watchlist_id")
-        self._changes = self._prune_records(
-            self._changes, self.max_changes_per_watchlist, "watchlist_id"
-        )
+        if len(self._runs) > self.max_runs_per_watchlist:
+            self._runs = self._prune_records(
+                self._runs, self.max_runs_per_watchlist, "watchlist_id"
+            )
+            self._run_index = self._index_records(self._runs)
+        if len(self._changes) > self.max_changes_per_watchlist:
+            self._changes = self._prune_records(
+                self._changes, self.max_changes_per_watchlist, "watchlist_id"
+            )
+            self._change_index = self._index_records(self._changes)
 
     def _persist_locked(self) -> None:
         payload: dict[str, Any] = {
@@ -125,7 +148,7 @@ class WatchlistStore:
         fd, tmp_name = tempfile.mkstemp(dir=self.data_dir, prefix=".watchlists-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
+                json.dump(payload, handle, separators=(",", ":"), sort_keys=True)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -137,6 +160,80 @@ class WatchlistStore:
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
+
+    @staticmethod
+    def _upsert_locked(
+        records: list[Any],
+        index: dict[str, int],
+        record: Any,
+    ) -> bool:
+        """Insert or replace ``record`` in ``records``; return whether it was new."""
+
+        record_id = str(record.id)
+        position = index.get(record_id)
+        if position is not None and position < len(records):
+            existing = records[position]
+            if existing.id == record_id:
+                records[position] = record
+                return False
+        index[record_id] = len(records)
+        records.append(record)
+        return True
+
+    def save_batch(
+        self,
+        *,
+        watchlists: Sequence[WatchlistRecord] = (),
+        runs: Sequence[WatchlistRunRecord] = (),
+        changes: Sequence[WatchlistChangeRecord] = (),
+    ) -> None:
+        """Apply several record changes and persist them with one atomic write."""
+
+        if not watchlists and not runs and not changes:
+            return
+        with self._lock:
+            old_watchlists = list(self._watchlists)
+            old_runs = list(self._runs)
+            old_changes = list(self._changes)
+            old_watchlist_index = dict(self._watchlist_index)
+            old_run_index = dict(self._run_index)
+            old_change_index = dict(self._change_index)
+            try:
+                for watchlist_record in watchlists:
+                    self._upsert_locked(self._watchlists, self._watchlist_index, watchlist_record)
+                runs_added = False
+                for run_record in runs:
+                    previous_position = self._run_index.get(str(run_record.id))
+                    previous_owner = (
+                        self._runs[previous_position].watchlist_id
+                        if previous_position is not None and previous_position < len(self._runs)
+                        else None
+                    )
+                    added = self._upsert_locked(self._runs, self._run_index, run_record)
+                    runs_added = runs_added or added or previous_owner != run_record.watchlist_id
+                changes_added = False
+                for change_record in changes:
+                    previous_position = self._change_index.get(str(change_record.id))
+                    previous_owner = (
+                        self._changes[previous_position].watchlist_id
+                        if previous_position is not None and previous_position < len(self._changes)
+                        else None
+                    )
+                    added = self._upsert_locked(self._changes, self._change_index, change_record)
+                    changes_added = (
+                        changes_added or added or previous_owner != change_record.watchlist_id
+                    )
+                if runs_added or changes_added:
+                    self._prune_history_locked()
+                self._persist_locked()
+            except BaseException:
+                self._watchlists = old_watchlists
+                self._runs = old_runs
+                self._changes = old_changes
+                self._watchlist_index = old_watchlist_index
+                self._run_index = old_run_index
+                self._change_index = old_change_index
+                raise
 
     # ------------------------------------------------------------- watchlists
 
@@ -150,47 +247,39 @@ class WatchlistStore:
 
     def get_watchlist(self, watchlist_id: str) -> WatchlistRecord:
         with self._lock:
-            for item in self._watchlists:
+            position = self._watchlist_index.get(watchlist_id)
+            if position is not None and position < len(self._watchlists):
+                item = self._watchlists[position]
                 if item.id == watchlist_id:
                     return item
         raise KeyError(f"watchlist not found: {watchlist_id}")
 
     def save_watchlist(self, record: WatchlistRecord) -> None:
-        with self._lock:
-            for index, item in enumerate(self._watchlists):
-                if item.id == record.id:
-                    self._watchlists[index] = record
-                    break
-            else:
-                self._watchlists.append(record)
-            self._persist_locked()
+        self.save_batch(watchlists=[record])
 
     def delete_watchlist(self, watchlist_id: str) -> None:
         with self._lock:
-            before = len(self._watchlists)
-            self._watchlists = [item for item in self._watchlists if item.id != watchlist_id]
-            if len(self._watchlists) == before:
+            position = self._watchlist_index.get(watchlist_id)
+            if position is None or position >= len(self._watchlists):
                 raise KeyError(f"watchlist not found: {watchlist_id}")
+            if self._watchlists[position].id != watchlist_id:
+                raise KeyError(f"watchlist not found: {watchlist_id}")
+            self._watchlists = [item for item in self._watchlists if item.id != watchlist_id]
             self._runs = [item for item in self._runs if item.watchlist_id != watchlist_id]
             self._changes = [item for item in self._changes if item.watchlist_id != watchlist_id]
+            self._rebuild_indexes_locked()
             self._persist_locked()
 
     # ------------------------------------------------------------------- runs
 
     def save_run(self, record: WatchlistRunRecord) -> None:
-        with self._lock:
-            for index, item in enumerate(self._runs):
-                if item.id == record.id:
-                    self._runs[index] = record
-                    break
-            else:
-                self._runs.append(record)
-            self._prune_history_locked()
-            self._persist_locked()
+        self.save_batch(runs=[record])
 
     def get_run(self, watchlist_run_id: str) -> WatchlistRunRecord:
         with self._lock:
-            for item in self._runs:
+            position = self._run_index.get(watchlist_run_id)
+            if position is not None and position < len(self._runs):
+                item = self._runs[position]
                 if item.id == watchlist_run_id:
                     return item
         raise KeyError(f"watchlist run not found: {watchlist_run_id}")
@@ -239,19 +328,13 @@ class WatchlistStore:
     # ---------------------------------------------------------------- changes
 
     def save_change(self, record: WatchlistChangeRecord) -> None:
-        with self._lock:
-            for index, item in enumerate(self._changes):
-                if item.id == record.id:
-                    self._changes[index] = record
-                    break
-            else:
-                self._changes.append(record)
-            self._prune_history_locked()
-            self._persist_locked()
+        self.save_batch(changes=[record])
 
     def get_change(self, change_id: str) -> WatchlistChangeRecord:
         with self._lock:
-            for item in self._changes:
+            position = self._change_index.get(change_id)
+            if position is not None and position < len(self._changes):
+                item = self._changes[position]
                 if item.id == change_id:
                     return item
         raise KeyError(f"watchlist change not found: {change_id}")

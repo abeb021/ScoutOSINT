@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -163,3 +165,72 @@ def test_invalid_case_id_rejected(tmp_path: Path) -> None:
         manager.get_store("../escape")
     with pytest.raises(KeyError):
         manager.get_store("case_missing")
+
+
+def test_blocking_event_subscriber_does_not_block_store_reads(tmp_path: Path) -> None:
+    manager = _new_manager(tmp_path)
+    try:
+        case = _create_case(manager)
+        store = manager.get_store(case.id)
+        callback_entered = threading.Event()
+        callback_release = threading.Event()
+        versions: list[int] = []
+        base_version = store.event_version()
+
+        def blocking_subscriber(version: int) -> None:
+            versions.append(version)
+            callback_entered.set()
+            assert callback_release.wait(3.0)
+
+        unsubscribe = store.subscribe_events(blocking_subscriber)
+        append_errors: list[BaseException] = []
+
+        def first_append() -> None:
+            try:
+                store.append_event(
+                    EventType.USER_MESSAGE,
+                    Actor.ANALYST,
+                    {"content": "first"},
+                )
+            except BaseException as exc:
+                append_errors.append(exc)
+
+        def second_append() -> None:
+            try:
+                store.append_event(
+                    EventType.USER_MESSAGE,
+                    Actor.ANALYST,
+                    {"content": "second"},
+                )
+            except BaseException as exc:
+                append_errors.append(exc)
+
+        first_thread = threading.Thread(target=first_append, daemon=True)
+        first_thread.start()
+        assert callback_entered.wait(3.0)
+        second_thread = threading.Thread(target=second_append, daemon=True)
+        second_thread.start()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if len(store.list_events()) >= 4:
+                break
+            time.sleep(0.01)
+        assert len(store.list_events()) >= 4
+
+        started = time.monotonic()
+        assert store.get_case().id == case.id
+        assert store.get_map(case.id).nodes
+        assert store.list_evidence() == []
+        assert time.monotonic() - started < 1.0
+
+        callback_release.set()
+        first_thread.join(timeout=3.0)
+        second_thread.join(timeout=3.0)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+        unsubscribe()
+        assert not append_errors
+        assert versions == [base_version + 1, base_version + 2]
+        assert store.event_version() == base_version + 2
+    finally:
+        manager.close()
