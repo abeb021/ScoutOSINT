@@ -21,6 +21,7 @@ from scout.runtime.service import ScoutService
 from scout.store.models import RunRecord, RunStatus
 from scout.streaming import (
     DEFAULT_EVENT_BATCH_LIMIT,
+    CaseEventHub,
     format_sse_event,
     format_sse_heartbeat,
     sse_event_stream,
@@ -564,6 +565,59 @@ def test_sse_generator_awaits_async_callbacks_and_applies_backpressure() -> None
     assert terminal_calls == [1]
 
 
+def test_case_event_hub_wakes_waiters_on_multiple_event_loops() -> None:
+    version = {"value": 0}
+    subscribers: list[Any] = []
+
+    def subscribe(callback: Any) -> Any:
+        subscribers.append(callback)
+
+        def unsubscribe() -> None:
+            subscribers.remove(callback)
+
+        return unsubscribe
+
+    def emit(new_version: int) -> None:
+        version["value"] = new_version
+        for callback in list(subscribers):
+            callback(new_version)
+
+    async def create_hub() -> CaseEventHub:
+        return CaseEventHub(
+            event_version=lambda: version["value"],
+            subscribe=subscribe,
+        )
+
+    # The hub is created on one event loop but waiters may live on others
+    # (for example concurrent TestClient requests or embedded ASGI servers).
+    hub = asyncio.run(create_hub())
+    ready = [threading.Event(), threading.Event()]
+    woke = [threading.Event(), threading.Event()]
+
+    async def wait_for_event(index: int) -> None:
+        ready[index].set()
+        await hub.wait_for_change(0, 5.0)
+        woke[index].set()
+
+    def run_waiter(index: int) -> None:
+        asyncio.run(wait_for_event(index))
+
+    threads = [threading.Thread(target=run_waiter, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    assert all(event.wait(2.0) for event in ready)
+    deadline = time.monotonic() + 2.0
+    while len(hub._waiters) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(hub._waiters) == 2
+    emit(1)
+    assert all(event.wait(2.0) for event in woke)
+    for thread in threads:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+    hub.close()
+
+
 def test_stream_offloads_slow_list_events_for_multiple_clients_and_health(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -739,9 +793,13 @@ def test_stream_shares_wakeups_and_terminal_cache_without_dropped_events(
             thread.start()
         try:
             for event in opened:
-                assert event.wait(3.0)
-            time.sleep(0.25)
+                assert event.wait(5.0)
             # One initial get_run per stream plus one shared terminal status lookup.
+            deadline = time.monotonic() + 5.0
+            while get_run_count < clients + 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert get_run_count == clients + 1
+            time.sleep(0.1)
             assert get_run_count == clients + 1
 
             terminal_seq: list[int] = []
@@ -764,10 +822,10 @@ def test_stream_shares_wakeups_and_terminal_cache_without_dropped_events(
 
             writer_thread = threading.Thread(target=writer)
             writer_thread.start()
-            writer_thread.join(timeout=5.0)
+            writer_thread.join(timeout=8.0)
             assert not writer_thread.is_alive()
             for thread in threads:
-                thread.join(timeout=5.0)
+                thread.join(timeout=8.0)
                 assert not thread.is_alive()
             assert terminal_seq
             expected_seqs = list(range(after + 1, terminal_seq[0] + 1))

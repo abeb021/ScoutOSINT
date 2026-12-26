@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import html
 import os
 import secrets
 import shutil
 import tempfile
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -138,7 +138,7 @@ class _CaseStreamHub:
             tuple[str, int],
             tuple[RunStatus | None, bool],
         ] = {}
-        self._terminal_lock = asyncio.Lock()
+        self._terminal_lock = threading.Lock()
 
     async def fetch_events(
         self,
@@ -154,19 +154,22 @@ class _CaseStreamHub:
         return result
 
     async def terminal_check(self, run_id: str) -> bool:
-        version = self.events.current_version()
-        key = (run_id, version)
-        async with self._terminal_lock:
+        result: bool = await run_in_threadpool(self._terminal_check_sync, run_id)
+        return result
+
+    def _terminal_check_sync(self, run_id: str) -> bool:
+        with self._terminal_lock:
+            version = self.events.current_version()
+            key = (run_id, version)
             cached = self._terminal_cache.get(key)
             if cached is not None:
                 return cached[0] in _TERMINAL_RUN_STATUSES and cached[1]
-            run = await run_in_threadpool(self.store.get_run, run_id)
+            run = self.store.get_run(run_id)
             status = run.status if run is not None else None
             if status not in _TERMINAL_RUN_STATUSES:
                 self._remember_terminal(key, (status, False))
                 return False
-            found = await run_in_threadpool(
-                self.store.has_terminal_event_for_run,
+            found = self.store.has_terminal_event_for_run(
                 run_id,
                 TERMINAL_EVENT_TYPES,
             )
@@ -261,6 +264,7 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
     )
     app.state.service = svc
     stream_hubs: dict[tuple[str, int], _CaseStreamHub] = {}
+    stream_hubs_lock = threading.Lock()
     app.add_middleware(SecurityGuardMiddleware)
 
     @app.exception_handler(KeyError)
@@ -871,11 +875,12 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
             await run_in_threadpool(service_obj.get_run, case_id, run_id)
 
         hub_key = (case_id, id(store))
-        hub = stream_hubs.get(hub_key)
-        if hub is None:
-            hub = _CaseStreamHub(store)
-            stream_hubs[hub_key] = hub
-        hub.clients += 1
+        with stream_hubs_lock:
+            hub = stream_hubs.get(hub_key)
+            if hub is None:
+                hub = _CaseStreamHub(store)
+                stream_hubs[hub_key] = hub
+            hub.clients += 1
 
         async def fetch_events(after: int, requested_run_id: str | None) -> list[Any]:
             if service_obj.stopping or service_obj.closed:
@@ -928,10 +933,12 @@ def create_app(service: ScoutService | None = None) -> FastAPI:
                 async for frame in generator:
                     yield frame
             finally:
-                hub.clients = max(0, hub.clients - 1)
-                if hub.clients == 0:
-                    if stream_hubs.get(hub_key) is hub:
+                with stream_hubs_lock:
+                    hub.clients = max(0, hub.clients - 1)
+                    remove_hub = hub.clients == 0
+                    if remove_hub and stream_hubs.get(hub_key) is hub:
                         stream_hubs.pop(hub_key, None)
+                if remove_hub:
                     hub.close()
 
         return StreamingResponse(

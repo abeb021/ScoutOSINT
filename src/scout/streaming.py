@@ -45,11 +45,10 @@ class CaseEventHub:
         event_version: Callable[[], int],
         subscribe: Callable[[Callable[[int], None]], Callable[[], None]],
     ) -> None:
-        self._loop = asyncio.get_running_loop()
         self._lock = threading.Lock()
         self._version = 0
         self._closed = False
-        self._waiters: set[asyncio.Event] = set()
+        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._unsubscribe = subscribe(self._on_event)
         self._observe_version(event_version())
 
@@ -63,17 +62,16 @@ class CaseEventHub:
             if version <= self._version or self._closed:
                 return
             self._version = version
-        self._wake_soon()
+        self._wake_waiters()
 
-    def _wake_soon(self) -> None:
-        try:
-            self._loop.call_soon_threadsafe(self._notify_waiters)
-        except RuntimeError:
-            return
-
-    def _notify_waiters(self) -> None:
-        for waiter in tuple(self._waiters):
-            waiter.set()
+    def _wake_waiters(self) -> None:
+        with self._lock:
+            waiters = tuple(self._waiters)
+        for loop, waiter in waiters:
+            try:
+                loop.call_soon_threadsafe(waiter.set)
+            except RuntimeError:
+                continue
 
     def current_version(self) -> int:
         with self._lock:
@@ -91,12 +89,16 @@ class CaseEventHub:
 
         if wait_seconds <= 0 or self.current_version() != version:
             return
+        loop = asyncio.get_running_loop()
         waiter = asyncio.Event()
-        self._waiters.add(waiter)
+        entry = (loop, waiter)
+        with self._lock:
+            if self._closed:
+                return
+            self._waiters.add(entry)
         try:
             if self.current_version() != version:
                 return
-            loop = asyncio.get_running_loop()
             deadline = loop.time() + wait_seconds
             while True:
                 if waiter.is_set() or self.current_version() != version:
@@ -114,7 +116,8 @@ class CaseEventHub:
                 except TimeoutError:
                     continue
         finally:
-            self._waiters.discard(waiter)
+            with self._lock:
+                self._waiters.discard(entry)
 
     def close(self) -> None:
         with self._lock:
@@ -125,7 +128,7 @@ class CaseEventHub:
             self._unsubscribe()
         except Exception:
             pass
-        self._wake_soon()
+        self._wake_waiters()
 
 
 def validate_stream_params(
