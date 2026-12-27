@@ -11,7 +11,7 @@ import { initResizableLayout, resetResizableLayout } from "./resize.js";
 import { decideEdge, initBulkReview } from "./review.js";
 import { renderReplay, startRun } from "./runs.js";
 import { initGlobalSearch } from "./search.js";
-import { applyAppRoute, applyRoleUi, closeModal, loadCases, loadConfig, openNewCaseModal, refreshCaseData, renderCaseList, switchTab, toggleArtifactsPane } from "./shell.js";
+import { applyAppRoute, applyRoleUi, closeModal, loadCases, loadConfig, openNewCaseModal, refreshCaseData, renderCaseList, switchTab, toggleArtifactsPane, updateArtifactVisibility } from "./shell.js";
 import { initKeyboardShortcuts } from "./shortcuts.js";
 import { stopLiveUpdates } from "./stream.js";
 import { loadMe, renderTeam } from "./team.js";
@@ -29,6 +29,16 @@ async function init() {
   if (typeof initWatchlists === "function") initWatchlists();
   if (typeof initKeyboardShortcuts === "function") initKeyboardShortcuts();
   document.getElementById("new-case-btn").addEventListener("click", resetToNewChat);
+  document.querySelectorAll("[data-rail-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.activeCaseId) {
+        toast("Open a session first");
+        return;
+      }
+      switchTab(btn.dataset.railTab);
+      updateArtifactVisibility();
+    });
+  });
   document.getElementById("empty-new-case-btn").addEventListener("click", openNewCaseModal);
   const artifactsToggle = document.getElementById("artifacts-toggle-btn");
   if (artifactsToggle) artifactsToggle.addEventListener("click", toggleArtifactsPane);
@@ -224,7 +234,10 @@ async function init() {
   document.getElementById("run-benchmark-btn").addEventListener("click", runBenchmark);
   document.getElementById("run-live-benchmark-btn").addEventListener("click", runLiveBenchmark);
   document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    btn.addEventListener("click", () => {
+      switchTab(btn.dataset.tab);
+      updateArtifactVisibility();
+    });
   });
   const tabsNav = document.getElementById("tabs");
   if (tabsNav) {
@@ -242,6 +255,7 @@ async function init() {
       if (!next) return;
       event.preventDefault();
       switchTab(next.dataset.tab);
+      updateArtifactVisibility();
       next.focus({ preventScroll: true });
     });
   }

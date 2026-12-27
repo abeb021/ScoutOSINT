@@ -91,9 +91,10 @@
   --diagram-edge-label: #b6bbc4;
   --diagram-divider: #2b2e34;
   --radius: 10px;
-  --sidebar-width: 240px;
-  --chat-pane-fr: 56fr;
-  --artifacts-pane-fr: 44fr;
+  --sidebar-width: 276px;
+  --chat-pane-fr: 40fr;
+  --artifacts-pane-fr: 60fr;
+  --rail-width: 56px;
 
   /* Spacing scale (4/8px rhythm) */
   --space-1: 4px;
