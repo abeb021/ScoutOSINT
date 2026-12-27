@@ -489,6 +489,7 @@ async function navigateToSearchResult(result) {
 function initGlobalSearch() {
   const openers = [
     document.getElementById("global-search-btn"),
+    document.getElementById("global-search-top-btn"),
     document.getElementById("global-search-menu-btn"),
   ].filter(Boolean);
   openers.forEach((button) => {

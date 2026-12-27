@@ -63,6 +63,95 @@ function renderCaseList() {
   });
 }
 
+function caseContextSourceEntries(dossier) {
+  const sources = dossier && Array.isArray(dossier.sources) ? dossier.sources : [];
+  return sources.slice(0, 4).map((item) => {
+    if (typeof item === "string") return { name: item, meta: "" };
+    if (!item || typeof item !== "object") return null;
+    const name = item.name || item.title || item.domain || item.url || item.source || "Source";
+    const meta = item.domain || item.kind || item.type || "";
+    return { name: String(name), meta: String(meta) };
+  }).filter(Boolean);
+}
+
+function renderCaseContextCard() {
+  const card = document.getElementById("case-context-card");
+  if (!card) return;
+  const c = state.activeCase;
+  if (!c) {
+    card.classList.add("hidden");
+    card.innerHTML = "";
+    return;
+  }
+  const dossier = state.dossier && typeof state.dossier === "object" ? state.dossier : {};
+  const summary = dossier.summary && typeof dossier.summary === "object" ? dossier.summary : {};
+  const map = state.map && typeof state.map === "object" ? state.map : {};
+  const nodes = Array.isArray(map.nodes) ? map.nodes : [];
+  const edges = Array.isArray(map.edges) ? map.edges : [];
+  const evidence = Array.isArray(state.evidence) ? state.evidence : [];
+  const countValue = (...values) => {
+    for (const value of values) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric) && numeric > 0) return Math.round(numeric);
+    }
+    return 0;
+  };
+  const entities = countValue(
+    summary.entities,
+    summary.identities,
+    nodes.filter((node) => node && node.kind === "entity").length
+  );
+  const sources = countValue(
+    summary.sources,
+    Array.isArray(dossier.sources) ? dossier.sources.length : 0
+  );
+  const evidenceCount = countValue(summary.evidence, evidence.length);
+  const links = countValue(edges.length, summary.relationships);
+  const title = String(c.title || "Untitled case");
+  const initial = title.trim().charAt(0).toUpperCase() || "S";
+  const status = c.status ? humanizeStatusLabel(c.status) : "";
+  const sourceEntries = caseContextSourceEntries(dossier);
+  const stats = [
+    ["Identities", entities],
+    ["Sources", sources],
+    ["Evidence", evidenceCount],
+    ["Links", links],
+  ];
+  card.innerHTML = `
+    <div class="case-context-main">
+      <div class="case-context-avatar" aria-hidden="true">${esc(initial)}</div>
+      <div class="case-context-heading">
+        <div class="case-context-title-row">
+          <span class="case-context-title" title="${esc(title)}">${esc(title)}</span>
+          ${status ? `<span class="case-context-status">${esc(status)}</span>` : ""}
+        </div>
+        <span class="case-context-sub">${esc(c.selector || "No selector")}</span>
+      </div>
+    </div>
+    ${c.question ? `<p class="case-context-question">${esc(c.question)}</p>` : ""}
+    <div class="case-context-stats" role="list" aria-label="Case totals">
+      ${stats.map(([label, value]) => `
+        <div class="case-context-stat" role="listitem">
+          <span class="case-context-stat-value">${value}</span>
+          <span class="case-context-stat-label">${esc(label)}</span>
+        </div>
+      `).join("")}
+    </div>
+    ${sourceEntries.length ? `
+      <div class="case-context-sources">
+        <span class="case-context-section-label">Sources</span>
+        ${sourceEntries.map((source) => `
+          <div class="case-context-source">
+            <span class="case-context-source-name" title="${esc(source.name)}">${esc(source.name)}</span>
+            ${source.meta ? `<span class="case-context-source-meta">${esc(source.meta)}</span>` : ""}
+          </div>
+        `).join("")}
+      </div>
+    ` : ""}
+  `;
+  card.classList.remove("hidden");
+}
+
 function renderHeader() {
   const c = state.activeCase;
   if (!c) return;
@@ -248,6 +337,28 @@ function syncArtifactTabAria() {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.setAttribute("aria-hidden", panel.classList.contains("hidden") ? "true" : "false");
   });
+  document.querySelectorAll("[data-rail-tab]").forEach((btn) => {
+    const tab = btn.dataset.railTab;
+    const active = Boolean(state.activeCaseId && state.artifactsOpen && state.activeTab === tab);
+    btn.disabled = !state.activeCaseId;
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+}
+
+function autoRevealArtifacts() {
+  if (!state.activeCaseId || state.artifactsOpen || state.forcedArtifactsTab) return;
+  const avail = artifactAvailability();
+  const preferred = ["diagram", "map", "dossier"].find((name) => (
+    (PRIMARY_ARTIFACT_TABS.includes(name) || SECONDARY_ARTIFACT_TABS.includes(name))
+    && artifactTabAllowed(name)
+    && Boolean(avail[name])
+  ));
+  if (!preferred) return;
+  state.artifactsOpen = true;
+  state.activeTab = preferred;
+  updateArtifactVisibility();
+  switchTab(preferred);
 }
 
 function updateArtifactVisibility() {
@@ -420,6 +531,7 @@ function updateCounts() {
       dossierCounter.textContent = 0;
     }
   }
+  renderCaseContextCard();
 }
 
 // ------------------------------------------------------------------ data actions
@@ -653,6 +765,7 @@ async function selectCase(caseId, options = {}) {
   if (typeof closeDeliveryMenu === "function") closeDeliveryMenu(false);
   state.activeTab = "dossier";
   resetArtifactVisibility();
+  renderCaseContextCard();
   renderCaseList();
   document.getElementById("empty-state").classList.add("hidden");
   document.getElementById("case-view").classList.remove("hidden");
@@ -677,6 +790,7 @@ async function selectCase(caseId, options = {}) {
     if (state.activeCaseId !== caseId) return false;
     state.dossierLoading = false;
     if (hasActiveRun()) schedulePoll();
+    if (options.autoReveal !== false) autoRevealArtifacts();
     if (!options.skipRouteSync) syncRoute();
     return true;
   } catch (error) {
@@ -1197,7 +1311,8 @@ async function applyAppRoute(route = null, options = {}) {
       }
       return true;
     }
-    const ok = await selectCase(parsed.caseId, { skipRouteSync: true });
+    const hasExplicitArtifact = Boolean(parsed.tab || parsed.evidenceId || parsed.runId);
+    const ok = await selectCase(parsed.caseId, { skipRouteSync: true, autoReveal: !hasExplicitArtifact });
     if (seq !== state._routeSeq) return false;
     if (!ok) {
       if (options.fallbackOnError) {
@@ -1448,4 +1563,4 @@ function openNewCaseModal() {
   });
 }
 
-export { renderCaseList, renderHeader, actorRole, isAdmin, isAnalyst, isViewer, canWrite, readOnlyMessage, requireWrite, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, artifactTabAllowed, visibleSecondaryTabs, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, setRoleDisabled, applyRoleUi, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, contiguousEventCursor, fetchCaseEventsIncremental, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };
+export { renderCaseList, renderHeader, renderCaseContextCard, autoRevealArtifacts, actorRole, isAdmin, isAnalyst, isViewer, canWrite, readOnlyMessage, requireWrite, PRIMARY_ARTIFACT_TABS, SECONDARY_ARTIFACT_TABS, ALL_ARTIFACT_TABS, artifactTabAllowed, visibleSecondaryTabs, dossierHasContent, artifactAvailability, resetArtifactVisibility, syncArtifactTabAria, updateArtifactVisibility, toggleArtifactsPane, renderCaseData, updateCounts, isFallbackProvider, updateProviderIndicators, setRoleDisabled, applyRoleUi, loadConfig, loadCases, selectCase, loadDossier, hasActiveRun, isEditing, resetDataDirty, markCaseDataDirty, markCaseDataDirtyFromEvent, hasDirtyForTab, cancelCaseRefresh, contiguousEventCursor, fetchCaseEventsIncremental, refreshCaseData, schedulePoll, startPollTimer, stopPollTimer, pollTick, switchTab, applyAppRoute, modalLastFocused, modalCloseTimer, modalPreviousAriaHidden, modalFocusable, captureModalFocusToken, restoreModalFocusToken, setModalBackgroundInert, openModal, closeModal, openNewCaseModal };

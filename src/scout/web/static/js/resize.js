@@ -6,8 +6,8 @@ const LAYOUT_STORAGE = {
 };
 
 const LAYOUT_DEFAULTS = {
-  sidebarWidth: 240,
-  chatPanePercent: 56,
+  sidebarWidth: 276,
+  chatPanePercent: 40,
 };
 
 const LAYOUT_LIMITS = {
@@ -290,6 +290,7 @@ function initSidebarToggle() {
     if (event.target.closest("#case-list .case-item")) closeDrawer(true);
     else if (event.target.closest("#new-case-btn")) closeDrawer(false);
     else if (event.target.closest("#watchlists-nav-btn")) closeDrawer(false);
+    else if (event.target.closest("[data-rail-tab]")) closeDrawer(false);
   });
   document.addEventListener("keydown", (event) => {
     if (!isNarrow() || !shell.classList.contains("sidebar-open")) return;
